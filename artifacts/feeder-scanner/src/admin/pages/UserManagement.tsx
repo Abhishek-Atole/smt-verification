@@ -73,7 +73,17 @@ export default function UserManagement() {
     if (roleFilter) items = items.filter((u) => u.role === roleFilter);
     if (statusFilter === "active") items = items.filter((u) => u.isActive);
     if (statusFilter === "disabled") items = items.filter((u) => !u.isActive);
-    return items;
+    // Group by role, most privileged first, then by name. The API returns everyone in name
+    // order, which interleaves the roles — with ~30 accounts that makes it hard to see who
+    // is what. Grouping does more for identification than any colour can.
+    // Copy first: with no search/filter applied `items` IS the `users` state array, and
+    // sort() mutates in place.
+    const rank: Record<string, number> = { admin: 0, supervisor: 1, qa: 2, operator: 3, storekeeper: 4 };
+    return [...items].sort(
+      (a, b) =>
+        (rank[a.role] ?? 99) - (rank[b.role] ?? 99) ||
+        String(a.name).localeCompare(String(b.name)),
+    );
   }, [users, search, roleFilter, statusFilter]);
 
   function reportError(e: unknown, fallback: string) {
@@ -225,10 +235,15 @@ export default function UserManagement() {
                 <td style={{ padding: "0.5rem 0.75rem", color: "#cbd5e1" }}>{u.name}</td>
                 <td style={{ padding: "0.5rem 0.75rem", color: "#94a3b8", fontSize: 12 }}>{u.employeeId ?? "—"}</td>
                 <td style={{ padding: "0.5rem 0.75rem" }}>
+                  {/* Uppercase + letter-spacing + a border in the role's own colour, so the
+                      role reads as a label at a glance rather than as a lowercase word
+                      blending into the row. Colours themselves are unchanged. */}
                   <span style={{
-                    fontSize: 11, padding: "2px 7px", borderRadius: 4,
+                    fontSize: 10, fontWeight: 700, letterSpacing: "0.06em", textTransform: "uppercase",
+                    padding: "3px 8px", borderRadius: 4, whiteSpace: "nowrap",
                     background: roleColors[u.role]?.bg ?? "rgba(100,116,139,0.15)",
                     color: roleColors[u.role]?.color ?? "#94a3b8",
+                    border: `1px solid ${roleColors[u.role]?.color ?? "#94a3b8"}`,
                   }}>
                     {u.role}
                   </span>
