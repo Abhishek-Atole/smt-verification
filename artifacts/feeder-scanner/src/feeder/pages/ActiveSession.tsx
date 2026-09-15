@@ -18,6 +18,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { AlternateSelector } from "@/components/alternate-selector";
 import { ModeToggle } from "@/components/ModeToggle";
 import { HandoverModal } from "@/feeder/HandoverModal";
+import { DeviationModal } from "@/feeder/DeviationModal";
 import { useNotification } from "@/hooks/use-notification";
 import { useNotification as useToastNotification } from "@/components/NotificationSystem";
 import { useScanner } from "@/hooks/useScanner";
@@ -440,6 +441,12 @@ export default function SessionActive() {
   const lastNotifiedRef = useRef<string>("");
   const wasAllRequiredVerifiedRef = useRef(false);
   const [showHandoverModal, setShowHandoverModal] = useState(false);
+  // Set when a scan does not match the BOM; drives the deviation dialog.
+  const [deviationDraft, setDeviationDraft] = useState<{
+    feederNumber: string;
+    standardComponent: string;
+    deviationComponent: string;
+  } | null>(null);
 
   const scanLogRows = scanLog?.scans ?? [];
 
@@ -846,6 +853,14 @@ export default function SessionActive() {
             false,
             `Component "${normalizedScanned}" rejected 3 times on feeder ${lockedFeeder?.feederNumber ?? pendingFeeder}. Verify the part or call a supervisor.`,
           );
+          // Offer the controlled alternative to a bare rejection: the operator is stood at
+          // the feeder with the part in hand, which is the only moment the reason for a
+          // substitution is worth capturing. Sending it to QA blocks closure until decided.
+          setDeviationDraft({
+            feederNumber: lockedFeeder?.feederNumber ?? pendingFeeder,
+            standardComponent: expectedDisplay,
+            deviationComponent: normalizedScanned,
+          });
           clearScanInput();
           return;
         }
@@ -2574,6 +2589,19 @@ export default function SessionActive() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      <DeviationModal
+        open={deviationDraft !== null}
+        onOpenChange={(open) => { if (!open) setDeviationDraft(null); }}
+        sessionId={sessionId}
+        feederNumber={deviationDraft?.feederNumber ?? ""}
+        standardComponent={deviationDraft?.standardComponent ?? ""}
+        deviationComponent={deviationDraft?.deviationComponent ?? ""}
+        onSuccess={() => {
+          queryClient.invalidateQueries({ queryKey: getGetSessionQueryKey(sessionId) });
+          showSuccessAlert("Deviation sent to QA — the changeover cannot close until they approve it.");
+        }}
+      />
 
       <HandoverModal
         open={showHandoverModal}
