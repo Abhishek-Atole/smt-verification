@@ -3483,3 +3483,37 @@ serves the QA queue.
 **NOT done in this slice — the client UI.** There is no screen yet to *raise* a deviation from the scan-mismatch
 path, or for QA to approve from. The workflow is enforced and testable via the API, but the operator cannot reach
 it from the UI until that lands. Tracked as the remainder of Slice 4.
+
+## 200% QA verification toggle — Slice 5 (server)
+
+**Context:** The splicing QA gate was unconditional. This makes it admin-controllable, per the confirmed decision
+that OFF **auto-approves** rather than skipping the step.
+
+**Endpoints** (`routes/verification-settings.ts`): `GET /api/verification-settings` behind `attachActor` so any
+role can read it — the operator's Splicing screen needs to know whether it is about to be gated *before* it
+submits — and `PATCH` behind `requireRole("admin")`. A quality gate is not something a supervisor switches off
+mid-shift. Audited as `QA_VERIFICATION_SETTINGS_UPDATED`.
+
+**The default is the safety property.** `getSplicingQaRequired()` returns **true** when the row is missing or the
+column is NULL. Turning a quality gate off must be a deliberate act, never the consequence of absent config — so
+every existing session, and any deployment where the seed did not run, keeps today's behaviour.
+
+**Snapshot, not live.** The value is read at `submit-splicing-qa` and written onto the session
+(`splicing_qa_required`), so an admin flipping the setting cannot retroactively change a changeover already in the
+QA queue. Existing sessions have NULL, which reads as required.
+
+**Auto-approve, not skip.** With the gate OFF, submission sets `qa_result='pass'`, `qa_verified_at` and a NULL
+`qa_verified_by_id` on every undecided splice for that changeover, closes the session, and stamping
+`splicing_qa_mode='auto'` records HOW the gate was satisfied — so a report can never present an auto-accepted
+changeover as QA-verified. Audited as `SPLICING_QA_AUTO_APPROVED`, and QA still gets an informational
+notification: nothing is waiting on them.
+
+**⚠️ Schema note found while writing this:** `splice_records` links to a session through **`changeover_id`
+(text)**, not `session_id` — the first cut of the auto-approve query used `sessionId` and TypeScript caught it.
+Worth knowing before writing any other splice query.
+
+**Touches:** `artifacts/api-server/src/routes/verification-settings.ts` (new), `routes/index.ts`,
+`routes/sessions.ts` (submit-splicing-qa), `lib/auditLogger.ts` (2 events).
+
+**Verification:** api-server `tsc --noEmit` clean. **No test written yet** — and therefore no pre-fix proof — for
+this slice; the admin UI is also still outstanding, so the setting can only be flipped via the API.

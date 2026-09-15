@@ -28,6 +28,7 @@ import reportOutputRouter from "./report-output";
 import linesRouter from "./lines";
 import programsRouter from "./programs";
 import deviationsRouter from "./deviations";
+import verificationSettingsRouter from "./verification-settings";
 
 
 const router: IRouter = Router();
@@ -61,6 +62,7 @@ router.use(reportOutputRouter);
 router.use(linesRouter);
 router.use(programsRouter);
 router.use(deviationsRouter);
+router.use(verificationSettingsRouter);
 
 
 export default router;

@@ -61,7 +61,10 @@ type AuditEvent =
   // Deviation components (non-BOM part used under approval)
   | "DEVIATION_RAISED"
   | "DEVIATION_APPROVED"
-  | "DEVIATION_REJECTED";
+  | "DEVIATION_REJECTED"
+  // Admin 200% QA verification toggle (splicing gate)
+  | "QA_VERIFICATION_SETTINGS_UPDATED"
+  | "SPLICING_QA_AUTO_APPROVED";
 
 import crypto from "node:crypto";
 import { desc, isNotNull } from "drizzle-orm";

@@ -12,6 +12,7 @@ import { isUniqueViolation } from "../lib/dbErrors";
 import { formatSmtSessionId } from "../lib/session-id";
 import { findBlockingSession, findEarlierUnfinished, hasOutgoingHandover, outgoingHandover } from "./session-guards";
 import { countPendingDeviations } from "./deviations";
+import { getSplicingQaRequired } from "./verification-settings";
 import { TimestampService } from "../services/timestamp-service";
 import { beginReportArchive } from "../services/report-archive-service";
 import PDFDocument from "pdfkit";
@@ -1905,7 +1906,68 @@ router.post("/sessions/:sessionId/submit-splicing-qa", requireRole("operator", "
       // Stamp the submit time only on the first transition — the 2h QA-confirmation
       // clock starts here. Repeat calls (already splicing_pending_qa) skip this block,
       // so the original deadline is preserved.
-      await db.update(sessionsTable).set({ status: "splicing_pending_qa", splicingSubmittedAt: new Date() }).where(eq(sessionsTable.id, sessionId));
+      //
+      // The 200% gate is READ here and snapshotted onto the session, so an admin flipping
+      // the setting later cannot retroactively change a changeover already in the queue.
+      const qaRequired = await getSplicingQaRequired();
+
+      if (!qaRequired) {
+        // OFF: satisfy the gate without a QA officer. Auto-approving (rather than skipping
+        // the step) keeps one shape of record — every splice carries a qa_verified_at — and
+        // the session says HOW it was satisfied, so a report can never present an
+        // auto-accepted changeover as QA-verified.
+        await db.transaction(async (tx) => {
+          await tx
+            .update(spliceRecordsTable)
+            .set({ qaResult: "pass", qaVerifiedById: null, qaVerifiedAt: new Date() })
+            .where(
+              and(
+                eq(spliceRecordsTable.changeoverId, String(sessionId)),
+                isNull(spliceRecordsTable.qaResult),
+              ),
+            );
+
+          await tx
+            .update(sessionsTable)
+            .set({
+              status: "completed",
+              endTime: new Date(),
+              splicingQaRequired: false,
+              splicingQaMode: "auto",
+            })
+            .where(eq(sessionsTable.id, sessionId));
+        });
+
+        await auditLog({
+          event: "SPLICING_QA_AUTO_APPROVED",
+          operatorId: req.actor?.id,
+          sessionId: String(sessionId),
+          detail: `200% QA verification is disabled — splices auto-approved and changeover closed without QA.`,
+          ip: req.ip,
+        });
+
+        // QA still hears about it, but informationally: nothing is waiting on them.
+        await pushNotification({
+          type: "info",
+          message: `Session #${sessionId} closed — splicing auto-approved (200% QA verification is OFF)`,
+          detail: [session.panelName, session.operatorName].filter(Boolean).join(" · ") || undefined,
+          entityId: String(sessionId),
+          createdBy: req.actor?.name,
+          eventClass: "qa_request",
+          targetRole: "qa",
+          relatedEntityType: "session",
+          relatedEntityId: String(sessionId),
+          createdByUserId: req.actor?.id,
+        });
+
+        res.json({ sessionId, status: "completed", splicingQaMode: "auto" });
+        return;
+      }
+
+      await db
+        .update(sessionsTable)
+        .set({ status: "splicing_pending_qa", splicingSubmittedAt: new Date(), splicingQaRequired: true })
+        .where(eq(sessionsTable.id, sessionId));
     }
 
     await pushNotification({
