@@ -3543,3 +3543,42 @@ operator-facing `GET /api/verification-settings` answers `{"splicingQaRequired":
 the page was not driven in a browser, only typechecked and routed.
 
 **Note:** the admin page is reachable at the admin portal → "200% QA Verification".
+
+## Admin recovery script, and a real blocker: employee_id was varchar(20)
+
+**Context:** An admin who changes their own password and loses it had no way back in — there is no hidden account, and
+the UI cannot reset a password without an admin already logged in. The user chose a **server-side recovery script**
+over a hidden master account (which would be a permanent, unrevocable backdoor, and would make the admin user list
+lie). Built as `scripts/reset-admin.mjs`.
+
+**Design:** talks to the database directly using the app's own `DATABASE_URL`, so it works when the API is down or
+every admin is locked out. It also clears `must_change_password` — the *second* wall: a correct password still
+answers **423** until that flag is cleared, which is exactly what had locked both existing admin accounts here.
+**The password is never stored in the script or in git** — it is passed at run time or generated and printed once.
+That is the point of doing recovery here rather than with a fixed credential baked into the install.
+
+```
+node scripts/reset-admin.mjs <employee_id> [--password <pw>] [--create] [--role admin] [--name "Display Name"]
+```
+
+**⚠️ Blocker found while using it: `users.employee_id` is `varchar(20)` in every existing database, while the
+Drizzle schema declares it as `text`.** The two have always disagreed, and any id longer than 20 characters was
+rejected with *"value too long for type character varying(20)"*. The requested id
+`Abhishek_Atole#$%_170403` is **24 characters**, so it simply could not be stored. `migrations/ops/0008_widen_employee_id.sql`
+widens the column to `text`, matching the schema that was always meant to describe it — additive and lossless,
+applied to dev and test.
+
+**Insert-cast trap worth recording:** `users` mixes column types that a single parameter cannot serve — `role` is
+the `"UserRole"` **enum** while `user_type` is **text**, `employee_id` is now text while `name` is `varchar(100)`.
+Reusing one bare `$n` across them fails with *"inconsistent types deduced for parameter"*; each needs its own cast.
+
+**Touches:** `scripts/reset-admin.mjs` (new), `migrations/ops/0008_widen_employee_id.sql` (new),
+`update-client-v2.5.3.sh` (migration glob widened to `000[78]_*.sql` — it matched 0007 only, so 0008 would never
+have run on a client).
+
+**Verification:** created `Abhishek_Atole#$%_170403` as an admin with `--create`; the admin portal login then
+returned **HTTP 200**. The `--create` path was fixed twice against real errors before passing.
+
+**Two things to check before shipping:** `scripts/` is subject to the client-payload prune — confirm
+`reset-admin.mjs` survives it, or the recovery path will not exist on the client. And re-verify the update script
+glob actually picks up future migrations.

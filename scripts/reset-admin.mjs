@@ -49,6 +49,9 @@ if (!employeeId) {
 
 const role = valueOf("role") ?? "admin";
 const shouldCreate = flag("create");
+// Display name for a newly created account. Defaults to the id, which is rarely what you
+// want to see in reports and approval records — pass --name for that.
+const displayName = valueOf("name") ?? employeeId;
 
 // ── DATABASE_URL, from the app's .env when it is not already exported ────────
 function databaseUrl() {
@@ -117,10 +120,13 @@ try {
       console.error(`Unknown role "${role}".`);
       process.exit(1);
     }
+    // Each column needs its own cast: employee_id is text, name is varchar(100), role is
+    // the "UserRole" enum, user_type is text. A bare parameter reused across them fails
+    // type deduction, which is why every one is cast explicitly.
     await client.query(
       `INSERT INTO users (id, employee_id, name, role, password_hash, is_active, must_change_password, user_type, created_at)
-       VALUES (gen_random_uuid(), $1, $1, $2, $3, true, false, $2, now())`,
-      [employeeId, role, hash],
+       VALUES (gen_random_uuid(), $1::text, $4::text, $2::"UserRole", $3, true, false, $2::text, now())`,
+      [employeeId, role, hash, displayName],
     );
     console.log(`created ${role} "${employeeId}"`);
   } else {
