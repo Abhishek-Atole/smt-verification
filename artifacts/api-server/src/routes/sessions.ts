@@ -1,7 +1,7 @@
 
 import { Router, type IRouter, type Response, type NextFunction } from "express";
 import { db } from "@workspace/db";
-import { sessionsTable, scanRecordsTable, spliceRecordsTable, bomItemsTable, bomsTable, auditLogsTable, usersTable, changeoverOperatorsTable, splicingLockStateTable, type BomItem } from "@workspace/db/schema";
+import { sessionsTable, scanRecordsTable, spliceRecordsTable, bomItemsTable, bomsTable, auditLogsTable, usersTable, changeoverOperatorsTable, splicingLockStateTable, approversTable, masterListsTable, lineMachinesTable, type BomItem } from "@workspace/db/schema";
 import { eq, and, or, sql, desc, isNull, isNotNull, count, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { attachActor, requireRole, requireAuth, type AuthRequest } from "../middleware/auth";
@@ -1066,6 +1066,43 @@ router.post("/sessions", requireRole("operator", "qa", "supervisor", "admin"), a
       if (opUser?.name && opUser.name.trim()) storedOperatorName = opUser.name.trim();
     }
 
+    // ── Line → Machine chain ─────────────────────────────────────────────────────
+    // The line and machine pickers have always been advisory: the API accepted any string,
+    // so nothing stopped a machine being paired with a line it does not belong to. This is
+    // where the chain becomes a rule. Both names are resolved against their rosters, and
+    // when BOTH resolve and the machine is mapped to a different line, the changeover is
+    // refused.
+    //
+    // Free text resolves to nothing and is accepted exactly as before — that covers "Other"
+    // in the picker and every session created before this existed, which is what keeps
+    // historical and un-migrated flows working. A machine with no line mapping at all is
+    // also allowed: it is unassigned, not misassigned.
+    const [lineRow] = lineName
+      ? await db
+          .select({ id: approversTable.id, name: approversTable.name })
+          .from(approversTable)
+          .where(and(eq(approversTable.category, "line"), eq(approversTable.name, String(lineName).trim())))
+      : [];
+    const [machineRow] = machineName
+      ? await db
+          .select({ id: masterListsTable.id, value: masterListsTable.value })
+          .from(masterListsTable)
+          .where(and(eq(masterListsTable.category, "machine"), eq(masterListsTable.value, String(machineName).trim())))
+      : [];
+
+    if (lineRow && machineRow) {
+      const [mapped] = await db
+        .select({ lineId: lineMachinesTable.lineId })
+        .from(lineMachinesTable)
+        .where(eq(lineMachinesTable.machineId, machineRow.id));
+      if (mapped && mapped.lineId !== lineRow.id) {
+        res.status(409).json({
+          error: `Machine "${machineRow.value}" is not configured on line ${lineRow.name} — pick a machine belonging to that line.`,
+        });
+        return;
+      }
+    }
+
     const [session] = await db
       .insert(sessionsTable)
       .values({
@@ -1077,6 +1114,9 @@ router.post("/sessions", requireRole("operator", "qa", "supervisor", "admin"), a
         productionCount: productionCount ?? 0,
         machineName: machineName ?? null,
         lineName: lineName ?? null,
+        // Resolved above; null when the value was free text or not in the roster.
+        lineId: lineRow?.id ?? null,
+        machineId: machineRow?.id ?? null,
         verificationMode: finalVerificationMode,
         bomVerificationSkipped: skipped,
         // Trial sessions are supervisor-authorized at creation; the creating

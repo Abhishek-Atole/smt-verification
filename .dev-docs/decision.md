@@ -3363,3 +3363,44 @@ passes. Dev and test databases verified **identical** for every new object (3 ta
 prove idempotency — second run produced only NOTICEs. Both deploy scripts pass `bash -n`. **No regression:**
 api-server **349 passed**, integration **9 files / 56 passed**, feeder-scanner **54 passed**. No behaviour change
 in this slice — nothing reads the new tables yet.
+
+## Line → Machine — Slice 2: the relationship, its API, and enforcement
+
+**Context:** Slice 1 added `line_machines` but nothing used it. This slice makes the line the primary filter:
+pick a line, and only that line's machines are offered — and the API, not just the dropdown, enforces it.
+
+**API (`routes/lines.ts`, registered in `routes/index.ts`).** `GET /api/lines` returns every line with its
+machines plus the unassigned ones; read is open to any authenticated role because the operator's New Changeover
+screen needs the mapping to filter its own dropdowns. `PUT /api/lines/:lineId/machines` replaces a line's set and
+is role-gated to qa | supervisor | admin, mirroring `/api/masters`. Assigning a machine that already sits on
+another line **moves** it — the operation deletes the old row inside the same transaction before inserting, which
+is what keeps `UNIQUE(machine_id)` (a machine is on one line) from turning a legitimate drag-and-drop into an
+error. Changes audit through the same chained helper the other configuration writes use
+(`SECURITY_SETTINGS_UPDATED` / `REPORT_OUTPUT_SETTINGS_UPDATED`), with before → after in the detail so a
+mis-assignment can be traced; `LINE_MACHINES_UPDATED` joins the closed `AuditEvent` union.
+
+**Enforcement on `POST /sessions`.** The line and machine pickers were previously advisory — the API accepted any
+string, so nothing stopped a machine running against a line it does not belong to. Both names are now resolved
+against their rosters, and when **both** resolve and the machine is mapped to a different line the changeover is
+**refused (409)** and `line_id`/`machine_id` are recorded on the session. Free text resolves to nothing and is
+accepted exactly as before, which covers the picker's "Other" and every pre-existing session — that is what keeps
+the enforcement additive rather than breaking (D6). A machine with no line mapping is allowed too: unassigned is
+not misassigned.
+
+**Client.** `NewSession.tsx` fetches `/api/lines` and narrows the Machine dropdown to the selected line's
+machines; a line with no machines yet falls back to the full list rather than showing an empty picker — the same
+rule the API applies, so an un-migrated line stays usable. `ManageApprovers.tsx` gains a full-width
+**Line → Machine** section: each line shows its machines as removable chips plus a picker that adds one (moving it
+off whatever line it was on).
+
+**Touches:** `artifacts/api-server/src/routes/lines.ts` (new), `routes/index.ts`, `routes/sessions.ts` (chain
+resolution + 409), `lib/auditLogger.ts` (event), `artifacts/feeder-scanner/src/feeder/pages/{NewSession,ManageApprovers}.tsx`,
+`src/__tests__/integration/line-machine.test.ts` (new, 5 tests).
+
+**Verification:** new integration file — assigning then moving a machine never duplicates (asserted by querying
+`line_machines` directly), a cross-line machine is refused, the matching pair is accepted and **both ids are
+recorded**, free text is still accepted, and an operator cannot reconfigure a line (403). **Fails on the pre-fix
+code**: `expected 201 to be 409` — the mis-assignment was accepted outright. Full suites green: api-server **349
+passed**, integration **10 files / 61 passed**, feeder-scanner **54 passed**; both typechecks clean. Verified live
+end to end: `PUT` assigned dev's only machine to its only line, the re-read shows it on the line and gone from
+unassigned, and the audit row reads `line=Line - 01 machines=[] -> [18]`.

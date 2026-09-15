@@ -25,6 +25,7 @@ import inspectionLogRouter from "./inspection-log";
 import bypassRouter from "./bypass";
 import reelsRouter from "./reels";
 import reportOutputRouter from "./report-output";
+import linesRouter from "./lines";
 
 
 const router: IRouter = Router();
@@ -55,6 +56,7 @@ router.use(inspectionLogRouter);
 router.use(bypassRouter);
 router.use(reelsRouter);
 router.use(reportOutputRouter);
+router.use(linesRouter);
 
 
 export default router;

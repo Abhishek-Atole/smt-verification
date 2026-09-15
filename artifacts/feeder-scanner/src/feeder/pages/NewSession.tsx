@@ -100,7 +100,18 @@ export default function SessionNew() {
   const [qaNames, setQaNames] = useState<string[]>([]);
   const [lineNames, setLineNames] = useState<string[]>([]);
   const [machineNames, setMachineNames] = useState<string[]>([]);
+  const [linesWithMachines, setLinesWithMachines] = useState<
+    { id: number; name: string; machines: { id: number; value: string }[] }[]
+  >([]);
   const [lineName, setLineName] = useState("");
+  // Narrow the machine list to the selected line's machines. A line with no machines
+  // configured yet falls back to the full list rather than showing an empty picker — that
+  // keeps un-migrated lines usable, which is the same rule the API applies on submit.
+  const machineNamesForLine = useMemo(() => {
+    const line = linesWithMachines.find((l) => l.name === lineName);
+    if (!line || line.machines.length === 0) return machineNames;
+    return line.machines.map((m) => m.value);
+  }, [lineName, linesWithMachines, machineNames]);
   const [bomVerificationSkipped, setBomVerificationSkipped] = useState(false);
   const [verificationMode, setVerificationMode] = useState<"AUTO" | "AUTO_LEGACY">("AUTO");
   // A 409 from POST /sessions means another changeover is still in progress and
@@ -149,6 +160,31 @@ export default function SessionNew() {
         setMachineNames(Array.isArray(data.machines) ? data.machines.map((m) => m.value) : []);
       } catch {
         // Leave empty on failure; scan + "Other" still allow entry.
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Which machines belong to which line (/api/lines). Line is the primary filter: picking a
+  // line narrows the machine list to that line's machines, so a machine configured on
+  // another line cannot be picked by mistake. The API enforces the same chain on submit —
+  // this is the convenience, that is the guarantee.
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      try {
+        const res = await fetch("/api/lines", { credentials: "include" });
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          lines?: { id: number; name: string; machines: { id: number; value: string }[] }[];
+        };
+        if (!active) return;
+        setLinesWithMachines(Array.isArray(data.lines) ? data.lines : []);
+      } catch {
+        // Leave empty: the machine list then falls back to every machine, which is the
+        // behaviour before this feature existed.
       }
     })();
     return () => {
@@ -408,7 +444,7 @@ export default function SessionNew() {
         {/* Step 3: Machine — pick from the shared machine list (/api/masters) or scan its QR */}
         <div className="space-y-3">
           <h2 className="text-base sm:text-lg font-bold text-primary border-b border-border pb-2 tracking-wide">3 · MACHINE</h2>
-          <NameSelect label="Machine" names={machineNames} value={machineName} onChange={setMachineName} required />
+          <NameSelect label="Machine" names={machineNamesForLine} value={machineName} onChange={setMachineName} required />
           <div className="flex items-center gap-3 text-xs text-muted-foreground">
             <span className="h-px flex-1 bg-border" />
             or scan

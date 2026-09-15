@@ -83,7 +83,170 @@ export default function ManageApprovers() {
         <ApproverSection title="Lines" category="line" names={lines} onChanged={load} />
         <MachineSection />
       </div>
+
+      {/* Full width: which machines each line runs. Lines and machines are managed
+          separately above; this is the relationship between them, and it is what makes
+          line selection filter the machine list during a changeover. */}
+      <LineMachineSection />
     </div>
+  );
+}
+
+interface LineWithMachines {
+  id: number;
+  name: string;
+  machines: { id: number; value: string }[];
+}
+
+// Assign machines to a line. A machine belongs to exactly ONE line, so picking a machine
+// that currently sits on another line MOVES it here — the API re-points the row rather than
+// duplicating it. Lines with no machines fall back to the full machine list during
+// changeover, so leaving a line unconfigured keeps it usable rather than blocking it.
+function LineMachineSection() {
+  const { toast } = useToast();
+  const [lines, setLines] = useState<LineWithMachines[]>([]);
+  const [allMachines, setAllMachines] = useState<{ id: number; value: string }[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busyLine, setBusyLine] = useState<number | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const [linesRes, mastersRes] = await Promise.all([
+        fetch("/api/lines", { credentials: "include" }),
+        fetch("/api/masters", { credentials: "include" }),
+      ]);
+      if (linesRes.ok) {
+        const data = (await linesRes.json()) as { lines?: LineWithMachines[] };
+        setLines(Array.isArray(data.lines) ? data.lines : []);
+      }
+      if (mastersRes.ok) {
+        const data = (await mastersRes.json()) as { machines?: { id: number; value: string }[] };
+        setAllMachines(Array.isArray(data.machines) ? data.machines : []);
+      }
+    } catch (err) {
+      logger.warn("line/machine load failed", err);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const assign = async (lineId: number, machineIds: number[]) => {
+    setBusyLine(lineId);
+    try {
+      const res = await fetch(`/api/lines/${lineId}/machines`, {
+        method: "PUT",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ machineIds }),
+      });
+      if (!res.ok) {
+        const payload = await res.json().catch(() => null);
+        throw new Error(payload?.error ?? "Failed to update the line");
+      }
+      await load();
+    } catch (err) {
+      toast({
+        title: "Update failed",
+        description: err instanceof Error ? err.message : "Failed to update the line",
+        variant: "destructive",
+      });
+    } finally {
+      setBusyLine(null);
+    }
+  };
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-base">Line → Machine</CardTitle>
+        <p className="text-sm text-muted-foreground">
+          Which machines each line runs. Selecting a line on New Changeover then offers only
+          its machines, so one from another line cannot be picked by mistake.
+        </p>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {loading ? (
+          <div className="flex justify-center py-6">
+            <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+          </div>
+        ) : lines.length === 0 ? (
+          <p className="text-sm text-muted-foreground">
+            No lines yet — add them under “Lines” above, then assign their machines here.
+          </p>
+        ) : (
+          lines.map((line) => {
+            const onThisLine = new Set(line.machines.map((m) => m.id));
+            const assignable = allMachines.filter((m) => !onThisLine.has(m.id));
+            return (
+              <div
+                key={line.id}
+                className="flex flex-wrap items-center gap-2 rounded-sm border border-border bg-background px-3 py-2"
+              >
+                <span className="min-w-[10rem] font-bold text-sm">{line.name}</span>
+
+                {line.machines.length === 0 ? (
+                  <span className="text-xs text-muted-foreground italic">
+                    no machines — all machines offered
+                  </span>
+                ) : (
+                  line.machines.map((m) => (
+                    <span
+                      key={m.id}
+                      className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-xs font-mono"
+                    >
+                      {m.value}
+                      <button
+                        type="button"
+                        aria-label={`Remove ${m.value} from ${line.name}`}
+                        className="text-muted-foreground hover:text-destructive"
+                        disabled={busyLine === line.id}
+                        onClick={() =>
+                          assign(
+                            line.id,
+                            line.machines.filter((x) => x.id !== m.id).map((x) => x.id),
+                          )
+                        }
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))
+                )}
+
+                <select
+                  className="ml-auto h-8 rounded-sm border border-border bg-background px-2 text-xs"
+                  value=""
+                  disabled={busyLine === line.id || assignable.length === 0}
+                  onChange={(e) => {
+                    const id = Number(e.target.value);
+                    if (Number.isInteger(id) && id > 0) {
+                      void assign(line.id, [...line.machines.map((m) => m.id), id]);
+                    }
+                  }}
+                >
+                  <option value="">
+                    {assignable.length === 0 ? "all assigned" : "+ add machine…"}
+                  </option>
+                  {assignable.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.value}
+                    </option>
+                  ))}
+                </select>
+
+                {busyLine === line.id && (
+                  <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
+                )}
+              </div>
+            );
+          })
+        )}
+      </CardContent>
+    </Card>
   );
 }
 
