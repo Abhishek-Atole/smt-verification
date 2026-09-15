@@ -46,6 +46,7 @@ import FeederActiveSessions from "@/feeder/pages/ActiveSessions";
 import FeederSessionHistory from "@/feeder/pages/SessionHistory";
 import FeederVerification from "@/feeder/pages/Verification";
 import QAVerificationQueue from "@/feeder/pages/QAVerificationQueue";
+import FeederDeviations from "@/feeder/pages/Deviations";
 import QAVerificationDetail from "@/feeder/pages/QAVerificationDetail";
 import ManageApprovers from "@/feeder/pages/ManageApprovers";
 import QAInhouseRejection from "@/feeder/pages/QAInhouseRejection";
@@ -210,6 +211,12 @@ function Router() {
                 </Route>
 
                 {/* --- QA reverification routes (200% verification) --- */}
+                <Route path="/feeder/deviations">
+                  {() => (
+                    <ProtectedRoute component={FeederDeviations} allowedRoles={["qa", "supervisor", "admin"]} />
+                  )}
+                </Route>
+
                 <Route path="/feeder/qa-queue">
                   {() => (
                     <ProtectedRoute component={QAVerificationQueue} allowedRoles={["qa", "supervisor"]} />
