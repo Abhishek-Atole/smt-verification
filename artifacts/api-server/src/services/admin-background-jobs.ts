@@ -1,8 +1,9 @@
-import { and, eq, gt, lt, sql } from "drizzle-orm";
+import { and, eq, notInArray, sql } from "drizzle-orm";
 import { db, pool } from "@workspace/db";
 import { dbSizeLog, changeoverOperatorsTable, sessionsTable } from "@workspace/db/schema";
 import { logger } from "../lib/logger";
 import { pushNotification } from "../lib/notify";
+import { TERMINAL_STATUSES } from "../routes/session-guards";
 import { captureSystemSample, pushSample } from "../lib/metricsRingBuffer";
 import { runBackupNow, verifyBackupStorage } from "./backup-service";
 
@@ -46,6 +47,9 @@ export function startAdminBackgroundJobs(): void {
 
   const handoverTimer = setInterval(remindPendingHandovers, HANDOVER_REMINDER_INTERVAL_MS);
   handoverTimer.unref?.();
+  // Same as captureDbSize below: run once at startup rather than waiting a full interval,
+  // so a handover left pending across a restart is chased straight away.
+  void remindPendingHandovers();
   void captureDbSize();
 
   // Only schedule backups once storage is verified off-disk (spec §12.1). A
@@ -102,9 +106,10 @@ function scheduleNextBackup(): void {  const hour = Number(process.env.BACKUP_HO
 // Nudge the recipient of a still-pending handover. A handover parks a changeover until one
 // specific person acts, and that person is on a different screen than whoever sent it — so
 // it gets a reminder rather than relying on them noticing the dashboard prompt once.
-async function remindPendingHandovers(): Promise<void> {
+// Exported so the window/status logic can be exercised directly by a test rather than
+// waiting ten minutes for the interval to tick.
+export async function remindPendingHandovers(): Promise<void> {
   try {
-    const now = Date.now();
     const rows = await db
       .select({
         sessionId: changeoverOperatorsTable.sessionId,
@@ -118,10 +123,18 @@ async function remindPendingHandovers(): Promise<void> {
         and(
           eq(changeoverOperatorsTable.status, "pending"),
           eq(changeoverOperatorsTable.role, "handover"),
-          lt(changeoverOperatorsTable.addedAt, new Date(now - HANDOVER_REMINDER_AFTER_MS)),
-          gt(changeoverOperatorsTable.addedAt, new Date(now - HANDOVER_REMINDER_MAX_AGE_MS)),
-          // A completed/cancelled changeover needs nothing from anyone.
-          eq(sessionsTable.status, "active"),
+          // Compare in the DATABASE's clock domain, not JS's. added_at comes from the
+          // column's defaultNow() — i.e. Postgres local wall-clock (Asia/Kolkata here) —
+          // while a JS Date parameter is sent as UTC. Mixing them skews the window by the
+          // offset (5h30m here), so the "older than 10 minutes" bound silently excluded
+          // every row and the reminder never fired at all.
+          sql`${changeoverOperatorsTable.addedAt} < now() - make_interval(mins => ${HANDOVER_REMINDER_AFTER_MS / 60_000}::int)`,
+          sql`${changeoverOperatorsTable.addedAt} > now() - make_interval(mins => ${HANDOVER_REMINDER_MAX_AGE_MS / 60_000}::int)`,
+          // Only a CLOSED changeover needs nothing from anyone. Matching "active" alone was
+          // wrong: the initiate route allows a handover in any non-terminal status, so one
+          // started during active_splicing (or qa_confirmed etc.) would never be reminded —
+          // exactly the long-running phase where a handover is most likely.
+          notInArray(sessionsTable.status, [...TERMINAL_STATUSES]),
         ),
       );
 

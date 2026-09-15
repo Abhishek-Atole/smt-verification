@@ -3216,3 +3216,43 @@ the giver could still advance a changeover they had given away. api-server **349
 **NOT browser-verified:** the read-only banner and disabled inputs in `ActiveSession`/`SplicingPage` rest on
 typecheck and code review only — the Playwright venv had been removed and re-creating it was declined, so unlike
 the earlier AUTO_LEGACY work there is no UI-level confirmation here.
+
+## Handover reminder never fired — JS Date vs DB wall-clock, and hook-timeout fallout
+
+**Context:** Re-tracing the handover flow from scratch against the live dev data found a pending handover
+already sitting in the database (session 85, Suraj Gurav → Operator 1, pending since 11:52). Everything upstream
+checked out — pending row, `handover_added` audit, recipient notification, recipient correctly 403 until
+accepting, and the giver matching the read-only predicate. But the **reminder job had never fired**: the API
+logged "Admin background jobs started", the tick ran, and it matched zero rows.
+
+**Root cause (measured, not inferred):** `added_at` comes from the column's `defaultNow()` — Postgres **local**
+wall-clock (`TimeZone = Asia/Kolkata` here) — while a JS `Date` parameter is sent as **UTC**. The job built its
+bounds with `new Date(Date.now() - …)`, so the two sides differed by the offset (5h30m) and the "older than 10
+minutes" comparison excluded every row. Proven by binding the same predicate both ways in SQL: the local-naive
+bound matched **1** row, the UTC-naive bound matched **0** — and the job found 0. This is the same IST-naive
+family as the recorded audit-chain skew, reached through a different door.
+
+**Decision & why:** express the window in the **database's** clock domain — `added_at < now() - make_interval(mins
+=> …)` — rather than constructing `Date` objects in JS. Both bounds move into one domain, so no offset can creep
+back in. The startup path now also runs the reminder once (`void remindPendingHandovers()`), matching
+`captureDbSize()`'s existing precedent, so a handover left pending across a restart is chased immediately instead
+of after a full interval. The status filter was also wrong: it matched only `status = 'active'`, but the initiate
+route allows a handover in any non-terminal status, so one started during `active_splicing` — the longest phase —
+was never reminded at all. Now `notInArray(status, TERMINAL_STATUSES)`.
+
+**Touches:** `artifacts/api-server/src/services/admin-background-jobs.ts`,
+`artifacts/api-server/src/__tests__/integration/handover-reminder.test.ts` (new, 4 tests),
+`artifacts/api-server/vitest.config.ts`.
+
+**Verification:** the live proof — after the fix, session 85's recipient received "Changeover #85 is waiting for
+you to accept the handover" (notification 85, 13:44:10); the same job ticked at 13:20 and produced nothing. The
+new tests cover the mid-splicing case (fails under the old `status = 'active'` filter with `expected +0 to be 1`),
+the "just initiated" case, a closed changeover, and a no-longer-pending handover. **Test fixtures must age rows
+with `sql\`now() - make_interval(...)\``, not a JS Date** — writing one and comparing against `now()` in the job
+is the very skew being fixed, so a JS-Date fixture would have made the test pass for the wrong reason.
+
+**Test-infra note:** adding a ninth integration file pushed the parallel `beforeAll` hooks past vitest's 10s
+default — each does a heavy `await import("../../app")`, and the timeout killed them mid-setup, leaving
+half-created fixtures and reporting the file as failed with every test *skipped*, which reads as a product
+failure. `hookTimeout: 60_000` / `testTimeout: 30_000` in `vitest.config.ts`. Suite now 9 files / 53 passed,
+verified stable across two consecutive runs.
