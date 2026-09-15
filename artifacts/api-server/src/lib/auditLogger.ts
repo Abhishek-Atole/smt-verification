@@ -57,7 +57,11 @@ type AuditEvent =
   // Machine programs (line → machine → program)
   | "PROGRAM_CREATED"
   | "PROGRAM_UPDATED"
-  | "PROGRAM_DELETED";
+  | "PROGRAM_DELETED"
+  // Deviation components (non-BOM part used under approval)
+  | "DEVIATION_RAISED"
+  | "DEVIATION_APPROVED"
+  | "DEVIATION_REJECTED";
 
 import crypto from "node:crypto";
 import { desc, isNotNull } from "drizzle-orm";

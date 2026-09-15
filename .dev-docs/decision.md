@@ -3445,3 +3445,41 @@ program refused, the matching one accepted **and recorded**, and an operator bar
 **11 files / 66 passed**, feeder-scanner **54**; both typechecks clean. Verified live: created a program against
 dev's machine (201), read it back filtered by that machine, soft-deleted it (the listing returns 0), and the audit
 sequence reads `PROGRAM_CREATED … machine=18` → `PROGRAM_DELETED`.
+
+## Deviation components — Slice 4 (server): raise, approve, and the closure gate
+
+**Context:** The BOM specifies one part and a different one is used under an approved deviation. Slice 1 created
+`component_deviations`; this slice implements the workflow behind it. Deliberately separate from the existing
+BOM-verification **bypass** (an approval to skip BOM checking for a whole changeover) and from **qa_rejections**
+(a QA refusing a scan) — both untouched.
+
+**API (`routes/deviations.ts`).** `POST /sessions/:id/deviations` raises one per feeder scan; the BOM row for that
+feeder is resolved server-side so the record names the *standard* component even when the client omits it — the
+point of a deviation is what it replaced. `reason` is mandatory (asserted by a test): an unexplained deviation is
+worthless. Raising pushes a QA notification immediately, because the deviation blocks closure and must not sit
+unseen. `GET /deviations/pending` is the QA queue (oldest first, so nothing starves);
+`POST /deviations/:id/approve|reject` records approver **id and name**, timestamp and remarks, and notifies
+whoever raised it — a rejection only matters to them. Deciding twice is a 409, and rejection keeps the row:
+clearing it would lose the history of what was asked and refused. All writes emit
+`DEVIATION_RAISED` / `DEVIATION_APPROVED` / `DEVIATION_REJECTED` through the chained audit helper.
+
+**The closure gate** (`routes/sessions.ts`) sits beside the existing FIFO guard on the direct-close path:
+`countPendingDeviations(sessionId) > 0` returns **409 with the count**. The operator is free to carry on feeding —
+a deviation is recorded, not blocking — but the changeover cannot be signed off before the approval lands, which
+is what makes the approval meaningful rather than decorative. `countPendingDeviations` is exported from the
+deviations router so the guard and any future caller share one definition.
+
+**Touches:** `artifacts/api-server/src/routes/deviations.ts` (new), `routes/index.ts`, `routes/sessions.ts`
+(closure gate + import), `lib/auditLogger.ts` (3 events),
+`src/__tests__/integration/deviations.test.ts` (new, 6 tests).
+
+**Verification:** the new file covers recording with all approval fields, the mandatory reason, the closure gate,
+approve-lifts-the-block, reject-keeps-the-record, an operator barred from approving (403), and double-decision
+(409). **Fails on the pre-fix code**: `expected 200 to be 409` — the changeover closed despite a pending
+deviation, which is exactly the hole this closes. Full suites green: api-server **349**, integration
+**12 files / 72 passed**, feeder-scanner **54**; typechecks clean. Live: rebuilt, `/api/deviations/pending`
+serves the QA queue.
+
+**NOT done in this slice — the client UI.** There is no screen yet to *raise* a deviation from the scan-mismatch
+path, or for QA to approve from. The workflow is enforced and testable via the API, but the operator cannot reach
+it from the UI until that lands. Tracked as the remainder of Slice 4.

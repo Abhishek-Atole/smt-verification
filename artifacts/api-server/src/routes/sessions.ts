@@ -11,6 +11,7 @@ import { pushNotification } from "../lib/notify";
 import { isUniqueViolation } from "../lib/dbErrors";
 import { formatSmtSessionId } from "../lib/session-id";
 import { findBlockingSession, findEarlierUnfinished, hasOutgoingHandover, outgoingHandover } from "./session-guards";
+import { countPendingDeviations } from "./deviations";
 import { TimestampService } from "../services/timestamp-service";
 import { beginReportArchive } from "../services/report-archive-service";
 import PDFDocument from "pdfkit";
@@ -88,6 +89,12 @@ async function requireLegacySessionOwnership(
  *
  * Keyed on the ACTOR having initiated a handover, so a supervisor overriding a splice lock
  * on someone else's changeover is unaffected.
+ */
+/**
+ * A changeover cannot CLOSE while a deviation on it is still awaiting QA. The operator is
+ * free to carry on feeding (the deviation is recorded, not blocking), but the point of the
+ * approval is defeated if the changeover can be signed off before it lands — so the gate
+ * sits at closure, alongside the existing FIFO guard.
  */
 async function blockIfHandedOver(
   req: AuthRequest,
@@ -1683,6 +1690,17 @@ router.patch("/sessions/:sessionId", requireRole("operator", "qa", "supervisor",
               id: earlierUnfinished.id,
               status: earlierUnfinished.status,
             },
+          });
+          return;
+        }
+
+        // Deviations gate closure: using a non-BOM component is allowed, closing the
+        // changeover while that use is still unapproved is not.
+        const pendingDeviations = await countPendingDeviations(sessionId);
+        if (pendingDeviations > 0) {
+          res.status(409).json({
+            error: `This changeover has ${pendingDeviations} deviation${pendingDeviations === 1 ? "" : "s"} awaiting QA approval and cannot be closed yet.`,
+            pendingDeviations,
           });
           return;
         }

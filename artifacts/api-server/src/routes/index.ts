@@ -27,6 +27,7 @@ import reelsRouter from "./reels";
 import reportOutputRouter from "./report-output";
 import linesRouter from "./lines";
 import programsRouter from "./programs";
+import deviationsRouter from "./deviations";
 
 
 const router: IRouter = Router();
@@ -59,6 +60,7 @@ router.use(reelsRouter);
 router.use(reportOutputRouter);
 router.use(linesRouter);
 router.use(programsRouter);
+router.use(deviationsRouter);
 
 
 export default router;
