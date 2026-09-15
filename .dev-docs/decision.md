@@ -3256,3 +3256,43 @@ default — each does a heavy `await import("../../app")`, and the timeout kille
 half-created fixtures and reporting the file as failed with every test *skipped*, which reads as a product
 failure. `hookTimeout: 60_000` / `testTimeout: 30_000` in `vitest.config.ts`. Suite now 9 files / 53 passed,
 verified stable across two consecutive runs.
+
+## Handover — reject now notifies; handing back no longer downgrades an owner
+
+**Context:** Re-tracing the handover flow end to end (from the live pending handover on session 85) turned up two
+live defects alongside the reminder bug.
+
+1. **Reject notified nobody.** Accepting pushed a notification to the giver; rejecting did not. The giver is
+   read-only from the moment they initiate (`blockIfHandedOver`), so a rejection silently *restored* their write
+   access with no signal — they were left assuming they still could not act on the changeover.
+2. **Handing back downgraded an existing owner.** The initiate path ran `onConflictDoUpdate` on
+   `(sessionId, operatorId)` unconditionally setting `role: "handover", status: "pending"`. Handing a changeover
+   to someone who already owned it — typically back to the creator — therefore rewrote their
+   `creator`/`accepted` row, which (a) stripped their read access until they accepted, because
+   `requireLegacySessionOwnership` only honours `accepted`, and (b) destroyed the `creator` role permanently.
+
+**Decision & why (the hand-back choice confirmed via AskUserQuestion — "don't downgrade an existing owner row"):**
+the reject handler now pushes the mirror of the accept notification. The initiate handler looks the recipient's row
+up first: when it is `accepted` it updates **only** `fromOperatorId` + `notes`, leaving `role` and `status` alone —
+they could already work the changeover, so there is nothing to accept, while `from_operator_id` is exactly what
+makes the giver read-only (`outgoingHandover`) and releases them from the single-active guard
+(`ownedSessionIds`). With no row, or a `pending`/`rejected` one, the existing insert + `onConflictDoUpdate`
+re-arm path is unchanged. **Residual risk accepted knowingly:** in the hand-back case the giver becomes read-only
+immediately and the recipient needs no acceptance, so if they have already left the station the changeover rests
+with them — inherent to handover (you can always hand to someone absent), and a supervisor can re-initiate.
+
+**Touches:** `artifacts/api-server/src/routes/verification.ts` (reject notification),
+`artifacts/api-server/src/routes/sessions.ts` (initiate branch), `artifacts/api-server/src/__tests__/integration/handover-accept.test.ts` (3 tests).
+
+**Verification:** all three new tests **fail on the pre-fix code** — `expected 'handover' to be 'creator'` (the
+downgrade) and `expected 0 to be greater than 0` (no rejection notification) — and pass after; the re-arm test
+passes both before and after, confirming that branch is untouched. api-server **349 passed**; integration
+**9 files / 56 passed**; feeder-scanner **54 passed**; both typechecks clean; live on the dev server.
+
+**Deliberately NOT done — the dead legacy initiate route.** The plan called for deleting
+`POST /api/verification/handover/:sessionId`, but reading it to delete it revealed a documented, deliberate
+retention decision in the code: *"Left in place rather than deleted so any out-of-tree client still gets a 404
+instead of a crash; do not build on it."* That contradicts the plan's premise, so it was surfaced rather than
+deleted. Worth noting the stated rationale does not hold — deleting the route also yields a 404 from Express's
+default handler — so keeping it costs ~110 lines and one dead-table import for no compatibility benefit.
+Awaiting a decision.

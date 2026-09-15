@@ -34,10 +34,12 @@ const inactiveOpId = randomUUID();
 let app: import("express").Express;
 let db: typeof import("@workspace/db")["db"];
 let eq: typeof import("drizzle-orm")["eq"];
+let and: typeof import("drizzle-orm")["and"];
 let usersTable: typeof import("@workspace/db/schema")["usersTable"];
 let bomsTable: typeof import("@workspace/db/schema")["bomsTable"];
 let sessionsTable: typeof import("@workspace/db/schema")["sessionsTable"];
 let changeoverOperatorsTable: typeof import("@workspace/db/schema")["changeoverOperatorsTable"];
+let notificationsTable: typeof import("@workspace/db/schema")["notificationsTable"];
 let signAccessToken: typeof import("../../lib/authTokens")["signAccessToken"];
 let findBlockingSession: typeof import("../../routes/session-guards")["findBlockingSession"];
 
@@ -76,7 +78,7 @@ describe.runIf(runIntegration)("handover accept/reject round-trip (real DB)", ()
   beforeAll(async () => {
     app = (await import("../../app")).default;
     ({ db } = await import("@workspace/db"));
-    ({ eq } = await import("drizzle-orm"));
+    ({ eq, and } = await import("drizzle-orm"));
     ({ signAccessToken } = await import("../../lib/authTokens"));
     ({ findBlockingSession } = await import("../../routes/session-guards"));
     const schema = await import("@workspace/db/schema");
@@ -84,6 +86,7 @@ describe.runIf(runIntegration)("handover accept/reject round-trip (real DB)", ()
     bomsTable = schema.bomsTable;
     sessionsTable = schema.sessionsTable;
     changeoverOperatorsTable = schema.changeoverOperatorsTable;
+    notificationsTable = schema.notificationsTable;
 
     app.set("trust proxy", 1);
 
@@ -212,6 +215,130 @@ describe.runIf(runIntegration)("handover accept/reject round-trip (real DB)", ()
     // Released from the single-active rule, but still able to open the session.
     const readable = await request(app).get(`/api/sessions/${sessionId}`).set("Cookie", cookieA);
     expect(readable.status).not.toBe(403);
+  });
+
+  test("handing back to the creator preserves their owner row", async () => {
+    // A → B, B accepts, then B hands it back to A. The recipient here ALREADY owns the
+    // changeover, and the initiate path used to rewrite that row to handover/pending —
+    // which stripped A's read access until they accepted, and destroyed the creator role.
+    const handbackSessionId = await seedSession();
+
+    await request(app)
+      .post(`/api/sessions/${handbackSessionId}/handover`)
+      .set("Cookie", cookieA)
+      .set("X-Requested-With", csrf)
+      .send({ toOperatorId: opBId })
+      .expect(201);
+    await request(app)
+      .post(`/api/verification/handover/${handbackSessionId}/accept`)
+      .set("Cookie", cookieB)
+      .set("X-Requested-With", csrf)
+      .expect(200);
+
+    await request(app)
+      .post(`/api/sessions/${handbackSessionId}/handover`)
+      .set("Cookie", cookieB)
+      .set("X-Requested-With", csrf)
+      .send({ toOperatorId: opAId, notes: "handing back" })
+      .expect(201);
+
+    const [row] = await db
+      .select({
+        role: changeoverOperatorsTable.role,
+        status: changeoverOperatorsTable.status,
+        fromOperatorId: changeoverOperatorsTable.fromOperatorId,
+      })
+      .from(changeoverOperatorsTable)
+      .where(
+        and(
+          eq(changeoverOperatorsTable.sessionId, handbackSessionId),
+          eq(changeoverOperatorsTable.operatorId, opAId),
+        ),
+      );
+
+    expect(row?.role).toBe("creator"); // not downgraded to "handover"
+    expect(row?.status).toBe("accepted"); // never forced back to "pending"
+    expect(row?.fromOperatorId).toBe(opBId); // but the transfer IS recorded
+
+    // A never lost access...
+    const readable = await request(app)
+      .get(`/api/sessions/${handbackSessionId}`)
+      .set("Cookie", cookieA);
+    expect(readable.status).not.toBe(403);
+
+    // ...and B, the giver, is read-only.
+    const write = await request(app)
+      .post(`/api/sessions/${handbackSessionId}/submit-qa`)
+      .set("Cookie", cookieB)
+      .set("X-Requested-With", csrf);
+    expect(write.body.error).toBe("handover_read_only");
+  });
+
+  test("rejecting notifies the giver that they can work again", async () => {
+    // Accepting notifies the giver; rejecting used to notify nobody. The giver is read-only
+    // from the moment they hand over, so a rejection silently restores their access — they
+    // need telling, or they assume they still cannot act on the changeover.
+    const rejectSession = await seedSession();
+
+    await request(app)
+      .post(`/api/sessions/${rejectSession}/handover`)
+      .set("Cookie", cookieA)
+      .set("X-Requested-With", csrf)
+      .send({ toOperatorId: opBId })
+      .expect(201);
+    await request(app)
+      .post(`/api/verification/handover/${rejectSession}/reject`)
+      .set("Cookie", cookieB)
+      .set("X-Requested-With", csrf)
+      .expect(200);
+
+    const rows = await db
+      .select({ id: notificationsTable.id })
+      .from(notificationsTable)
+      .where(
+        and(
+          eq(notificationsTable.eventClass, "handover"),
+          eq(notificationsTable.relatedEntityId, String(rejectSession)),
+          eq(notificationsTable.targetUserId, opAId),
+        ),
+      );
+    expect(rows.length).toBeGreaterThan(0);
+  });
+
+  test("a rejected handover can still be re-armed as pending", async () => {
+    // Guards the branch split in the initiate path: handing to someone with NO row, or a
+    // rejected one, must still create/re-arm a pending row. Only an existing ACCEPTED row
+    // is left alone.
+    const reArmSession = await seedSession();
+
+    await request(app)
+      .post(`/api/sessions/${reArmSession}/handover`)
+      .set("Cookie", cookieA)
+      .set("X-Requested-With", csrf)
+      .send({ toOperatorId: opBId })
+      .expect(201);
+    await request(app)
+      .post(`/api/verification/handover/${reArmSession}/reject`)
+      .set("Cookie", cookieB)
+      .set("X-Requested-With", csrf)
+      .expect(200);
+    await request(app)
+      .post(`/api/sessions/${reArmSession}/handover`)
+      .set("Cookie", cookieA)
+      .set("X-Requested-With", csrf)
+      .send({ toOperatorId: opBId, notes: "retry" })
+      .expect(201);
+
+    const [row] = await db
+      .select({ status: changeoverOperatorsTable.status })
+      .from(changeoverOperatorsTable)
+      .where(
+        and(
+          eq(changeoverOperatorsTable.sessionId, reArmSession),
+          eq(changeoverOperatorsTable.operatorId, opBId),
+        ),
+      );
+    expect(row?.status).toBe("pending");
   });
 
   test("a still-pending handover does NOT release the sender", async () => {

@@ -1215,22 +1215,48 @@ router.post("/sessions/:sessionId/handover", requireAuth, async (req: AuthReques
     // recipient is added directly as 'accepted' (supervisors are privileged and
     // bypass the ownership filters anyway). onConflictDoUpdate re-arms a fresh
     // pending handover if the same operator was previously handed this session
-    // and rejected/accepted it.
-    await db
-      .insert(changeoverOperatorsTable)
-      .values({
-        sessionId,
-        operatorId: toOperatorId,
-        role: "handover",
-        status: "pending",
-        fromOperatorId: actor.id,
-        notes: notes || null,
-        acceptedAt: null,
-      })
-      .onConflictDoUpdate({
-        target: [changeoverOperatorsTable.sessionId, changeoverOperatorsTable.operatorId],
-        set: { role: "handover", status: "pending", fromOperatorId: actor.id, notes: notes || null, acceptedAt: null },
-      });
+    // and rejected it.
+    //
+    // Exception — handing to someone who ALREADY owns the changeover, typically
+    // handing it back to the creator: that unconditional write used to rewrite their
+    // creator/'accepted' row to handover/'pending'. That stripped their read access
+    // (ownership only honours 'accepted') until they accepted, and destroyed the
+    // creator role permanently. Leave such a row's role and status alone and record
+    // only who it came from: they could already work the changeover, so there is
+    // nothing to accept — while from_operator_id is what makes the giver read-only
+    // (outgoingHandover) and releases them from the single-active guard.
+    const [existingRecipient] = await db
+      .select({ id: changeoverOperatorsTable.id, status: changeoverOperatorsTable.status })
+      .from(changeoverOperatorsTable)
+      .where(
+        and(
+          eq(changeoverOperatorsTable.sessionId, sessionId),
+          eq(changeoverOperatorsTable.operatorId, toOperatorId),
+        ),
+      );
+
+    if (existingRecipient?.status === "accepted") {
+      await db
+        .update(changeoverOperatorsTable)
+        .set({ fromOperatorId: actor.id, notes: notes || null })
+        .where(eq(changeoverOperatorsTable.id, existingRecipient.id));
+    } else {
+      await db
+        .insert(changeoverOperatorsTable)
+        .values({
+          sessionId,
+          operatorId: toOperatorId,
+          role: "handover",
+          status: "pending",
+          fromOperatorId: actor.id,
+          notes: notes || null,
+          acceptedAt: null,
+        })
+        .onConflictDoUpdate({
+          target: [changeoverOperatorsTable.sessionId, changeoverOperatorsTable.operatorId],
+          set: { role: "handover", status: "pending", fromOperatorId: actor.id, notes: notes || null, acceptedAt: null },
+        });
+    }
     if (toSupervisorId) {
       await db
         .insert(changeoverOperatorsTable)

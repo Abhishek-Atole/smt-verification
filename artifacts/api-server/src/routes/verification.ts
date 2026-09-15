@@ -3070,6 +3070,23 @@ router.post(
         });
       });
 
+      // Mirror the accept path: the giver goes read-only the moment they hand over, so a
+      // rejection silently RESTORES their ability to work. Without this they get no signal
+      // either way and are left assuming they still cannot act on the changeover.
+      if (pending.fromOperatorId) {
+        await pushNotification({
+          type: "success",
+          message: `Your handover of changeover #${sessionId} was rejected by ${actor.name}`,
+          detail: "You can work on it again.",
+          entityId: String(sessionId),
+          eventClass: "handover",
+          targetUserId: String(pending.fromOperatorId),
+          relatedEntityType: "session",
+          relatedEntityId: String(sessionId),
+          createdByUserId: actor.id,
+        });
+      }
+
       res.json({ success: true, message: "Handover rejected" });
     } catch (err) {
       req.log.error(err);
