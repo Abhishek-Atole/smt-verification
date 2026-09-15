@@ -42,8 +42,23 @@ const valueOf = (name) => {
   return i >= 0 ? argv[i + 1] : undefined;
 };
 
+const USAGE = `usage: node scripts/reset-admin.mjs <employee_id> [options]
+
+  --password <pw>    set this password (omit to be prompted, or to have one generated)
+  --create           create the account if it does not exist
+  --role <role>      role for a created account (default: admin)
+  --name "<text>"    display name for a created account
+  --rename <new_id>  rotate the login identifier to <new_id>
+  --master           mark as the master account (excluded from admin listings)
+
+examples:
+  node scripts/reset-admin.mjs engineer1                       # reset a password
+  node scripts/reset-admin.mjs engineer1 --password secret123  # ...to a known one
+  node scripts/reset-admin.mjs newadmin --create --master      # make a new master admin
+  node scripts/reset-admin.mjs old_id --rename new_id          # rotate the login`;
+
 if (!employeeId) {
-  console.error("usage: node scripts/reset-admin.mjs <employee_id> [--password <pw>] [--create] [--role admin]");
+  console.error(USAGE);
   process.exit(1);
 }
 
