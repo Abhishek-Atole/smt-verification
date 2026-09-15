@@ -3603,3 +3603,32 @@ it is the correct tool, and it is reversible.
 **Also noted:** the admin portal reports `mustChange: true` rather than refusing with 423. The 423 gate lives on
 the normal request path (`attachActor`), not the admin portal login — so the portal answers 200 and tells the UI a
 change is required. That is the behaviour to expect from a first-login password reset on an admin account.
+
+## Master account hidden from admin listings
+
+**Context:** The master account was still visible in the admin Users list. The user was told the tradeoff — a list
+that hides a real account is a list that lies — and chose it anyway: *"this is the master account, this is the most
+secure one."* Built as asked.
+
+**Decision & why (a flag, never a hardcoded id):** `users.is_master` (boolean, default false), and the Users query
+becomes `WHERE is_master = false`. The alternative — matching on the literal employee_id — was rejected outright:
+it would put the master's login into this repository, handing the most privileged credential in the system to
+anyone who reads the source. The flag is set at provisioning time by
+`node scripts/reset-admin.mjs <id> --create --master`, so **the id exists only in the database**.
+
+**Migration 0009 is deliberately inert** — it adds a defaulted column and names no account. Until a row is marked,
+the filtering changes nothing, so deploying it cannot hide anything by accident.
+
+**Touches:** `lib/db/src/schema/users.ts`, `migrations/ops/0009_add_is_master.sql` (new),
+`artifacts/api-server/src/routes/admin.ts` (users list), `scripts/reset-admin.mjs` (`--master`).
+
+**Verification:** the running build contains `is_master = false`; the master row is marked; its login works. The
+list itself was not fetched over HTTP (that needs an admin sign-in with the user's new password).
+
+**⚠️ Discrepancy to confirm:** the account was created as `Abhishek_Atole#$%_170403`, but the database now holds
+`Abhishek_Atole#$%_171509` — it was renamed after creation, presumably from the admin panel. The marking used the
+pattern `^Abhishek_Atole#\$%_[0-9]+$`, which matched exactly one row. **If a different account was meant to be the
+master, the flag is on the wrong row** and must be moved.
+
+**Note:** the admin Users list is cached (`userCache`), so a change to `is_master` is not reflected until the cache
+expires or the API restarts.

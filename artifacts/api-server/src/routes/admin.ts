@@ -285,11 +285,16 @@ router.get("/users", requireAdminAuth, slideAdminCookie, async (_req, res) => {
     return;
   }
 
+  // The master (break-glass) account is excluded from admin listings. Matched on is_master
+  // rather than a literal employee_id, so the master's id never appears in this source —
+  // hardcoding it here would hand the most privileged login to anyone reading the repo.
   const rows = await db.execute<{
     id: string; name: string; role: string; employee_id: string;
     is_active: boolean; created_at: Date;
   }>(sql`SELECT id, name, role, employee_id, is_active, created_at
-         FROM users ORDER BY name`);
+         FROM users
+         WHERE is_master = false
+         ORDER BY name`);
   const payload = {
     users: rows.rows.map((r) => ({
       id: r.id, name: r.name, role: r.role,

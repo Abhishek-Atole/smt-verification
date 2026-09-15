@@ -111,6 +111,10 @@ try {
 
   const hash = await bcrypt.hash(password, 12);
 
+  // --master marks this as the break-glass account, which admin listings exclude. Set here
+  // rather than in a migration so the master's employee_id never enters the repository.
+  const asMaster = flag("master");
+
   if (rows.length === 0) {
     if (!shouldCreate) {
       console.error(`No user with employee_id "${employeeId}". Re-run with --create to add one.`);
@@ -128,6 +132,9 @@ try {
        VALUES (gen_random_uuid(), $1::text, $4::text, $2::"UserRole", $3, true, false, $2::text, now())`,
       [employeeId, role, hash, displayName],
     );
+    if (asMaster) {
+      await client.query("UPDATE users SET is_master = true WHERE employee_id = $1", [employeeId]);
+    }
     console.log(`created ${role} "${employeeId}"`);
   } else {
     const user = rows[0];
@@ -135,6 +142,7 @@ try {
       "UPDATE users SET password_hash = $1, is_active = true, must_change_password = false WHERE id = $2",
       [hash, user.id],
     );
+    if (asMaster) await client.query("UPDATE users SET is_master = true WHERE id = $1", [user.id]);
     console.log(`reset password for ${user.role} "${employeeId}" (${user.name})`);
   }
 
