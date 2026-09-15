@@ -3680,3 +3680,38 @@ raw `sql` form, which is the pattern that file already uses for its user queries
 **Verification:** both typechecks clean; api-server **349 passed**, feeder-scanner **54 passed**; rebuilt and
 running, with `master_protected` present in the served bundle. The refusal path itself was not exercised over HTTP
 (that needs an admin session), and the UI was not browser-verified.
+
+## Line + machine move onto the BOM (design agreed, NOT yet built)
+
+**Context:** With Line → Machine built as a separate config screen plus programs on machines, the operator still
+had to configure two things before any filtering worked, and forgetting either made the filter look inert. The
+user proposed that the **BOM** carry the line number and machine at upload, so the program list follows from the
+selection. Agreed; this supersedes nothing, it moves where the mapping comes from.
+
+**Decisions (confirmed via AskUserQuestion):**
+1. **A BOM carries BOTH line and machine** — a BOM belongs to one specific line and one specific machine.
+2. **Line → Machine is KEPT** as the roster saying which machines belong to a line (nothing already built is
+   thrown away; the BOM's line chooses from it).
+3. **A program still belongs to a machine** — the chain line → machines → programs is unchanged.
+
+**Resulting flow.** Upload/edit a BOM → tag it with a line and a machine (the machine list narrowed by the chosen
+line, using the existing `line_machines` roster). At changeover the operator picks the BOM, which **determines the
+line and machine**, and the program list is that machine's programs. The line/machine dropdowns on New Changeover
+become derived from the BOM rather than independently chosen — which is the point: they can no longer disagree
+with the BOM being run.
+
+**What this needs (not started):**
+- `boms` gains `line_id` → `approvers.id` and `machine_id` → `master_lists.id`, both nullable (existing BOMs have
+  neither and must keep working).
+- BOM create/edit API accepts and validates them; **validate the machine belongs to the line** via `line_machines`,
+  the same rule already enforced on `POST /sessions`.
+- BOM upload/edit UI captures them (line first, then its machines).
+- New Changeover: derive/validate line + machine from the selected BOM instead of free choice; keep the program
+  dropdown filtered by that machine.
+
+**Open question to settle before building:** what happens when a BOM has no line/machine tagged (every BOM that
+exists today)? The safe answer is to allow it and fall back to today's behaviour — free line/machine choice — so
+nothing breaks while BOMs are tagged. Confirm before implementing.
+
+**Status:** design agreed, nothing implemented. The previously approved five slices (schema, Line→Machine,
+Programs, Deviation, 200% toggle) are all built and committed.
