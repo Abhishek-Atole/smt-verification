@@ -2717,18 +2717,30 @@ router.get(
   requireAuth,
   async (_req: AuthRequest, res) => {
     try {
-      const operators = await db
-        .select({
-          id: usersTable.id,
-          name: usersTable.name,
-          employeeId: usersTable.employee_id,
-          role: usersTable.role,
-        })
-        .from(usersTable)
-        .where(eq(usersTable.role, "operator"))
-        .orderBy(usersTable.name);
+      const personFields = {
+        id: usersTable.id,
+        name: usersTable.name,
+        employeeId: usersTable.employee_id,
+        role: usersTable.role,
+      };
 
-      res.json({ operators });
+      // Both lists feed the handover picker. This used to return operators only, so the
+      // modal's "Supervisor (optional)" dropdown was permanently empty — it showed "No
+      // supervisors available" no matter how many supervisors existed, because the client
+      // never received a supervisors list to fill it with.
+      //
+      // Inactive accounts are excluded: a handover target has to be able to log in, and a
+      // deactivated employee would leave the changeover owned by nobody.
+      const [operators, supervisors] = await Promise.all([
+        db.select(personFields).from(usersTable)
+          .where(and(eq(usersTable.role, "operator"), eq(usersTable.is_active, true)))
+          .orderBy(usersTable.name),
+        db.select(personFields).from(usersTable)
+          .where(and(eq(usersTable.role, "supervisor"), eq(usersTable.is_active, true)))
+          .orderBy(usersTable.name),
+      ]);
+
+      res.json({ operators, supervisors });
     } catch (err) {
       _req.log.error(err);
       res.status(500).json({ error: "Failed to load operators" });

@@ -3143,3 +3143,30 @@ session `seedSession()` creates, since the added test leaked a third fixture and
 api-server suite **349 passed**; **integration suite 8 files / 47 passed / 4 skipped**. Also worth recording:
 with a correctly-sized (≥32 char) `JWT_SECRET`, the whole integration suite passes locally — `feederFlow.test.ts`
 only failed before because of its 22-char fallback secret.
+
+## Handover picker — supervisor list never populated; pickers made searchable
+
+**Context:** Reported as "in the shift handover section there is not supervisor option". Two independent faults,
+both required for the symptom: `GET /verification/handover/operators` returned `{ operators }` only — it queried
+`role = 'operator'` and never looked at supervisors — and the modal's `supervisors` state was declared but
+**never assigned**, so even a correct payload would have left the dropdown empty. The client only ever called
+`setOperators`.
+
+**Decision & why:** the endpoint now returns both lists (`{ operators, supervisors }`) in one round trip, and the
+client sets both. The endpoint additionally filters to `is_active = true`: a handover target has to be able to
+log in, and a deactivated account would leave the changeover owned by nobody — dev has a dozen disabled
+`Load Operator NN` fixtures that were being offered as targets. The pickers were then rebuilt as a shared local
+`PersonPicker` (Popover + search Input + a `max-h-56 overflow-y-auto` list) replacing the plain Radix `Select`,
+per the request to search the roster by name and scroll it. Search matches name **or** employee id, since both
+are shown in each row. No new dependency: `popover.tsx`, `input.tsx` and `cn` already existed, and `cmdk` is not
+installed — adding it for two dropdowns would not have paid for itself.
+
+**Touches:** `artifacts/api-server/src/routes/verification.ts` (handover/operators), `artifacts/feeder-scanner/src/feeder/HandoverModal.tsx` (imports, `PersonPicker`, both call sites; the now-unused `Select` imports were dropped).
+
+**Verification:** new test in `handover-accept.test.ts` — the picker lists supervisors, includes an active
+operator, and excludes a deactivated one. **Fails on the pre-fix code** with
+`TypeError: Cannot read properties of undefined (reading 'map')` (`res.body.supervisors` did not exist).
+api-server **349 passed**; feeder-scanner **54 passed**; both typechecks clean. Endpoint confirmed live against
+the dev API: 10 active operators, 2 supervisors (previously zero supervisors). **The search/scroll interaction
+was NOT browser-verified** — the Playwright venv was deliberately removed mid-task, so that part rests on
+typecheck and code review only.

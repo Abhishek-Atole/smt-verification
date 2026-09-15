@@ -26,6 +26,10 @@ process.env.ADMIN_IP_ALLOWLIST = "";
 const csrf = "XMLHttpRequest";
 const OP_A_NAME = "HO Operator A";
 const OP_B_NAME = "HO Operator B";
+const SUP_NAME = "HO Supervisor S";
+const INACTIVE_OP_NAME = "HO Operator Inactive";
+const supId = randomUUID();
+const inactiveOpId = randomUUID();
 
 let app: import("express").Express;
 let db: typeof import("@workspace/db")["db"];
@@ -86,6 +90,10 @@ describe.runIf(runIntegration)("handover accept/reject round-trip (real DB)", ()
     await db.insert(usersTable).values([
       { id: opAId, name: OP_A_NAME, role: "operator", employee_id: `HO-A-${Date.now()}` },
       { id: opBId, name: OP_B_NAME, role: "operator", employee_id: `HO-B-${Date.now()}` },
+      { id: supId, name: SUP_NAME, role: "supervisor", employee_id: `HO-S-${Date.now()}` },
+      // Deactivated account: must NOT be offered as a handover target — nobody would be
+      // able to accept it.
+      { id: inactiveOpId, name: INACTIVE_OP_NAME, role: "operator", employee_id: `HO-I-${Date.now()}`, is_active: false },
     ]);
     const [bom] = await db.insert(bomsTable)
       .values({ name: `ho-bom-${Date.now()}`, description: "handover fixture" })
@@ -109,6 +117,23 @@ describe.runIf(runIntegration)("handover accept/reject round-trip (real DB)", ()
     if (bomId) await db.delete(bomsTable).where(eq(bomsTable.id, bomId));
     await db.delete(usersTable).where(eq(usersTable.id, opAId));
     await db.delete(usersTable).where(eq(usersTable.id, opBId));
+    await db.delete(usersTable).where(eq(usersTable.id, supId));
+    await db.delete(usersTable).where(eq(usersTable.id, inactiveOpId));
+  });
+
+  test("the picker lists supervisors as well as active operators", async () => {
+    const res = await request(app)
+      .get("/api/verification/handover/operators")
+      .set("Cookie", cookieA);
+    expect(res.status).toBe(200);
+
+    // The modal's "Supervisor (optional)" dropdown was permanently empty: this endpoint
+    // returned operators only, so the client had no supervisors list to fill it from.
+    expect(res.body.supervisors.map((s: { name: string }) => s.name)).toContain(SUP_NAME);
+
+    const operatorNames = res.body.operators.map((o: { name: string }) => o.name);
+    expect(operatorNames).toContain(OP_B_NAME);
+    expect(operatorNames).not.toContain(INACTIVE_OP_NAME);
   });
 
   test("B has no access to A's changeover before any handover", async () => {
