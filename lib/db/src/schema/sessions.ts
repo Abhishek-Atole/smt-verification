@@ -3,6 +3,9 @@ import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod/v4";
 import { bomsTable } from "./bom";
 import { usersTable } from "./users";
+import { approversTable } from "./approvers";
+import { masterListsTable } from "./master_lists";
+import { programsTable } from "./programs";
 
 export const changeoverSessionStatusEnum = pgEnum("changeover_session_status", [
   "active",
@@ -51,6 +54,19 @@ export const sessionsTable = pgTable("sessions", {
   splicingSubmittedAt: timestamp("splicing_submitted_at"),
   machineName: text("machine_name"),
   lineName: text("line_name"),
+  // Machine program used for this changeover, and the line it ran on. Both are additive:
+  // line_name/machine_name above stay as the free-text record they have always been, so
+  // every historical session and report keeps rendering. These carry the structured,
+  // filterable reference for new sessions.
+  lineId: integer("line_id").references(() => approversTable.id),
+  machineId: integer("machine_id").references(() => masterListsTable.id),
+  programId: uuid("program_id").references(() => programsTable.id),
+  // 200% QA verification, snapshotted at submission so flipping the admin setting never
+  // changes a changeover already in the QA queue. NULL means "created before this existed"
+  // and is read as TRUE — the behaviour every existing session already went through.
+  // splicing_qa_mode records how the gate was satisfied: 'qa' | 'auto'.
+  splicingQaRequired: boolean("splicing_qa_required"),
+  splicingQaMode: text("splicing_qa_mode"),
   // Module 1: BOM verification skip + single-approver gate. When skipped, either
   // a QA or a Supervisor (one is sufficient) must approve before progression.
   bomVerificationSkipped: boolean("bom_verification_skipped").notNull().default(false),

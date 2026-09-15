@@ -142,6 +142,11 @@ info "UserRole enum created"
 # Ops migrations
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$APP_DIR/migrations/ops/0003_add_constraints_and_indexes.sql"
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$APP_DIR/migrations/ops/0004_manage_analytics_views.sql"
+# 0007 seeds the single-row verification_settings config (push creates the table but cannot
+# seed it) and is a no-op for the rest on a fresh database. Idempotent, so it is safe here
+# even though push has already built the tables. 0005/0006 need no entry: push covers them
+# from the Drizzle schema.
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$APP_DIR/migrations/ops/0007_line_machine_program_deviations_and_verification_settings.sql"
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$APP_DIR/scripts/add-indexes.sql"
 info "Ops migrations applied"
 

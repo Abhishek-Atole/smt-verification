@@ -1,7 +1,8 @@
-import { pgTable, uuid, text, timestamp, boolean, index } from "drizzle-orm/pg-core";
+import { pgTable, uuid, text, timestamp, boolean, integer, index } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod/v4";
 import { usersTable } from "./users";
+import { masterListsTable } from "./master_lists";
 
 export const programsTable = pgTable(
   "programs",
@@ -10,7 +11,11 @@ export const programsTable = pgTable(
     programName: text("program_name").notNull(),
     stage: text("stage").notNull(),
     version: text("version").notNull().default("1.0"),
-    machineId: text("machine_id"),
+    // Which machine this program runs on. Was free text with no foreign key and nothing
+    // filtering by it; the table has zero rows and zero consumers, so making it a real
+    // reference costs nothing now and is what lets a line narrow the machine list and a
+    // machine narrow the program list.
+    machineId: integer("machine_id").references(() => masterListsTable.id),
     status: text("status").notNull().default("active"),
     qrPayload: text("qr_payload"),
     qrHash: text("qr_hash"),

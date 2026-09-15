@@ -3306,3 +3306,60 @@ trap is gone. Verified live after rebuild: legacy path 404s as an unknown route,
 `POST /api/sessions/:id/handover` still 403s a non-owner as it should, and `/verification/handover/pending`
 still 200s. api-server **349 passed**; integration **9 files / 56 passed**.
 **Git:** `de90f9f` + the deletion commit.
+
+## Line→Machine→Program, deviations, 200% QA — Slice 1: schema + migration
+
+**Context:** Three features were requested: line-scoped machine **programs** so a program from another line cannot
+be picked during BOM feeding/changeover, a **deviation** workflow for a non-BOM component under QA approval, and
+an admin **toggle for 200% QA verification**. Reconnaissance changed two of the assumptions:
+
+- **The `programs` family is dead schema.** `programs`, `program_versions`, `program_issues`, `issue_comments`
+  are declared and exported but **no route imports `programsTable`, no `/programs` endpoint exists, and the client
+  has no program UI** (its only "program" match is *Zebra Programming Language* in `lib/labels/zpl.ts`). Table
+  counts confirmed: programs 0, program_versions 0, program_issues 0. Requirement 1 is a **build**, not an
+  extension.
+- **There is no Line→Machine relationship anywhere.** Lines are `approvers` rows with `category='line'` (name
+  only — the schema comment omits 'line' but `routes/approvers.ts:28` filters it), machines are `master_lists`
+  rows with `category='machine'` (flat, shared with defect_type), and `sessions.line_name`/`machine_name` are
+  unvalidated free text. `programs.machine_id` was free text with no FK.
+
+**Decisions (confirmed with the user):** 200% OFF **auto-approves** rather than skipping; a **machine belongs to a
+line** and a program follows its machine; a deviation is raised **per feeder scan**, the operator proceeds but
+**closure is blocked** until approved; program management is a new subsystem; the 200% setting is **snapshotted
+per session** at submission; the migration touches **new records only**, existing rows stay unassigned.
+
+**⚠️ `drizzle-kit push` is unsafe against an existing database — this is the most important finding.**
+push makes the database match the schema, i.e. it **drops whatever the schema does not declare**. The live
+database carries **twelve such tables**, four of them audit-chain backups:
+`_prisma_migrations`, `audit_log`, `bom_alternatives`, `bom_headers`, `bom_line_items`, `changeovers`,
+`splice_records_prisma`, `verification_scans`, and `audit_logs_rebase_bak_20260822084612 / …085900 / …090638 /
+…092830`. `push --force` would have deleted them. It also aborts on its own for this release
+(`programs.machine_id` text → integer needs an explicit `USING` clause, which the generator does not emit —
+"column machine_id cannot be cast automatically to type integer"). A first push attempt without `--force`
+stopped at an interactive prompt **instead of applying**, which is the only reason nothing was lost. push remains
+correct on a FRESH database (that is what CI does, and it is how the test DB was migrated). **The upgrade path
+for every existing database is `migrations/ops/0007_…sql`**, applied by `install-local.sh` and by the client
+update script — purely additive, never a drop.
+
+**Decision & why:** `migrations/ops/0007_line_machine_program_deviations_and_verification_settings.sql` creates
+`line_machines` (`UNIQUE(machine_id)` — a machine is on one line; drop that index if one ever needs two),
+`component_deviations` (per-scan, keeps rejected rows as history), `verification_settings` (single-row config,
+seeded `splicing_qa_required = TRUE` so today's behaviour is the default and turning the gate OFF is a deliberate
+admin act), the five new `sessions` columns, and the `programs.machine_id` retype + FK. The retype is guarded on
+the current column type inside a `DO` block because the cast is **not** idempotent — re-applying it against an
+already-integer column errors on `NULLIF(machine_id, '')`. Existing sessions get `splicing_qa_required = NULL`,
+which is **read as TRUE**, so every historical changeover keeps the gate it actually ran under. The client update
+script gains a migration step (it previously promised "code-only — NO database migration") that runs after the
+source overlay and before the service restarts, failing loudly rather than starting an API against an
+un-migrated database; `install-local.sh` gains 0007 for the seed row.
+
+**Touches:** `lib/db/src/schema/{line_machines,component_deviations,verification_settings}.ts` (new),
+`programs.ts` (`machine_id` → integer FK), `sessions.ts` (5 columns + 3 imports), `schema/index.ts`,
+`migrations/ops/0007_…sql` (new), `scripts/install-local.sh`, `update-client-v2.5.3.sh`.
+
+**Verification:** `typecheck:libs`, api-server and feeder-scanner `tsc --noEmit` all clean; lib/db schema test
+passes. Dev and test databases verified **identical** for every new object (3 tables, 5 session columns,
+`programs.machine_id` integer, settings row with `required=true`). The migration was applied twice to dev to
+prove idempotency — second run produced only NOTICEs. Both deploy scripts pass `bash -n`. **No regression:**
+api-server **349 passed**, integration **9 files / 56 passed**, feeder-scanner **54 passed**. No behaviour change
+in this slice — nothing reads the new tables yet.
