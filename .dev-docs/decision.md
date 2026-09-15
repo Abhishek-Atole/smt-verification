@@ -3582,3 +3582,24 @@ returned **HTTP 200**. The `--create` path was fixed twice against real errors b
 **Two things to check before shipping:** `scripts/` is subject to the client-payload prune — confirm
 `reset-admin.mjs` survives it, or the recovery path will not exist on the client. And re-verify the update script
 glob actually picks up future migrations.
+
+## Admin portal login ignored is_active — deactivating an admin did nothing
+
+**Context:** Found while trying to reduce the system to a single admin. Deactivating `Abhishek_Atole01`
+(`is_active = false`) did **not** stop it signing in — the admin portal login still returned 200 with a valid
+`adminId` and full admin access.
+
+**Root cause:** the admin login lookup (`routes/admin.ts`) filtered on `role = 'admin'` and `employee_id` only —
+`is_active` was never part of the credential check. So deactivating an admin, which is the normal way to take
+access away, silently left them with the same access they had before. Offboarding did nothing.
+
+**Fix:** `eq(usersTable.is_active, true)` added to the where clause. Verified: the deactivated admin now answers
+**401 "Invalid credentials"**, while the active master still signs in.
+
+**Consequence for the single-admin goal:** the other two admins were **deactivated, not deleted** — deletion would
+break history FKs (`sessions.operator_id`, `audit_logs.changed_by`). Deactivation was useless until this fix; now
+it is the correct tool, and it is reversible.
+
+**Also noted:** the admin portal reports `mustChange: true` rather than refusing with 423. The 423 gate lives on
+the normal request path (`attachActor`), not the admin portal login — so the portal answers 200 and tells the UI a
+change is required. That is the behaviour to expect from a first-login password reset on an admin account.

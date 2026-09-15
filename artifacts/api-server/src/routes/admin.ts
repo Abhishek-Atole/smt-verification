@@ -122,7 +122,16 @@ router.post("/auth/login", async (req, res) => {
     must_change_password: usersTable.must_change_password,
   })
     .from(usersTable)
-    .where(and(eq(usersTable.role, "admin"), eq(usersTable.employee_id, username)))
+    // is_active is part of the credential check. Without it, deactivating an admin — the
+    // normal way to take access away — left them able to sign in to the admin portal
+    // exactly as before, so offboarding silently did nothing.
+    .where(
+      and(
+        eq(usersTable.role, "admin"),
+        eq(usersTable.employee_id, username),
+        eq(usersTable.is_active, true),
+      ),
+    )
     .limit(1);
 
   if (!user || !user.password_hash) {
