@@ -1,6 +1,6 @@
 import { Router, type IRouter, type Response } from "express";
 import { db } from "@workspace/db";
-import { bomsTable, bomItemsTable, changeoverSessionsTable, sessionsTable } from "@workspace/db/schema";
+import { bomsTable, bomItemsTable, changeoverSessionsTable, sessionsTable, lineMachinesTable, masterListsTable, approversTable } from "@workspace/db/schema";
 import { eq, and, sql, isNull, isNotNull } from "drizzle-orm";
 import { attachActor, requireRole, requireAuth, requireStepUp, type AuthRequest } from "../middleware/auth";
 import { bomCache, buildKey, getCached, invalidatePrefix, setCached } from "../lib/cache";
@@ -232,9 +232,52 @@ router.get("/bom", requireRole("operator", "qa", "supervisor", "admin"), async (
   }
 });
 
+
+// A BOM carries the line and machine it runs on. Both are optional — every BOM that
+// predates this has neither, and an untagged BOM falls back to choosing them by hand at
+// changeover — but when they ARE given, the machine must belong to that line. That is the
+// same rule POST /sessions enforces, so a BOM can never be tagged with a pairing a
+// changeover would then refuse.
+async function validateLineMachine(
+  lineIdRaw: unknown,
+  machineIdRaw: unknown,
+): Promise<{ lineId: number | null; machineId: number | null } | { error: string }> {
+  const lineId = lineIdRaw === undefined || lineIdRaw === null || lineIdRaw === "" ? null : Number(lineIdRaw);
+  const machineId = machineIdRaw === undefined || machineIdRaw === null || machineIdRaw === "" ? null : Number(machineIdRaw);
+
+  if (lineId === null && machineId === null) return { lineId: null, machineId: null };
+  if (lineId === null || machineId === null) {
+    return { error: "lineId and machineId must be provided together (or both omitted)" };
+  }
+  if (!Number.isInteger(lineId) || lineId <= 0 || !Number.isInteger(machineId) || machineId <= 0) {
+    return { error: "lineId and machineId must be positive integers" };
+  }
+
+  const [line] = await db
+    .select({ id: approversTable.id, name: approversTable.name })
+    .from(approversTable)
+    .where(and(eq(approversTable.id, lineId), eq(approversTable.category, "line")));
+  if (!line) return { error: "Unknown line" };
+
+  const [machine] = await db
+    .select({ id: masterListsTable.id, value: masterListsTable.value })
+    .from(masterListsTable)
+    .where(and(eq(masterListsTable.id, machineId), eq(masterListsTable.category, "machine")));
+  if (!machine) return { error: "Unknown machine" };
+
+  const [mapped] = await db
+    .select({ lineId: lineMachinesTable.lineId })
+    .from(lineMachinesTable)
+    .where(eq(lineMachinesTable.machineId, machineId));
+  if (mapped && mapped.lineId !== lineId) {
+    return { error: `Machine "${machine.value}" is not configured on line ${line.name}.` };
+  }
+  return { lineId, machineId };
+}
+
 router.post("/bom", requireRole("qa", "supervisor", "admin"), requireStepUp, async (req: AuthRequest, res) => {
   try {
-    const { name, description, version, product, customer, cavityCount, revisionLabel, revisionNotes } = req.body;
+    const { name, description, version, product, customer, cavityCount, revisionLabel, revisionNotes, lineId, machineId } = req.body;
     if (!name) {
       res.status(400).json({ error: "name is required" });
       return;
@@ -245,6 +288,12 @@ router.post("/bom", requireRole("qa", "supervisor", "admin"), requireStepUp, asy
       res.status(400).json({ error: "cavityCount is required and must be an integer >= 1" });
       return;
     }
+    const pairing = await validateLineMachine(lineId, machineId);
+    if ("error" in pairing) {
+      res.status(409).json({ error: pairing.error });
+      return;
+    }
+
     const [bom] = await db.insert(bomsTable).values({
       name,
       description,
@@ -254,6 +303,8 @@ router.post("/bom", requireRole("qa", "supervisor", "admin"), requireStepUp, asy
       cavityCount: cavity,
       revisionLabel: revisionLabel || null,
       revisionNotes: revisionNotes || null,
+      lineId: pairing.lineId,
+      machineId: pairing.machineId,
     }).returning();
     invalidateBomCache();
     await auditLog({ event: "BOM_CREATED", operatorId: req.actor?.id, detail: `BOM "${bom.name}" created`, ip: req.ip });
@@ -336,11 +387,11 @@ router.get("/bom/:bomId", requireRole("operator", "qa", "supervisor", "admin"), 
 router.patch("/bom/:bomId", requireRole("qa", "supervisor", "admin"), requireStepUp, async (req: AuthRequest, res) => {
   try {
     const bomId = Number(req.params.bomId);
-    const { name, description, version, product, customer, cavityCount } = req.body;
+    const { name, description, version, product, customer, cavityCount, lineId, machineId } = req.body;
 
     if (!(await assertBomEditable(bomId, res))) return;
 
-    const updateData: { name?: string; description?: string; version?: string; product?: string; customer?: string; cavityCount?: number } = {};
+    const updateData: { name?: string; description?: string; version?: string; product?: string; customer?: string; cavityCount?: number; lineId?: number | null; machineId?: number | null } = {};
     if (name !== undefined) updateData.name = name;
     if (description !== undefined) updateData.description = description;
     if (version !== undefined) updateData.version = version;
@@ -354,6 +405,18 @@ router.patch("/bom/:bomId", requireRole("qa", "supervisor", "admin"), requireSte
         return;
       }
       updateData.cavityCount = cavity;
+    }
+    // Tagging (or re-tagging) the BOM with its line and machine. This is how every BOM that
+    // predates the feature gets tagged, so it must accept a change of either or both, and
+    // accept clearing them back to untagged.
+    if (lineId !== undefined || machineId !== undefined) {
+      const pairing = await validateLineMachine(lineId, machineId);
+      if ("error" in pairing) {
+        res.status(409).json({ error: pairing.error });
+        return;
+      }
+      updateData.lineId = pairing.lineId;
+      updateData.machineId = pairing.machineId;
     }
     
     const [updatedBom] = await db

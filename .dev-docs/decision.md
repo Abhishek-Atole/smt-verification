@@ -3715,3 +3715,30 @@ nothing breaks while BOMs are tagged. Confirm before implementing.
 
 **Status:** design agreed, nothing implemented. The previously approved five slices (schema, Line→Machine,
 Programs, Deviation, 200% toggle) are all built and committed.
+
+## BOM carries its line and machine (schema + API built)
+
+**Context:** agreed design — a BOM is tagged with the line and machine it runs on, so a changeover's line and
+machine follow from the BOM being run instead of being chosen independently and able to disagree with it.
+
+**Built:**
+- `boms.line_id` / `boms.machine_id`, both **nullable** — every BOM that exists has neither, and an untagged BOM
+  falls back to choosing them by hand, exactly as today. Nothing is backfilled with a guess.
+- Migration `0010` (additive, idempotent), applied to dev and test. **No foreign keys on purpose**: lines live in
+  `approvers` and machines in `master_lists`, both editable rosters — a deleted machine must not block a BOM edit.
+  Validity is enforced at the API layer instead, where the `line_machines` roster is available to check against.
+- `validateLineMachine()` in `routes/bom.ts`, used by **both** create and edit: both must be given together or
+  neither; both must exist and be of the right category; and if the machine is mapped to a line, it must be THAT
+  line. This is the same rule `POST /sessions` enforces, so a BOM can never be tagged with a pairing a changeover
+  would then refuse. An unmapped machine is allowed — unassigned is not misassigned.
+- The edit path accepts any of the two being changed or cleared, because **tagging every existing BOM can only
+  happen through it**.
+
+**⚠️ NOT verified end-to-end.** The BOM write routes are behind `requireStepUp` — a fresh password confirmation —
+and the reauth cookie was not honoured over curl (`verify-override` returned `valid:true`, the PATCH still answered
+`reauth_required` 403). So the tagging was **not** exercised through HTTP. BOM 3 remains untagged; nothing was
+changed. The UI performs this flow (it prompts for the password), and that is the way to exercise it. **The
+mismatch case (machine belonging to another line) has no test at all** for BOMs — sessions have one, BOMs do not.
+
+**Still to build:** the BOM upload/edit UI fields (line first, then its machines), and making New Changeover derive
+the line and machine from the selected BOM rather than offering them as free choices. Neither is started.

@@ -23,6 +23,12 @@ export const bomsTable = pgTable("boms", {
   isLatest: boolean("is_latest").default(true),
   // Revision lifecycle: 'active' (usable) | 'locked' | 'hold'. Anything != active is blocked.
   status: text("status").default("active"),
+  // Which line and machine this BOM is run on. Tagging the BOM — rather than choosing line and
+  // machine independently at changeover — is what stops the two disagreeing with the BOM being
+  // run. Nullable on purpose: every BOM that existed before this has neither, and must keep
+  // working; an untagged BOM simply falls back to choosing them by hand.
+  lineId: integer("line_id"),
+  machineId: integer("machine_id"),
 });
 
 export const bomItemsTable = pgTable(
