@@ -448,6 +448,29 @@ router.post("/users/:id/reset-password", requireAdminAuth, slideAdminCookie, asy
     return;
   }
   const password_hash = await bcrypt.hash(password, 12);
+
+  // The master (break-glass) account cannot be reset from the panel. Its whole purpose is to
+  // be the credential that no other admin can take over — if any admin could reset it, the
+  // first compromised admin account would hand over the most privileged login in the system.
+  // Recovery is deliberately still possible, but only from the server console
+  // (scripts/reset-admin.mjs), which needs shell access to the host.
+  const masterCheck = await db.execute<{ is_master: boolean }>(
+    sql`SELECT is_master FROM users WHERE id = ${id}`,
+  );
+  if (masterCheck.rows[0]?.is_master) {
+    await auditLog({
+      event: "USER_PASSWORD_RESET",
+      operatorId: req.admin?.adminId,
+      detail: `REFUSED: attempted panel reset of the master account (${id})`,
+      ip: req.ip,
+    });
+    res.status(403).json({
+      error: "master_protected",
+      message: "The master account can only be reset from the server console.",
+    });
+    return;
+  }
+
   // PRD §Phase-1:203 — an admin reset sets a temporary password, so re-arm the
   // forced-change flag: the user must set their own password on next login,
   // exactly like first login (APP-FLOW §5). Without this, a user whose flag was

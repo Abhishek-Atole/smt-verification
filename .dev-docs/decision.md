@@ -3653,3 +3653,30 @@ node scripts/reset-admin.mjs <current_id> --rename <new_id> --password <pw>   # 
 **Verification:** rotated the dev master twice — once to a test value and back — confirming `is_master` stayed
 true and `must_change_password` stayed false on both passes. The first attempt printed a generated password it
 never used (rotation-only path); guarded, and re-tested clean.
+
+## Role sections in User Management, and the master protected from panel resets
+
+**Role sections.** Roles were already colour-coded, but the label was raw lowercase in a plain chip and the API
+returns everyone in name order — so with ~30 accounts the roles sat interleaved and were hard to scan. The list now
+renders a **labelled divider before each role group** (admin → supervisor → qa → operator → storekeeper), the chip
+is uppercase and outlined in its own role colour, and the sort copies before sorting — with no search or filter
+applied the array IS the `users` state, and `sort()` mutates in place, so the first cut would have mutated React
+state on every render.
+
+**Master protected from panel resets.** `POST /api/admin/users/:id/reset-password` now refuses when the target has
+`is_master`. Rationale: the master's entire purpose is to be the credential no other admin can take over — if any
+admin could reset it, the first compromised admin account would hand over the most privileged login in the system.
+**Recovery is deliberately preserved**: the refusal is scoped to the panel, and `scripts/reset-admin.mjs` still
+works from the server console, which requires shell access to the host. Refusals are audited as
+`USER_PASSWORD_RESET` with a `REFUSED:` detail, so an attempt is visible rather than silent.
+
+The user chose this over "make it truly unchangeable", which they had asked for earlier: that would have disabled
+the recovery script and left one unrecoverable account.
+
+**Type note:** `admin.ts` could not see `usersTable.is_master` through drizzle's types even though the schema
+declares it (`lib/db/src/schema/users.ts:18`) — `tsc` reported the property missing. The guard therefore uses the
+raw `sql` form, which is the pattern that file already uses for its user queries.
+
+**Verification:** both typechecks clean; api-server **349 passed**, feeder-scanner **54 passed**; rebuilt and
+running, with `master_protected` present in the served bundle. The refusal path itself was not exercised over HTTP
+(that needs an admin session), and the UI was not browser-verified.

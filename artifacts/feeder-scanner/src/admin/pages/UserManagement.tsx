@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react";
+import { Fragment, useState, useMemo } from "react";
 import { useAdmin } from "../admin-context";
 import { adminApi, ApiError, type AdminUser, type UserRole } from "../api";
 import ConfirmModal from "../components/ConfirmModal";
@@ -230,8 +230,26 @@ export default function UserManagement() {
             {filtered.length === 0 && (
               <tr><td colSpan={6} style={{ padding: "2rem", textAlign: "center", color: "#475569" }}>No users found</td></tr>
             )}
-            {filtered.map((u) => (
-              <tr key={u.id} style={{ borderBottom: "1px solid rgba(30,42,58,0.5)", background: u.isActive ? undefined : "rgba(255,68,68,0.03)" }}>
+            {filtered.map((u, index) => {
+              // One labelled section per role: a divider before the first row of each group,
+              // so the roles are separated rather than merely sorted together.
+              const startsRole = index === 0 || filtered[index - 1].role !== u.role;
+              const accent = roleColors[u.role]?.color ?? "#94a3b8";
+              return (
+              <Fragment key={u.id}>
+                {startsRole && (
+                  <tr>
+                    <td colSpan={6} style={{
+                      padding: "1rem 0.75rem 0.4rem",
+                      color: accent, fontSize: 11, fontWeight: 800,
+                      letterSpacing: "0.14em", textTransform: "uppercase",
+                      borderBottom: `2px solid ${accent}`,
+                    }}>
+                      {u.role}
+                    </td>
+                  </tr>
+                )}
+              <tr style={{ borderBottom: "1px solid rgba(30,42,58,0.5)", background: u.isActive ? undefined : "rgba(255,68,68,0.03)" }}>
                 <td style={{ padding: "0.5rem 0.75rem", color: "#cbd5e1" }}>{u.name}</td>
                 <td style={{ padding: "0.5rem 0.75rem", color: "#94a3b8", fontSize: 12 }}>{u.employeeId ?? "—"}</td>
                 <td style={{ padding: "0.5rem 0.75rem" }}>
@@ -281,7 +299,9 @@ export default function UserManagement() {
                   </div>
                 </td>
               </tr>
-            ))}
+              </Fragment>
+              );
+            })}
           </tbody>
         </table>
       </div>
