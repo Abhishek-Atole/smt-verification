@@ -150,6 +150,14 @@ export const adminApi = {
     archiveEnabled?: boolean;
     archiveRoot?: string | null;
   }) => call<{ settings: ReportOutputSettings }>("PATCH", "/admin/report-output-settings", patch),
+
+  // 200% QA verification — the splicing gate. Off auto-approves the splices instead of
+  // skipping the step; the value is snapshotted per session, so flipping it never changes a
+  // changeover already in the QA queue.
+  getVerificationSettings: () =>
+    call<{ settings: { splicingQaRequired: boolean } }>("GET", "/admin/verification-settings"),
+  updateVerificationSettings: (patch: { splicingQaRequired: boolean }) =>
+    call<{ settings: { splicingQaRequired: boolean } }>("PATCH", "/admin/verification-settings", patch),
 };
 
 export interface ReportOutputSettings {

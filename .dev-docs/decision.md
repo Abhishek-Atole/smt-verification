@@ -3517,3 +3517,29 @@ Worth knowing before writing any other splice query.
 
 **Verification:** api-server `tsc --noEmit` clean. **No test written yet** — and therefore no pre-fix proof — for
 this slice; the admin UI is also still outstanding, so the setting can only be flipped via the API.
+
+## 200% QA toggle — admin UI (Slice 5 complete)
+
+**Context:** The setting was reachable only via the API, so no admin could actually flip it.
+
+**Decision & why:** the admin portal carries its **own cookie**, so it cannot use the operator-facing
+`PATCH /api/verification-settings` (which sits behind `attachActor` and reads `smt_token`). Added
+`GET`/`PATCH /api/admin/verification-settings` behind `requireAdminAuth` + `slideAdminCookie`, mirroring
+report-output-settings exactly — but **both doors call the same two helpers** (`getSplicingQaRequired` /
+`setSplicingQaRequired`), extracted for this purpose, so the two entry points cannot drift apart. The admin PATCH
+audits with `(admin portal)` appended so the trail distinguishes it from the operator-facing route.
+
+**Client:** new `admin/pages/VerificationSettings.tsx` + a nav entry ("200% QA Verification") + two `adminApi`
+methods. The page states plainly what each setting means — including that OFF auto-approves and closes without a
+QA officer — and notes that changeovers already awaiting QA are unaffected, because the value is snapshotted per
+session.
+
+**Touches:** `artifacts/api-server/src/routes/{admin,verification-settings}.ts`,
+`artifacts/feeder-scanner/src/admin/{api.ts,AdminGate.tsx,components/AdminNav.tsx,pages/VerificationSettings.tsx}`.
+
+**Verification:** api-server and feeder-scanner `tsc --noEmit` clean; client **54 passed**; rebuilt and live —
+`GET /api/admin/verification-settings` answers **401** without the admin cookie (exists, correctly gated) and the
+operator-facing `GET /api/verification-settings` answers `{"splicingQaRequired":true}`. **Not browser-verified** —
+the page was not driven in a browser, only typechecked and routed.
+
+**Note:** the admin page is reachable at the admin portal → "200% QA Verification".

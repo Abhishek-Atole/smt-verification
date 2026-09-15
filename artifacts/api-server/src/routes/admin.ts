@@ -38,6 +38,7 @@ import { snapshot as metricsSnapshot, latest as metricsLatest } from "../lib/met
 import { checkLockout, recordFailure, recordSuccess } from "../lib/lockoutStore";
 import { userCache, buildKey, getCached, invalidatePrefix, setCached, getCacheStats } from "../lib/cache";
 import { pushNotification, type NotificationType } from "../lib/notify";
+import { getSplicingQaRequired, setSplicingQaRequired } from "./verification-settings";
 
 const DEVICE_TYPES: DeviceType[] = ["end_device", "admin_device", "store_device", "server"];
 const DEVICE_STATUSES: DeviceStatus[] = ["active", "blocked", "pending"];
@@ -963,6 +964,36 @@ router.post("/notifications/broadcast", requireAdminAuth, slideAdminCookie, asyn
   });
 
   res.status(201).json({ success: true, targetRole: rawRole });
+});
+
+// ─── 200% QA verification (splicing gate) ───────────────────────────────────────
+// The admin portal carries its own cookie, so it cannot use the attachActor route the
+// operator screens read (/api/verification-settings). Both doors call the same helpers —
+// one implementation, no chance of the two drifting apart.
+//
+// The GET here exists so the admin page can prefill the current value; the operator-facing
+// GET already serves everyone else.
+router.get("/verification-settings", requireAdminAuth, slideAdminCookie, async (_req, res) => {
+  res.json({ settings: { splicingQaRequired: await getSplicingQaRequired() } });
+});
+
+router.patch("/verification-settings", requireAdminAuth, slideAdminCookie, async (req: AdminAuthRequest, res: Response) => {
+  const body = req.body as { splicingQaRequired?: unknown } | null;
+  if (typeof body?.splicingQaRequired !== "boolean") {
+    res.status(400).json({ error: "splicingQaRequired must be a boolean" });
+    return;
+  }
+
+  const { before, after } = await setSplicingQaRequired(body.splicingQaRequired, req.admin?.username);
+
+  await auditLog({
+    event: "QA_VERIFICATION_SETTINGS_UPDATED",
+    operatorId: req.admin?.adminId,
+    detail: `splicingQaRequired ${before} -> ${after} (admin portal)`,
+    ip: req.ip,
+  });
+
+  res.json({ settings: { splicingQaRequired: after } });
 });
 
 export default router;

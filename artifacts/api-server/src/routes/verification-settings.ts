@@ -32,6 +32,29 @@ export async function getSplicingQaRequired(): Promise<boolean> {
   return row?.required ?? true;
 }
 
+/**
+ * Flip the gate. Shared by the operator-facing PATCH below and the admin-portal one
+ * (`/api/admin/verification-settings`), which authenticate differently — the admin portal
+ * carries its own cookie, so it cannot use the attachActor route. One implementation, two
+ * doors.
+ */
+export async function setSplicingQaRequired(
+  required: boolean,
+  actorName: string | undefined,
+): Promise<{ before: boolean; after: boolean }> {
+  const before = await getSplicingQaRequired();
+
+  await db
+    .insert(verificationSettingsTable)
+    .values({ id: true, splicingQaRequired: required, updatedBy: actorName ?? null, updatedAt: new Date() })
+    .onConflictDoUpdate({
+      target: verificationSettingsTable.id,
+      set: { splicingQaRequired: required, updatedBy: actorName ?? null, updatedAt: new Date() },
+    });
+
+  return { before, after: required };
+}
+
 // Readable by ANY authenticated role: the operator's Splicing screen needs to know whether
 // it is about to be gated before it submits, not after the server answers.
 router.get("/verification-settings", async (_req: AuthRequest, res: Response) => {
@@ -51,13 +74,7 @@ router.patch("/verification-settings", requireRole("admin"), async (req: AuthReq
   const before = await getSplicingQaRequired();
   const after = parsed.data.splicingQaRequired;
 
-  await db
-    .insert(verificationSettingsTable)
-    .values({ id: true, splicingQaRequired: after, updatedBy: req.actor?.name ?? null, updatedAt: new Date() })
-    .onConflictDoUpdate({
-      target: verificationSettingsTable.id,
-      set: { splicingQaRequired: after, updatedBy: req.actor?.name ?? null, updatedAt: new Date() },
-    });
+  await setSplicingQaRequired(after, req.actor?.name);
 
   await auditLog({
     event: "QA_VERIFICATION_SETTINGS_UPDATED",
