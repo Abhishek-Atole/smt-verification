@@ -1,7 +1,7 @@
 
 import { Router, type IRouter, type Response, type NextFunction } from "express";
 import { db } from "@workspace/db";
-import { sessionsTable, scanRecordsTable, spliceRecordsTable, bomItemsTable, bomsTable, auditLogsTable, usersTable, changeoverOperatorsTable, splicingLockStateTable, approversTable, masterListsTable, lineMachinesTable, type BomItem } from "@workspace/db/schema";
+import { sessionsTable, scanRecordsTable, spliceRecordsTable, bomItemsTable, bomsTable, auditLogsTable, usersTable, changeoverOperatorsTable, splicingLockStateTable, approversTable, masterListsTable, lineMachinesTable, programsTable, type BomItem } from "@workspace/db/schema";
 import { eq, and, or, sql, desc, isNull, isNotNull, count, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { attachActor, requireRole, requireAuth, type AuthRequest } from "../middleware/auth";
@@ -972,7 +972,7 @@ router.post("/sessions", requireRole("operator", "qa", "supervisor", "admin"), a
     const {
       bomId, companyName, customerName, panelName, supervisorName,
       operatorName, qaName, engineerName, shiftName, shiftDate, logoUrl, productionCount,
-      machineName, lineName, verificationMode, pcbName,
+      machineName, lineName, verificationMode, pcbName, programId,
       bomVerificationSkipped,
     } = req.body;
 
@@ -1103,6 +1103,28 @@ router.post("/sessions", requireRole("operator", "qa", "supervisor", "admin"), a
       }
     }
 
+    // The program must be one of that machine's programs. This is the last link in
+    // line → machine → program: the picker is already filtered, but the API is what makes
+    // "a program from another machine/line" impossible rather than merely inconvenient.
+    let programRow: { id: string; programName: string; machineId: number | null } | undefined;
+    if (programId && machineRow) {
+      const [found] = await db
+        .select({ id: programsTable.id, programName: programsTable.programName, machineId: programsTable.machineId })
+        .from(programsTable)
+        .where(and(eq(programsTable.id, String(programId)), isNull(programsTable.deletedAt)));
+      if (!found) {
+        res.status(400).json({ error: "Unknown program" });
+        return;
+      }
+      if (found.machineId !== machineRow.id) {
+        res.status(409).json({
+          error: `Program "${found.programName}" does not belong to machine "${machineRow.value}".`,
+        });
+        return;
+      }
+      programRow = found;
+    }
+
     const [session] = await db
       .insert(sessionsTable)
       .values({
@@ -1117,6 +1139,7 @@ router.post("/sessions", requireRole("operator", "qa", "supervisor", "admin"), a
         // Resolved above; null when the value was free text or not in the roster.
         lineId: lineRow?.id ?? null,
         machineId: machineRow?.id ?? null,
+        programId: programRow?.id ?? null,
         verificationMode: finalVerificationMode,
         bomVerificationSkipped: skipped,
         // Trial sessions are supervisor-authorized at creation; the creating

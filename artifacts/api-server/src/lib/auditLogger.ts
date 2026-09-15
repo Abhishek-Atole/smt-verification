@@ -53,7 +53,11 @@ type AuditEvent =
   // Module 15b — report output destinations (client folder policy + archive root)
   | "REPORT_OUTPUT_SETTINGS_UPDATED"
   // Line → Machine configuration: which machines belong to a production line
-  | "LINE_MACHINES_UPDATED";
+  | "LINE_MACHINES_UPDATED"
+  // Machine programs (line → machine → program)
+  | "PROGRAM_CREATED"
+  | "PROGRAM_UPDATED"
+  | "PROGRAM_DELETED";
 
 import crypto from "node:crypto";
 import { desc, isNotNull } from "drizzle-orm";

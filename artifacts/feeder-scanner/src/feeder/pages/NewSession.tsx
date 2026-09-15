@@ -1,7 +1,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useLocation } from "wouter";
-import { useListBoms, useCreateSession } from "@workspace/api-client-react";
+import { useListBoms, useCreateSession, type CreateSessionRequest } from "@workspace/api-client-react";
 import { useAuth } from "@/context/auth-context";
 import { useScanner } from "@/hooks/useScanner";
 import { Button } from "@/components/ui/button";
@@ -104,6 +104,10 @@ export default function SessionNew() {
     { id: number; name: string; machines: { id: number; value: string }[] }[]
   >([]);
   const [lineName, setLineName] = useState("");
+  // Programs belong to a machine, which belongs to a line — so the program list is
+  // whichever programs the selected machine has. The API enforces the same link on submit.
+  const [programs, setPrograms] = useState<{ id: string; programName: string; machineId: number | null }[]>([]);
+  const [programId, setProgramId] = useState("");
   // Narrow the machine list to the selected line's machines. A line with no machines
   // configured yet falls back to the full list rather than showing an empty picker — that
   // keeps un-migrated lines usable, which is the same rule the API applies on submit.
@@ -112,6 +116,41 @@ export default function SessionNew() {
     if (!line || line.machines.length === 0) return machineNames;
     return line.machines.map((m) => m.value);
   }, [lineName, linesWithMachines, machineNames]);
+
+  // Which machine the operator picked, resolved to its id so the program list can be asked
+  // for that machine's programs specifically.
+  const selectedMachineId = useMemo(() => {
+    for (const line of linesWithMachines) {
+      const match = line.machines.find((m) => m.value === machineName);
+      if (match) return match.id;
+    }
+    return null;
+  }, [machineName, linesWithMachines]);
+
+  useEffect(() => {
+    let active = true;
+    setProgramId("");
+    if (selectedMachineId == null) {
+      // Free-typed machine: no id to filter by, so there is nothing to offer. The operator
+      // can still start the changeover — the program is optional.
+      setPrograms([]);
+      return;
+    }
+    void (async () => {
+      try {
+        const res = await fetch(`/api/programs?machineId=${selectedMachineId}`, { credentials: "include" });
+        if (!res.ok) return;
+        const data = (await res.json()) as { programs?: { id: string; programName: string; machineId: number | null }[] };
+        if (!active) return;
+        setPrograms(Array.isArray(data.programs) ? data.programs : []);
+      } catch {
+        if (active) setPrograms([]);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [selectedMachineId]);
   const [bomVerificationSkipped, setBomVerificationSkipped] = useState(false);
   const [verificationMode, setVerificationMode] = useState<"AUTO" | "AUTO_LEGACY">("AUTO");
   // A 409 from POST /sessions means another changeover is still in progress and
@@ -232,10 +271,16 @@ export default function SessionNew() {
         shiftDate,
         machineName: resolvedMachine,
         lineName,
+        // Optional; the API rejects a program that is not one of the chosen machine's.
+        programId: programId || undefined,
         logoUrl: defaultLogoUrl,
         verificationMode,
         bomVerificationSkipped,
-      },
+        // programId is not in the orval-generated CreateSessionRequest yet — the spec lives
+        // in lib/api-spec/openapi.yaml and regenerating is the pending codegen tier. The
+        // server accepts it today; the cast follows the same pattern used elsewhere for
+        // fields the generated client has not caught up with.
+      } as CreateSessionRequest & { programId?: string },
     }, {
       onSuccess: (session) => setLocation(`/session/${session.id}`),
       onError: (err: unknown) => {
@@ -461,6 +506,33 @@ export default function SessionNew() {
               className="h-auto border-0 bg-transparent p-0 shadow-none focus-visible:ring-0 text-sm"
               autoComplete="off"
             />
+          </div>
+
+          {/* Machine program. Optional: existing changeovers ran without one, and a
+              free-typed machine has no id to look programs up by. */}
+          <div className="space-y-2">
+            <Label htmlFor="machine-program">Machine Program</Label>
+            {programs.length === 0 ? (
+              <p className="text-xs text-muted-foreground">
+                {selectedMachineId == null
+                  ? "Pick a machine from the list to choose its program."
+                  : "No programs registered for this machine — add them under Manage Approvers."}
+              </p>
+            ) : (
+              <select
+                id="machine-program"
+                className="w-full h-10 rounded-sm border border-border bg-background px-3 text-sm"
+                value={programId}
+                onChange={(e) => setProgramId(e.target.value)}
+              >
+                <option value="">— none —</option>
+                {programs.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.programName}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
         </div>
 

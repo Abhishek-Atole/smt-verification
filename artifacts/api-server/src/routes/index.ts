@@ -26,6 +26,7 @@ import bypassRouter from "./bypass";
 import reelsRouter from "./reels";
 import reportOutputRouter from "./report-output";
 import linesRouter from "./lines";
+import programsRouter from "./programs";
 
 
 const router: IRouter = Router();
@@ -57,6 +58,7 @@ router.use(bypassRouter);
 router.use(reelsRouter);
 router.use(reportOutputRouter);
 router.use(linesRouter);
+router.use(programsRouter);
 
 
 export default router;

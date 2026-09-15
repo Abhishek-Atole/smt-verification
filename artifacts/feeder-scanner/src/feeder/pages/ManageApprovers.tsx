@@ -88,7 +88,207 @@ export default function ManageApprovers() {
           separately above; this is the relationship between them, and it is what makes
           line selection filter the machine list during a changeover. */}
       <LineMachineSection />
+      <ProgramsSection />
     </div>
+  );
+}
+
+interface ProgramRow {
+  id: string;
+  programName: string;
+  stage: string;
+  version: string;
+  machineId: number | null;
+  status: string;
+}
+
+// Machine programs. A program belongs to ONE machine, and a machine belongs to one line, so
+// this is the last link of line → machine → program: the changeover screen offers only the
+// programs of the machine that was picked.
+function ProgramsSection() {
+  const { toast } = useToast();
+  const [programs, setPrograms] = useState<ProgramRow[]>([]);
+  const [machines, setMachines] = useState<{ id: number; value: string }[]>([]);
+  const [name, setName] = useState("");
+  const [machineId, setMachineId] = useState("");
+  const [version, setVersion] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const [programsRes, mastersRes] = await Promise.all([
+        fetch("/api/programs", { credentials: "include" }),
+        fetch("/api/masters", { credentials: "include" }),
+      ]);
+      if (programsRes.ok) {
+        const data = (await programsRes.json()) as { programs?: ProgramRow[] };
+        setPrograms(Array.isArray(data.programs) ? data.programs : []);
+      }
+      if (mastersRes.ok) {
+        const data = (await mastersRes.json()) as { machines?: { id: number; value: string }[] };
+        setMachines(Array.isArray(data.machines) ? data.machines : []);
+      }
+    } catch (err) {
+      logger.warn("program load failed", err);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const machineName = (id: number | null) =>
+    id == null ? "— unassigned —" : machines.find((m) => m.id === id)?.value ?? `#${id}`;
+
+  const addProgram = async () => {
+    if (!name.trim()) return;
+    setBusy(true);
+    try {
+      const res = await fetch("/api/programs", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          programName: name.trim(),
+          machineId: machineId ? Number(machineId) : undefined,
+          version: version.trim() || undefined,
+        }),
+      });
+      if (!res.ok) {
+        const payload = await res.json().catch(() => null);
+        throw new Error(payload?.error ?? "Failed to add the program");
+      }
+      setName("");
+      setVersion("");
+      await load();
+    } catch (err) {
+      toast({
+        title: "Could not add program",
+        description: err instanceof Error ? err.message : "Failed to add the program",
+        variant: "destructive",
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const removeProgram = async (id: string, programName: string) => {
+    if (!window.confirm(`Remove program "${programName}"? Changeovers that used it keep their record.`)) return;
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/programs/${id}`, {
+        method: "DELETE",
+        credentials: "include",
+        headers: { "X-Requested-With": "XMLHttpRequest" },
+      });
+      if (!res.ok) throw new Error("Failed to remove the program");
+      await load();
+    } catch (err) {
+      toast({
+        title: "Could not remove program",
+        description: err instanceof Error ? err.message : "Failed to remove the program",
+        variant: "destructive",
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-base">Machine Programs</CardTitle>
+        <p className="text-sm text-muted-foreground">
+          The programs each machine runs. A program belongs to one machine; the changeover
+          screen offers only that machine's programs.
+        </p>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <div className="flex flex-wrap items-end gap-2">
+          <div className="flex-1 min-w-[12rem] space-y-1">
+            <label className="text-xs font-bold text-muted-foreground" htmlFor="program-name">
+              Program name
+            </label>
+            <Input
+              id="program-name"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="e.g. PANEL-A-REV3"
+              disabled={busy}
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="text-xs font-bold text-muted-foreground" htmlFor="program-machine">
+              Machine
+            </label>
+            <select
+              id="program-machine"
+              className="h-10 rounded-sm border border-border bg-background px-3 text-sm"
+              value={machineId}
+              onChange={(e) => setMachineId(e.target.value)}
+              disabled={busy}
+            >
+              <option value="">— unassigned —</option>
+              {machines.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.value}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="space-y-1">
+            <label className="text-xs font-bold text-muted-foreground" htmlFor="program-version">
+              Version
+            </label>
+            <Input
+              id="program-version"
+              value={version}
+              onChange={(e) => setVersion(e.target.value)}
+              placeholder="1.0"
+              className="w-24"
+              disabled={busy}
+            />
+          </div>
+          <Button onClick={() => void addProgram()} disabled={busy || !name.trim()}>
+            <Plus className="h-4 w-4 mr-1" /> Add
+          </Button>
+        </div>
+
+        {loading ? (
+          <div className="flex justify-center py-4">
+            <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+          </div>
+        ) : programs.length === 0 ? (
+          <p className="text-sm text-muted-foreground">No programs yet.</p>
+        ) : (
+          <Table>
+            <TableBody>
+              {programs.map((p) => (
+                <TableRow key={p.id}>
+                  <TableCell className="font-mono text-sm">{p.programName}</TableCell>
+                  <TableCell className="text-sm">{machineName(p.machineId)}</TableCell>
+                  <TableCell className="text-sm text-muted-foreground">v{p.version}</TableCell>
+                  <TableCell className="text-right">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      aria-label={`Remove ${p.programName}`}
+                      disabled={busy}
+                      onClick={() => void removeProgram(p.id, p.programName)}
+                    >
+                      <Trash2 className="h-4 w-4 text-destructive" />
+                    </Button>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+      </CardContent>
+    </Card>
   );
 }
 

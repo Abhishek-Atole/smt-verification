@@ -3404,3 +3404,44 @@ code**: `expected 201 to be 409` — the mis-assignment was accepted outright. F
 passed**, integration **10 files / 61 passed**, feeder-scanner **54 passed**; both typechecks clean. Verified live
 end to end: `PUT` assigned dev's only machine to its only line, the re-read shows it on the line and gone from
 unassigned, and the audit row reads `line=Line - 01 machines=[] -> [18]`.
+
+## Machine programs — Slice 3: reviving the dead table and closing the chain
+
+**Context:** `programs`, `program_versions` and `program_issues` had sat in the schema unused since the initial
+commit — no route imported `programsTable`, no endpoint served it, no screen listed it, 0 rows. Slice 1 gave it a
+real machine FK; this slice makes it a feature.
+
+**API (`routes/programs.ts`).** `GET /api/programs` filters by `machineId`, or by `lineId` which resolves to that
+line's machines. A line with **no** machines returns an empty list rather than everything — that fallthrough would
+have been the exact cross-line leak the feature exists to prevent, and it is asserted by a test. `POST` / `PATCH`
+/ `DELETE` are role-gated to qa | supervisor | admin like `/api/masters`; delete is **soft** (`deleted_at`),
+because sessions reference a program and the reports that name it must keep resolving. All three write
+`PROGRAM_CREATED` / `PROGRAM_UPDATED` / `PROGRAM_DELETED` through the chained audit helper.
+
+**Session create** accepts an optional `programId` and refuses one that is not the chosen machine's programs (409)
+— the picker is already filtered, but the API is what makes a program from another machine/line *impossible*
+rather than merely inconvenient. `programId` is recorded on the session, so line → machine → program is
+traceable end to end.
+
+**Client.** `NewSession.tsx` resolves the picked machine to its id and offers only that machine's programs
+(optional — a free-typed machine has no id to look programs up by, and existing changeovers ran without one).
+`ManageApprovers.tsx` gains a **Machine Programs** section: list, add (name + machine + version), soft-delete.
+
+**Two assumptions to confirm:** `programs.stage` is `NOT NULL` with no default and nothing ever populated it, so
+it defaults to `"production"` rather than demanding a value the UI has no domain for. And `programId` is not in
+the orval-generated `CreateSessionRequest` — the spec is `lib/api-spec/openapi.yaml` and regenerating is the
+pending codegen tier, so the client casts at the call site (the same pattern used elsewhere for fields the
+generated client has not caught up with). Both are noted in-code.
+
+**Touches:** `artifacts/api-server/src/routes/programs.ts` (new), `routes/index.ts`, `routes/sessions.ts`
+(program resolution + 409 + recording), `lib/auditLogger.ts` (3 events),
+`artifacts/feeder-scanner/src/feeder/pages/{NewSession,ManageApprovers}.tsx`,
+`src/__tests__/integration/programs.test.ts` (new, 5 tests).
+
+**Verification:** new integration file — filtering by machine and by line, the empty-line case, a cross-machine
+program refused, the matching one accepted **and recorded**, and an operator barred from creating programs (403).
+**Fails on the pre-fix code**: `expected 201 to be 409` (the foreign program was accepted) and
+`expected null to be '<uuid>'` (nothing recorded). Full suites green: api-server **349**, integration
+**11 files / 66 passed**, feeder-scanner **54**; both typechecks clean. Verified live: created a program against
+dev's machine (201), read it back filtered by that machine, soft-deleted it (the listing returns 0), and the audit
+sequence reads `PROGRAM_CREATED … machine=18` → `PROGRAM_DELETED`.
