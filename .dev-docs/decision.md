@@ -3170,3 +3170,49 @@ api-server **349 passed**; feeder-scanner **54 passed**; both typechecks clean. 
 the dev API: 10 active operators, 2 supervisors (previously zero supervisors). **The search/scroll interaction
 was NOT browser-verified** — the Playwright venv was deliberately removed mid-task, so that part rests on
 typecheck and code review only.
+
+## Handover makes the changeover read-only for the giver (from the moment they initiate)
+
+**Context:** Requested as "after handover they can't do the further process" — with the clarification that the
+**giver** keeps read access but must not keep working. Until now nothing stopped them: initiating a handover only
+inserted a `pending` row, the session kept its status, and every write route still accepted them. Two people
+recording work against one changeover is precisely the failure handover exists to prevent, and a client-side
+disable is defeated by a second tab.
+
+**Decision & why (confirmed via AskUserQuestion):** the block starts **immediately on initiating**, not on
+acceptance — so `pending` and `accepted` both make the giver read-only. `session-guards.ts` gains
+`outgoingHandover(sessionId, actorId)` returning the recipient name + status (keys on
+`from_operator_id = actor AND operator_id <> actor`), with `hasOutgoingHandover` as its boolean form. A new
+`blockIfHandedOver` middleware sits after `requireLegacySessionOwnership` on the nine routes that **record work** —
+scans (POST/DELETE), splices, splice-failure, splice-clear, submit-qa, submit-splicing-qa, mode, and closure — and
+answers `409 { error: "handover_read_only" }`. The **GET** routes are deliberately untouched: read access is the
+whole point, and the middleware is keyed on the actor having *given* the changeover away, so a supervisor
+overriding a splice lock on someone else's session is unaffected. `GET /sessions/:id` now also returns
+`handoverGivenAway: { toOperatorId, toName, status } | null` for the caller, so the UI explains the state instead
+of letting the operator scan into a 409.
+
+**Touches:** `artifacts/api-server/src/routes/session-guards.ts` (`outgoingHandover`, `hasOutgoingHandover`),
+`artifacts/api-server/src/routes/sessions.ts` (`blockIfHandedOver` + 9 route applications, `handoverGivenAway` on
+the detail response, supervisor notification on initiate),
+`artifacts/api-server/src/routes/verification.ts` (giver notified on accept),
+`artifacts/api-server/src/services/admin-background-jobs.ts` (recipient reminder job),
+`artifacts/feeder-scanner/src/feeder/pages/ActiveSession.tsx` and `Splicing.tsx` (read-only banner, disabled
+scan input, and a guard at the single scan entry each).
+
+**Notifications** (all requested): recipient on initiate (already existed); **giver on accept** (they previously
+had no signal that the changeover had actually changed hands); **supervisors on initiate** via `targetRole`;
+and a **reminder job** every 10 minutes to the recipient while the handover is still pending — bounded to 4 hours
+after `addedAt`, because by then the shift that handed over is gone and the pings are noise. Registered on the
+existing `setInterval` pattern in `startAdminBackgroundJobs` (respects `ADMIN_BACKGROUND_JOBS=false`).
+
+**Verification:** two new tests in `handover-accept.test.ts` — a pending handover makes the giver read-only
+(asserted on the error **code**, so an unrelated 409 from the route's own status checks cannot pass it by
+accident), the block survives acceptance, it does not leak to a session with no handover, and the recipient still
+writes freely. Both **fail on the pre-fix code** with `expected 200 to be 409` — `submit-qa` returned 200, i.e.
+the giver could still advance a changeover they had given away. api-server **349 passed** and integration
+**49 passed / 8 files**; feeder-scanner **54 passed**; both typechecks clean; live on the dev server
+(`handoverGivenAway` confirmed served, null for a caller who did not hand over).
+
+**NOT browser-verified:** the read-only banner and disabled inputs in `ActiveSession`/`SplicingPage` rest on
+typecheck and code review only — the Playwright venv had been removed and re-creating it was declined, so unlike
+the earlier AUTO_LEGACY work there is no UI-level confirmation here.

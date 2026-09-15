@@ -228,6 +228,51 @@ describe.runIf(runIntegration)("handover accept/reject round-trip (real DB)", ()
 
     const blocking = await findBlockingSession(opAId);
     expect(blocking).not.toBeNull();
+
+    // And the session is read-only for the giver from the moment they initiate — not only
+    // once the recipient accepts. Asserted on the error CODE (not just the status) so an
+    // unrelated 409 from the route's own status checks cannot pass this by accident.
+    const write = await request(app)
+      .post(`/api/sessions/${pendingSessionId}/submit-qa`)
+      .set("Cookie", cookieA)
+      .set("X-Requested-With", csrf);
+    expect(write.status).toBe(409);
+    expect(write.body.error).toBe("handover_read_only");
+
+    // Read-only, not locked out: the giver can still open it, and is told why.
+    const detail = await request(app)
+      .get(`/api/sessions/${pendingSessionId}`)
+      .set("Cookie", cookieA);
+    expect(detail.status).not.toBe(403);
+    expect(detail.body.handoverGivenAway?.status).toBe("pending");
+    expect(detail.body.handoverGivenAway?.toName).toBe(OP_B_NAME);
+  });
+
+  test("read-only survives acceptance, and does not leak to sessions without a handover", async () => {
+    // sessionId was handed over and accepted earlier in this file.
+    const blocked = await request(app)
+      .post(`/api/sessions/${sessionId}/submit-qa`)
+      .set("Cookie", cookieA)
+      .set("X-Requested-With", csrf);
+    expect(blocked.status).toBe(409);
+    expect(blocked.body.error).toBe("handover_read_only");
+
+    const detail = await request(app).get(`/api/sessions/${sessionId}`).set("Cookie", cookieA);
+    expect(detail.body.handoverGivenAway?.status).toBe("accepted");
+
+    // rejectSessionId is A's own changeover with no handover on it — the guard must not fire.
+    const control = await request(app)
+      .post(`/api/sessions/${rejectSessionId}/submit-qa`)
+      .set("Cookie", cookieA)
+      .set("X-Requested-With", csrf);
+    expect(control.body.error).not.toBe("handover_read_only");
+
+    // The recipient writes freely.
+    const recipient = await request(app)
+      .post(`/api/sessions/${sessionId}/submit-qa`)
+      .set("Cookie", cookieB)
+      .set("X-Requested-With", csrf);
+    expect(recipient.body.error).not.toBe("handover_read_only");
   });
 
   test("accepting twice → 404 (no pending row left)", async () => {

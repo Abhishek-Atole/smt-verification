@@ -2986,6 +2986,23 @@ router.post(
         });
       });
 
+      // Tell the giver it actually changed hands — until now they had no signal at all,
+      // so the operator who handed over could not tell an accepted handover from one
+      // nobody had looked at.
+      if (pending.fromOperatorId) {
+        await pushNotification({
+          type: "success",
+          message: `Your handover of changeover #${sessionId} was accepted by ${actor.name}`,
+          detail: "It is now theirs to run — you have read-only access to it.",
+          entityId: String(sessionId),
+          eventClass: "handover",
+          targetUserId: String(pending.fromOperatorId),
+          relatedEntityType: "session",
+          relatedEntityId: String(sessionId),
+          createdByUserId: actor.id,
+        });
+      }
+
       res.json({ success: true, message: "Handover accepted" });
     } catch (err) {
       req.log.error(err);

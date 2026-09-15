@@ -10,7 +10,7 @@ import { auditLog } from "../lib/auditLogger";
 import { pushNotification } from "../lib/notify";
 import { isUniqueViolation } from "../lib/dbErrors";
 import { formatSmtSessionId } from "../lib/session-id";
-import { findBlockingSession, findEarlierUnfinished } from "./session-guards";
+import { findBlockingSession, findEarlierUnfinished, hasOutgoingHandover, outgoingHandover } from "./session-guards";
 import { TimestampService } from "../services/timestamp-service";
 import { beginReportArchive } from "../services/report-archive-service";
 import PDFDocument from "pdfkit";
@@ -77,6 +77,40 @@ async function requireLegacySessionOwnership(
   }
 
   res.status(403).json({ error: "Forbidden: changeover does not belong to you" });
+}
+
+/**
+ * Read-only once handed over. Sits after requireLegacySessionOwnership on the routes that
+ * RECORD WORK on a changeover (scans, splices, the QA submissions, closure) — the giver
+ * keeps read access, so ownership alone would still let them write. Enforced server-side
+ * on purpose: a client-side disable is defeated by a second tab or a direct API call, and
+ * two people recording work against one changeover is exactly what handover must prevent.
+ *
+ * Keyed on the ACTOR having initiated a handover, so a supervisor overriding a splice lock
+ * on someone else's changeover is unaffected.
+ */
+async function blockIfHandedOver(
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction,
+): Promise<void> {
+  const actor = req.actor;
+  const sessionId = Number(req.params.sessionId);
+  if (!actor || !Number.isInteger(sessionId) || sessionId <= 0) {
+    next();
+    return;
+  }
+
+  if (await hasOutgoingHandover(sessionId, actor.id)) {
+    res.status(409).json({
+      error: "handover_read_only",
+      message:
+        "You handed this changeover over — it is read-only for you now. The operator you gave it to must accept (or reject) before it can be worked again.",
+    });
+    return;
+  }
+
+  next();
 }
 
 type BomRowForMPN = {
@@ -1226,6 +1260,22 @@ router.post("/sessions/:sessionId/handover", requireAuth, async (req: AuthReques
       createdByUserId: actor.id,
     });
 
+    // Supervisors see handovers too — a changeover changing hands mid-shift is an
+    // operational event they are accountable for, and the recipient's acceptance is not
+    // guaranteed to happen quickly.
+    await pushNotification({
+      type: "info",
+      message: `Changeover #${sessionId} handed over to ${toOperator.name ?? "operator"}`,
+      detail: `From ${actor.name}${notes ? ` — ${notes}` : ""}`,
+      entityId: String(sessionId),
+      createdBy: actor.id,
+      eventClass: "handover",
+      targetRole: "supervisor",
+      relatedEntityType: "session",
+      relatedEntityId: String(sessionId),
+      createdByUserId: actor.id,
+    });
+
     res.status(201).json({ success: true, sessionId, toOperatorId, toSupervisorId: toSupervisorId || null });
   } catch (err) {
     req.log.error(err);
@@ -1376,7 +1426,12 @@ router.get("/sessions/:sessionId", requireRole("operator", "qa", "supervisor", "
       bomItemCount = Number(itemCount ?? 0);
     }
     
-    res.json({ ...session, bomName, bomItemCount, scans });
+    // If the caller has handed this changeover over, say so: the write routes are read-only
+    // for them now (blockIfHandedOver), and the UI should explain that instead of letting
+    // them scan into a 409.
+    const handoverGivenAway = await outgoingHandover(sessionId, actor.id);
+
+    res.json({ ...session, bomName, bomItemCount, scans, handoverGivenAway });
   } catch (err) {
     req.log.error(err);
     res.status(500).json({ error: "Failed to get session" });
@@ -1482,7 +1537,7 @@ router.get("/sessions/:sessionId/scans", requireRole("operator", "qa", "supervis
   }
 });
 
-router.patch("/sessions/:sessionId", requireRole("operator", "qa", "supervisor", "admin"), requireLegacySessionOwnership, async (req: AuthRequest, res) => {
+router.patch("/sessions/:sessionId", requireRole("operator", "qa", "supervisor", "admin"), requireLegacySessionOwnership, blockIfHandedOver, async (req: AuthRequest, res) => {
   try {
     const sessionId = Number(req.params.sessionId);
     const { endTime, productionCount, status, logoUrl, verificationMode, totalProductionQuantity, currentCycleTime } = req.body;
@@ -1635,7 +1690,7 @@ router.patch("/sessions/:sessionId", requireRole("operator", "qa", "supervisor",
   }
 });
 
-router.patch("/sessions/:sessionId/mode", requireRole("operator", "qa", "supervisor", "admin"), requireLegacySessionOwnership, async (req: AuthRequest, res) => {
+router.patch("/sessions/:sessionId/mode", requireRole("operator", "qa", "supervisor", "admin"), requireLegacySessionOwnership, blockIfHandedOver, async (req: AuthRequest, res) => {
   try {
     const sessionId = Number(req.params.sessionId);
     const mode = String(req.body?.mode ?? req.body?.verificationMode ?? "").trim().toUpperCase();
@@ -1672,7 +1727,7 @@ router.patch("/sessions/:sessionId/mode", requireRole("operator", "qa", "supervi
 // confirmation. Idempotent: moves an active session to pending_qa (or leaves an
 // already-pending one unchanged) and fires a cross-dashboard notification so QA
 // sees it on their queue. QA then confirms from their own dashboard.
-router.post("/sessions/:sessionId/submit-qa", requireRole("operator", "qa", "supervisor", "admin"), requireLegacySessionOwnership, async (req: AuthRequest, res) => {
+router.post("/sessions/:sessionId/submit-qa", requireRole("operator", "qa", "supervisor", "admin"), requireLegacySessionOwnership, blockIfHandedOver, async (req: AuthRequest, res) => {
   try {
     const sessionId = Number(req.params.sessionId);
     if (!Number.isFinite(sessionId)) {
@@ -1720,7 +1775,7 @@ router.post("/sessions/:sessionId/submit-qa", requireRole("operator", "qa", "sup
 // already passed loading QA (status qa_confirmed) and now must be QA-verified
 // again before the changeover can be closed. Moves qa_confirmed → splicing_pending_qa
 // and notifies QA. Idempotent if already splicing_pending_qa.
-router.post("/sessions/:sessionId/submit-splicing-qa", requireRole("operator", "qa", "supervisor", "admin"), requireLegacySessionOwnership, async (req: AuthRequest, res) => {
+router.post("/sessions/:sessionId/submit-splicing-qa", requireRole("operator", "qa", "supervisor", "admin"), requireLegacySessionOwnership, blockIfHandedOver, async (req: AuthRequest, res) => {
   try {
     const sessionId = Number(req.params.sessionId);
     if (!Number.isFinite(sessionId)) {
@@ -1787,7 +1842,7 @@ const ScanBodySchema = z.object({
   selectedItemId: z.union([z.number(), z.string()]).optional(),
 });
 
-router.post("/sessions/:sessionId/scans", scanLimiter, requireRole("operator", "qa", "supervisor", "admin"), requireLegacySessionOwnership, async (req: AuthRequest, res) => {
+router.post("/sessions/:sessionId/scans", scanLimiter, requireRole("operator", "qa", "supervisor", "admin"), requireLegacySessionOwnership, blockIfHandedOver, async (req: AuthRequest, res) => {
   try {
     // === PERFORMANCE: Track validation time ===
     const validationStartTime = Date.now();
@@ -2362,7 +2417,7 @@ router.patch(
   },
 );
 
-router.post("/sessions/:sessionId/splices", requireRole("operator", "qa", "supervisor", "admin"), requireLegacySessionOwnership, async (req: AuthRequest, res) => {
+router.post("/sessions/:sessionId/splices", requireRole("operator", "qa", "supervisor", "admin"), requireLegacySessionOwnership, blockIfHandedOver, async (req: AuthRequest, res) => {
   try {
     const sessionId = Number(req.params.sessionId);
     const {
@@ -3562,7 +3617,7 @@ router.delete("/sessions/:sessionId", requireRole("qa", "supervisor", "admin"), 
   }
 });
 
-router.delete("/sessions/:sessionId/scans", requireRole("operator", "qa", "supervisor", "admin"), requireLegacySessionOwnership, async (req: AuthRequest, res) => {
+router.delete("/sessions/:sessionId/scans", requireRole("operator", "qa", "supervisor", "admin"), requireLegacySessionOwnership, blockIfHandedOver, async (req: AuthRequest, res) => {
   try {
     const sessionId = Number(req.params.sessionId);
     const userId = req.actor?.username || "unknown";
@@ -3616,7 +3671,7 @@ router.get("/sessions/:sessionId/splice-state", requireRole("operator", "qa", "s
   }
 });
 
-router.post("/sessions/:sessionId/splice-failure", requireRole("operator", "qa", "supervisor", "admin"), requireLegacySessionOwnership, async (req: AuthRequest, res) => {
+router.post("/sessions/:sessionId/splice-failure", requireRole("operator", "qa", "supervisor", "admin"), requireLegacySessionOwnership, blockIfHandedOver, async (req: AuthRequest, res) => {
   try {
     const sessionId = Number(req.params.sessionId);
     const body = req.body ?? {};
@@ -3661,7 +3716,7 @@ router.post("/sessions/:sessionId/splice-failure", requireRole("operator", "qa",
   }
 });
 
-router.post("/sessions/:sessionId/splice-clear", requireRole("operator", "qa", "supervisor", "admin"), requireLegacySessionOwnership, async (req: AuthRequest, res) => {
+router.post("/sessions/:sessionId/splice-clear", requireRole("operator", "qa", "supervisor", "admin"), requireLegacySessionOwnership, blockIfHandedOver, async (req: AuthRequest, res) => {
   try {
     const sessionId = Number(req.params.sessionId);
     const body = req.body ?? {};

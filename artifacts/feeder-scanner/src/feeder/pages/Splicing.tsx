@@ -425,6 +425,13 @@ export default function SplicingPage() {
   // mismatch — feeder/spool scans are accepted as-is. The backend enforces the
   // same bypass; this only relaxes the client-side workflow gates.
   const bomBypass = (sessionQuery.data as { bomVerificationSkipped?: boolean } | undefined)?.bomVerificationSkipped === true;
+  // Set once this login hands the changeover over. Splicing is the phase that records the
+  // most work per changeover, so it is exactly what must not be written by two people —
+  // the server rejects the scan from then on, and this mirrors it in the UI.
+  const handoverGivenAway =
+    (sessionQuery.data as
+      | { handoverGivenAway?: { toName: string | null; status: "pending" | "accepted" } | null }
+      | undefined)?.handoverGivenAway ?? null;
   const currentSessionVerificationMode = String(sessionQuery.data?.verificationMode ?? "AUTO").toUpperCase() === "MANUAL" ? "MANUAL" : "AUTO";
   const operatorId = String(user?.userId ?? activeSession?.operatorId ?? "");
 
@@ -741,6 +748,18 @@ export default function SplicingPage() {
   }, [step, finalizing, workflowLocked]);
 
   const handleWorkflowScan = async (raw: string) => {
+    // Guarded at the single entry every splice scan funnels through (auto-scan, Enter,
+    // accept token). The server rejects the write anyway — this is so the operator is told
+    // why rather than watching a scan silently fail.
+    if (handoverGivenAway) {
+      showWarningAlert(
+        `You handed this changeover over to ${handoverGivenAway.toName ?? "another operator"} — it is read-only for you now.`,
+        "high",
+      );
+      reset();
+      return;
+    }
+
     if (workflowLocked) {
       showWarningAlert("Workflow is locked. Supervisor override is required.", "high");
       return;
@@ -1101,6 +1120,26 @@ export default function SplicingPage() {
           </div>
         </div>
 
+        {handoverGivenAway && (
+          <div
+            role="alert"
+            className="rounded-2xl border-2 border-amber-400 bg-amber-50 p-4 dark:bg-amber-950/40"
+          >
+            <div className="font-bold text-amber-900 dark:text-amber-200">
+              ⇄ HANDED OVER — READ ONLY
+            </div>
+            <div className="mt-1 text-sm text-amber-800 dark:text-amber-300">
+              You gave this changeover to{" "}
+              <span className="font-bold">{handoverGivenAway.toName ?? "another operator"}</span>
+              {handoverGivenAway.status === "pending" ? (
+                <> and they have not accepted yet. Splicing is paused for you until they accept or reject it.</>
+              ) : (
+                <> and they have accepted it. It is theirs to run now — you can still view everything here.</>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* ═══════════════════════════════════════════════════════════════════════
             SECTION 2 — SPLICING VERIFICATION (full-width, TOP priority)
         ═══════════════════════════════════════════════════════════════════════ */}
@@ -1245,6 +1284,7 @@ export default function SplicingPage() {
                       value={value}
                       onChange={(e) => setValue(e.target.value)}
                       onKeyDown={handleKeyDown}
+                      disabled={!!handoverGivenAway}
                       placeholder={
                         step === "feeder"   ? "Scan feeder number"
                         : step === "oldSpool" ? "Scan old spool label"

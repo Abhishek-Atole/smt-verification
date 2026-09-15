@@ -1,21 +1,30 @@
-import { sql } from "drizzle-orm";
+import { and, eq, gt, lt, sql } from "drizzle-orm";
 import { db, pool } from "@workspace/db";
-import { dbSizeLog } from "@workspace/db/schema";
+import { dbSizeLog, changeoverOperatorsTable, sessionsTable } from "@workspace/db/schema";
 import { logger } from "../lib/logger";
+import { pushNotification } from "../lib/notify";
 import { captureSystemSample, pushSample } from "../lib/metricsRingBuffer";
 import { runBackupNow, verifyBackupStorage } from "./backup-service";
 
-// Three jobs:
+// Four jobs:
 // 1. Metrics tick — every 5 s push a sample into the ring buffer.
 // 2. DB size capture — once per day write a row into db_size_log.
 // 3. Daily backup — runs at BACKUP_HOUR_LOCAL (default 02:00 local).
+// 4. Handover reminders — nudge the recipient while a handover is still pending.
 //
-// All three are self-rescheduling intervals/timeouts. Disable by setting
+// All are self-rescheduling intervals/timeouts. Disable by setting
 // ADMIN_BACKGROUND_JOBS=false (used in tests).
 
 const METRICS_INTERVAL_MS = 5_000;
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 const ONE_HOUR_MS = 60 * 60 * 1000;
+// A handover is the one thing that parks a changeover until a specific person acts, so it
+// gets a nudge until it is accepted or rejected.
+const HANDOVER_REMINDER_INTERVAL_MS = 10 * 60 * 1000;
+const HANDOVER_REMINDER_AFTER_MS = 10 * 60 * 1000;
+// Stop after 4 hours: by then the shift that handed over is long gone and further pings are
+// noise on someone else's screen. Stateless bound, so nothing to clean up.
+const HANDOVER_REMINDER_MAX_AGE_MS = 4 * ONE_HOUR_MS;
 
 let started = false;
 
@@ -34,6 +43,9 @@ export function startAdminBackgroundJobs(): void {
 
   const dbSizeTimer = setInterval(captureDbSize, ONE_HOUR_MS); // check hourly; insert at most once per day
   dbSizeTimer.unref?.();
+
+  const handoverTimer = setInterval(remindPendingHandovers, HANDOVER_REMINDER_INTERVAL_MS);
+  handoverTimer.unref?.();
   void captureDbSize();
 
   // Only schedule backups once storage is verified off-disk (spec §12.1). A
@@ -69,8 +81,7 @@ async function captureDbSize(): Promise<void> {
   void dbSizeLog; // keep schema import live
 }
 
-function scheduleNextBackup(): void {
-  const hour = Number(process.env.BACKUP_HOUR_LOCAL ?? 2);
+function scheduleNextBackup(): void {  const hour = Number(process.env.BACKUP_HOUR_LOCAL ?? 2);
   const now = new Date();
   const next = new Date(now);
   next.setHours(hour, 0, 0, 0);
@@ -86,4 +97,54 @@ function scheduleNextBackup(): void {
   }, delay);
   t.unref?.();
   logger.info({ nextBackupAt: next.toISOString() }, "Next backup scheduled");
+}
+
+// Nudge the recipient of a still-pending handover. A handover parks a changeover until one
+// specific person acts, and that person is on a different screen than whoever sent it — so
+// it gets a reminder rather than relying on them noticing the dashboard prompt once.
+async function remindPendingHandovers(): Promise<void> {
+  try {
+    const now = Date.now();
+    const rows = await db
+      .select({
+        sessionId: changeoverOperatorsTable.sessionId,
+        toOperatorId: changeoverOperatorsTable.operatorId,
+        fromOperatorId: changeoverOperatorsTable.fromOperatorId,
+        panelName: sessionsTable.panelName,
+      })
+      .from(changeoverOperatorsTable)
+      .leftJoin(sessionsTable, eq(sessionsTable.id, changeoverOperatorsTable.sessionId))
+      .where(
+        and(
+          eq(changeoverOperatorsTable.status, "pending"),
+          eq(changeoverOperatorsTable.role, "handover"),
+          lt(changeoverOperatorsTable.addedAt, new Date(now - HANDOVER_REMINDER_AFTER_MS)),
+          gt(changeoverOperatorsTable.addedAt, new Date(now - HANDOVER_REMINDER_MAX_AGE_MS)),
+          // A completed/cancelled changeover needs nothing from anyone.
+          eq(sessionsTable.status, "active"),
+        ),
+      );
+
+    for (const row of rows) {
+      await pushNotification({
+        type: "warning",
+        message: `Changeover #${row.sessionId} is waiting for you to accept the handover`,
+        detail: row.panelName
+          ? `${row.panelName} — accept or reject it from your dashboard.`
+          : "Accept or reject it from your dashboard.",
+        entityId: String(row.sessionId),
+        eventClass: "handover",
+        targetUserId: String(row.toOperatorId),
+        relatedEntityType: "session",
+        relatedEntityId: String(row.sessionId),
+        createdByUserId: row.fromOperatorId ? String(row.fromOperatorId) : undefined,
+      });
+    }
+
+    if (rows.length > 0) {
+      logger.info({ count: rows.length }, "handover reminders pushed");
+    }
+  } catch (err) {
+    logger.warn({ err }, "remindPendingHandovers failed");
+  }
 }

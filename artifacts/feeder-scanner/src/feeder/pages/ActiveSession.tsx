@@ -220,6 +220,13 @@ export default function SessionActive() {
   // in the feeder step, but any scanned MPN is accepted — no BOM part match.
   const bomVerificationSkipped =
     (session as { bomVerificationSkipped?: boolean } | undefined)?.bomVerificationSkipped === true;
+  // Set once this login hands the changeover over: the write routes answer 409 from then on
+  // (server-enforced, so another tab can't get around it). The UI mirrors that so the
+  // operator understands why, instead of scanning into an error.
+  const handoverGivenAway =
+    (session as
+      | { handoverGivenAway?: { toName: string | null; status: "pending" | "accepted" } | null }
+      | undefined)?.handoverGivenAway ?? null;
   // Free Scan Mode: no BOM attached (stored as NULL in the DB). Every scan is
   // captured with no validation. Keyed off the absence of a bomId — not `=== 0`,
   // which never matches the NULL the backend actually stores.
@@ -607,6 +614,17 @@ export default function SessionActive() {
       return;
     }
 
+    // Guarded here rather than at each input: auto-scan, Enter and the form submit all
+    // funnel through this one handler, and the server rejects the write anyway.
+    if (handoverGivenAway) {
+      showErrorAlert(
+        `You handed this changeover over to ${handoverGivenAway.toName ?? "another operator"} — it is read-only for you now.`,
+        "high",
+      );
+      clearScanInput();
+      return;
+    }
+
     if (!bomDetail) {
       logger.debug('[BLOCKED] BOM detail missing');
       showErrorAlert('BOM not loaded yet. Please wait.', 'high');
@@ -910,6 +928,7 @@ export default function SessionActive() {
     verificationMode,
     legacyMode,
     bomVerificationSkipped,
+    handoverGivenAway,
     // State setters
     setVerificationInProgress,
     setScanStep,
@@ -965,7 +984,7 @@ export default function SessionActive() {
     },
     delayMs: 300,
     minLength: 3,
-    enabled: session?.status === "active" && activeTab === "loading" && scanStep !== "lot" && !showClosureDialog && !showHandoverModal,
+    enabled: session?.status === "active" && activeTab === "loading" && scanStep !== "lot" && !showClosureDialog && !showHandoverModal && !handoverGivenAway,
   });
 
   const feederInputRef = inputRef;
@@ -1977,6 +1996,25 @@ export default function SessionActive() {
 
               {/* SCAN MODE - Primary Section */}
               <div className="bg-card border-2 border-primary/50 p-2 sm:p-4 lg:p-8 rounded-xl shadow-[0_0_20px_rgba(var(--primary),0.1)]">
+                {handoverGivenAway && (
+                  <div
+                    role="alert"
+                    className="mb-3 rounded-lg border-2 border-amber-400 bg-amber-50 dark:bg-amber-950/40 p-3 sm:p-4"
+                  >
+                    <div className="font-bold text-amber-900 dark:text-amber-200">
+                      ⇄ HANDED OVER — READ ONLY
+                    </div>
+                    <div className="mt-1 text-sm text-amber-800 dark:text-amber-300">
+                      You gave this changeover to{" "}
+                      <span className="font-bold">{handoverGivenAway.toName ?? "another operator"}</span>
+                      {handoverGivenAway.status === "pending" ? (
+                        <> and they have not accepted yet. You can watch progress here, but you cannot scan until they accept or reject it.</>
+                      ) : (
+                        <> and they have accepted it. It is theirs to run now — you can still view everything here.</>
+                      )}
+                    </div>
+                  </div>
+                )}
                 <form onSubmit={handleScanSubmit} className="flex flex-col items-center gap-2 sm:gap-3 lg:gap-6">
                   <Label className="text-xs sm:text-sm lg:text-lg xl:text-xl tracking-widest text-primary flex items-center gap-1 sm:gap-2 font-black uppercase text-center line-clamp-2">
                     <ScanLine className="w-3 h-3 sm:w-4 sm:h-4 lg:w-5 lg:h-5 xl:w-6 xl:h-6 flex-shrink-0" />
@@ -2028,6 +2066,7 @@ export default function SessionActive() {
                         className="flex-1 text-center text-2xl sm:text-3xl lg:text-4xl xl:text-5xl h-14 sm:h-16 lg:h-20 xl:h-24 font-mono tracking-[0.15em] sm:tracking-[0.2em] bg-background border-2 border-border focus-visible:border-primary rounded-lg shadow-inner text-xs sm:text-sm"
                         placeholder={needsAlternateSelection ? "Press ENTER..." : legacyMode ? (scanStep === "lot" ? "SCAN LOT CODE (ENTER=SKIP)" : "SCAN MPN/ID") : (scanStep === "feeder" ? "SCAN FEEDER..." : scanStep === "spool" ? (verificationMode === "AUTO" ? "SCAN MPN/ID" : "SCAN MPN/ID...") : "SCAN LOT CODE (ENTER=SKIP)")}
                         autoComplete="off"
+                        disabled={!!handoverGivenAway}
                       />
                     )}
                     {scanStep === "lot" && !needsAlternateSelection && !pendingVerification && (
