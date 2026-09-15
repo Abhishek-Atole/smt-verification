@@ -3632,3 +3632,24 @@ master, the flag is on the wrong row** and must be moved.
 
 **Note:** the admin Users list is cached (`userCache`), so a change to `is_master` is not reflected until the cache
 expires or the API restarts.
+
+## Master username rotation
+
+**Context:** the master login identifier needs to be rotatable on demand.
+
+**Decision & why:** `--rename <new_id>` added to `scripts/reset-admin.mjs` rather than changing the row by hand.
+Rotation has to be repeatable, and the new value must not travel through a chat, a ticket or a commit to be
+applied — passed at run time it never enters the repository, which is the same rule the master's *password*
+already follows. `is_master` is keyed by row id, so renaming never moves the marker off the master.
+
+**Rotation and credential change are separate acts:** `--rename` alone leaves the password untouched (there is
+nothing to prompt for); adding `--password` does both in one pass.
+
+```
+node scripts/reset-admin.mjs <current_id> --rename <new_id>            # rotate the login only
+node scripts/reset-admin.mjs <current_id> --rename <new_id> --password <pw>   # both
+```
+
+**Verification:** rotated the dev master twice — once to a test value and back — confirming `is_master` stayed
+true and `must_change_password` stayed false on both passes. The first attempt printed a generated password it
+never used (rotation-only path); guarded, and re-tested clean.

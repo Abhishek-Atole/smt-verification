@@ -52,6 +52,10 @@ const shouldCreate = flag("create");
 // Display name for a newly created account. Defaults to the id, which is rarely what you
 // want to see in reports and approval records — pass --name for that.
 const displayName = valueOf("name") ?? employeeId;
+// Rotation-only (rename with no password given) must not generate a password it will
+// never use — printing one would be actively misleading.
+const renameTo = valueOf("rename");
+const renamingOnly = Boolean(renameTo) && !valueOf("password");
 
 // ── DATABASE_URL, from the app's .env when it is not already exported ────────
 function databaseUrl() {
@@ -84,7 +88,9 @@ try {
 
 // ── password, supplied or generated once ────────────────────────────────────
 let password = valueOf("password");
-if (!password) {
+if (!password && renamingOnly) {
+  password = ""; // rotation only — nothing to set
+} else if (!password) {
   if (!process.stdin.isTTY) {
     password = randomBytes(12).toString("base64").replace(/[+/=]/g, "").slice(0, 14);
     console.log("No --password given and no terminal to prompt on — generated one.");
@@ -138,12 +144,25 @@ try {
     console.log(`created ${role} "${employeeId}"`);
   } else {
     const user = rows[0];
+
+    if (renameTo) {
+      if (renamingOnly) {
+        // Rotation only: keep the password, and keep is_master with the row (it is keyed by
+        // id, so renaming never moves the marker off the master).
+        await client.query("UPDATE users SET employee_id = $1 WHERE id = $2", [renameTo, user.id]);
+        console.log(`renamed "${employeeId}" -> "${renameTo}" (${user.role}) — password unchanged`);
+        process.exit(0);
+      }
+      await client.query("UPDATE users SET employee_id = $1 WHERE id = $2", [renameTo, user.id]);
+      console.log(`renamed "${employeeId}" -> "${renameTo}"`);
+    }
+
     await client.query(
       "UPDATE users SET password_hash = $1, is_active = true, must_change_password = false WHERE id = $2",
       [hash, user.id],
     );
     if (asMaster) await client.query("UPDATE users SET is_master = true WHERE id = $1", [user.id]);
-    console.log(`reset password for ${user.role} "${employeeId}" (${user.name})`);
+    console.log(`reset password for ${user.role} "${renameTo ?? employeeId}" (${user.name})`);
   }
 
   // A locked-out account is a second, separate wall: the per-username lockout lives in
