@@ -3296,3 +3296,13 @@ instead of a crash; do not build on it."* That contradicts the plan's premise, s
 deleted. Worth noting the stated rationale does not hold — deleting the route also yields a 404 from Express's
 default handler — so keeping it costs ~110 lines and one dead-table import for no compatibility benefit.
 Awaiting a decision.
+
+**Resolution (same day, user's call: delete it).** The legacy `POST /api/verification/handover/:sessionId` route
+was removed — 115 lines — along with the `sessionHandoversTable` import it was the only user of
+(`changeoverSessionsTable` stays; it has ~150 other references). The in-code rationale did not survive scrutiny:
+deleting it returns `{"error":"Not Found"}` from Express's default handler versus the old misleading
+`{"error":"Session not found"}`, i.e. the **same status code**, so any out-of-tree client is unaffected while the
+trap is gone. Verified live after rebuild: legacy path 404s as an unknown route, the live
+`POST /api/sessions/:id/handover` still 403s a non-owner as it should, and `/verification/handover/pending`
+still 200s. api-server **349 passed**; integration **9 files / 56 passed**.
+**Git:** `de90f9f` + the deletion commit.

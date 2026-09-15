@@ -12,7 +12,6 @@ import {
   bomItemsTable,
   componentAlternatesTable,
   componentsTable,
-  sessionHandoversTable,
 } from "@workspace/db/schema";
 import { and, desc, eq, inArray, notInArray, isNull, sql, or, gt, lt, lte } from "drizzle-orm";
 import { usersTable } from "@workspace/db/schema";
@@ -2796,121 +2795,6 @@ router.get(
   },
 );
 
-/**
- * POST /api/verification/handover/:sessionId
- * Initiate a shift handover.
- *
- * DEPRECATED (Module 4, 2026-08-30): operates on the dead changeover_sessions /
- * session_handovers pair (both 0 rows) and has no callers — the UI initiates via
- * POST /api/sessions/:sessionId/handover on the live model. Left in place rather
- * than deleted so any out-of-tree client still gets a 404 instead of a crash;
- * do not build on it. The pending/accept/reject siblings below were repointed to
- * changeover_operators.
- */
-router.post(
-  "/verification/handover/:sessionId",
-  attachActor,
-  requireAuth,
-  async (req: AuthRequest, res) => {
-    try {
-      const sessionId = String(req.params.sessionId ?? "").trim();
-      const toOperatorId = String(req.body?.toOperatorId ?? "").trim();
-      const toSupervisorId = String(req.body?.toSupervisorId ?? "").trim();
-      const notes = String(req.body?.notes ?? "").trim();
-      const actor = req.actor!;
-
-      if (!sessionId || !toOperatorId) {
-        res.status(400).json({ error: "sessionId and toOperatorId are required" });
-        return;
-      }
-
-      // Verify session exists
-      const [session] = await db
-        .select({
-          id: changeoverSessionsTable.id,
-          operatorId: changeoverSessionsTable.operatorId,
-          status: changeoverSessionsTable.status,
-        })
-        .from(changeoverSessionsTable)
-        .where(eq(changeoverSessionsTable.id, sessionId));
-
-      if (!session) {
-        res.status(404).json({ error: "Session not found" });
-        return;
-      }
-
-      // Only the session operator or a supervisor/engineer can initiate handover
-      const isOperator = String(session.operatorId) === String(actor.id);
-      const isSupervisor = actor.role === "supervisor" || actor.role === "qa" || actor.role === "admin";
-      if (!isOperator && !isSupervisor) {
-        res.status(403).json({ error: "Only the session operator or a supervisor can initiate handover" });
-        return;
-      }
-
-      // Check for existing pending handover
-      const [existing] = await db
-        .select({ id: sessionHandoversTable.id })
-        .from(sessionHandoversTable)
-        .where(
-          and(
-            eq(sessionHandoversTable.sessionId, sessionId),
-            eq(sessionHandoversTable.status, "pending"),
-          ),
-        );
-
-      if (existing) {
-        res.status(409).json({ error: "A pending handover already exists for this session" });
-        return;
-      }
-
-      await db.transaction(async (tx) => {
-        const now = new Date();
-        const [handover] = await tx
-          .insert(sessionHandoversTable)
-          .values({
-            sessionId,
-            fromOperatorId: session.operatorId,
-            fromSupervisorId: isOperator && toSupervisorId ? toSupervisorId : actor.id,
-            toOperatorId,
-            toSupervisorId: toSupervisorId || null,
-            initiatedAt: now,
-            status: "pending",
-            notes: notes || null,
-          })
-          .returning();
-
-        await tx
-          .update(changeoverSessionsTable)
-          .set({
-            handedOverToOperatorId: toOperatorId,
-            handedOverToSupervisorId: toSupervisorId || null,
-            handedOverAt: now,
-            status: "handed_over",
-          })
-          .where(eq(changeoverSessionsTable.id, sessionId));
-
-        await tx.insert(auditLogsTable).values({
-          entityType: "session",
-          entityId: sessionId,
-          action: "handover_initiated",
-          changedBy: actor.id,
-          newValue: JSON.stringify({
-            sessionId,
-            fromOperator: session.operatorId,
-            toOperator: toOperatorId,
-            toSupervisor: toSupervisorId || null,
-          }),
-          description: `Handover initiated from operator to ${toOperatorId} on session ${sessionId}`,
-        });
-
-        res.status(201).json(handover);
-      });
-    } catch (err) {
-      req.log.error(err);
-      res.status(500).json({ error: "Failed to initiate handover" });
-    }
-  },
-);
 
 /**
  * POST /api/verification/handover/:sessionId/accept
