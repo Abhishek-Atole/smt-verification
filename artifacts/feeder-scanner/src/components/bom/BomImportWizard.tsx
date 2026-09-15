@@ -1,4 +1,4 @@
-import { useState, useRef } from "react";
+import { useEffect, useState, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useToast } from "@/hooks/use-toast";
@@ -47,7 +47,38 @@ export function BomImportWizard({ onSuccess }: { onSuccess: (bomId?: number) => 
     customer: "",
     cavityCount: "1",
     description: "",
+    // Which line and machine this BOM runs on. Both optional — every BOM that predates
+    // this has neither, and an untagged one falls back to choosing them by hand at
+    // changeover — but tagging it here is what makes the changeover offer only the right
+    // machines and programs.
+    lineId: "",
+    machineId: "",
   });
+  const [lines, setLines] = useState<{ id: number; name: string; machines: { id: number; value: string }[] }[]>([]);
+
+  // The line → machine roster, so the Machine picker can narrow to the chosen line. The
+  // server enforces the same pairing on save, so this is convenience, not the guarantee.
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      try {
+        const res = await fetch("/api/lines", { credentials: "include" });
+        if (!res.ok) return;
+        const data = (await res.json()) as { lines?: typeof lines };
+        if (active) setLines(Array.isArray(data.lines) ? data.lines : []);
+      } catch {
+        // Leave empty — both fields stay optional and the BOM still saves.
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const machinesForLine = (() => {
+    const line = lines.find((l) => String(l.id) === bomData.lineId);
+    return line ? line.machines : [];
+  })();
   const [csvData, setCsvData] = useState<any[]>([]);
   const [fileName, setFileName] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -208,6 +239,8 @@ export function BomImportWizard({ onSuccess }: { onSuccess: (bomId?: number) => 
           customer: bomData.customer || null,
           cavityCount: Number(bomData.cavityCount),
           description: bomData.description || null,
+          lineId: bomData.lineId ? Number(bomData.lineId) : null,
+          machineId: bomData.machineId ? Number(bomData.machineId) : null,
         }),
       });
 
@@ -352,6 +385,47 @@ export function BomImportWizard({ onSuccess }: { onSuccess: (bomId?: number) => 
               value={bomData.cavityCount}
               onChange={(e) => handleBomDataChange("cavityCount", e.target.value)}
             />
+          </div>
+          <div>
+            <label className="block text-sm font-semibold text-gray-700 mb-2">
+              Line Number
+            </label>
+            <select
+              className="w-full h-10 rounded-sm border border-border bg-background px-3 text-sm"
+              value={bomData.lineId}
+              onChange={(e) => {
+                // Changing the line clears the machine: it belonged to the old line.
+                handleBomDataChange("lineId", e.target.value);
+                handleBomDataChange("machineId", "");
+              }}
+            >
+              <option value="">— not assigned —</option>
+              {lines.map((l) => (
+                <option key={l.id} value={l.id}>{l.name}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-sm font-semibold text-gray-700 mb-2">
+              Machine
+            </label>
+            <select
+              className="w-full h-10 rounded-sm border border-border bg-background px-3 text-sm"
+              value={bomData.machineId}
+              onChange={(e) => handleBomDataChange("machineId", e.target.value)}
+              disabled={!bomData.lineId || machinesForLine.length === 0}
+            >
+              <option value="">
+                {!bomData.lineId
+                  ? "Pick a line first"
+                  : machinesForLine.length === 0
+                    ? "No machines on this line"
+                    : "— not assigned —"}
+              </option>
+              {machinesForLine.map((m) => (
+                <option key={m.id} value={m.id}>{m.value}</option>
+              ))}
+            </select>
           </div>
           <div>
             <label className="block text-sm font-semibold text-gray-700 mb-2">
