@@ -164,14 +164,6 @@ export default function UserManagement() {
     }
   }
 
-  const roleColors: Record<string, { bg: string; color: string }> = {
-    operator: { bg: "rgba(0,212,255,0.12)", color: "#00d4ff" },
-    qa: { bg: "rgba(0,255,136,0.12)", color: "#00ff88" },
-    supervisor: { bg: "rgba(255,170,0,0.12)", color: "#ffaa00" },
-    admin: { bg: "rgba(139,92,246,0.12)", color: "#8b5cf6" },
-    storekeeper: { bg: "rgba(236,72,153,0.12)", color: "#ec4899" },
-  };
-
   return (
     <div>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "1rem" }}>
@@ -234,46 +226,28 @@ export default function UserManagement() {
               // One labelled section per role: a divider before the first row of each group,
               // so the roles are separated rather than merely sorted together.
               const startsRole = index === 0 || filtered[index - 1].role !== u.role;
-              const accent = roleColors[u.role]?.color ?? "#94a3b8";
               return (
               <Fragment key={u.id}>
                 {startsRole && (
                   <tr>
                     <td colSpan={6} style={{
-                      padding: "1rem 0.75rem 0.4rem",
-                      color: accent, fontSize: 11, fontWeight: 800,
-                      letterSpacing: "0.14em", textTransform: "uppercase",
-                      borderBottom: `2px solid ${accent}`,
+                      padding: "1.1rem 0.75rem 0.4rem",
+                      color: "#94a3b8", fontSize: 11, fontWeight: 700,
+                      letterSpacing: "0.1em", textTransform: "uppercase",
+                      borderBottom: "1px solid #1e2a3a",
                     }}>
                       {u.role}
                     </td>
                   </tr>
                 )}
-              <tr style={{ borderBottom: "1px solid rgba(30,42,58,0.5)", background: u.isActive ? undefined : "rgba(255,68,68,0.03)" }}>
+              <tr style={{ borderBottom: "1px solid rgba(30,42,58,0.5)" }}>
                 <td style={{ padding: "0.5rem 0.75rem", color: "#cbd5e1" }}>{u.name}</td>
                 <td style={{ padding: "0.5rem 0.75rem", color: "#94a3b8", fontSize: 12 }}>{u.employeeId ?? "—"}</td>
-                <td style={{ padding: "0.5rem 0.75rem" }}>
-                  {/* Uppercase + letter-spacing + a border in the role's own colour, so the
-                      role reads as a label at a glance rather than as a lowercase word
-                      blending into the row. Colours themselves are unchanged. */}
-                  <span style={{
-                    fontSize: 10, fontWeight: 700, letterSpacing: "0.06em", textTransform: "uppercase",
-                    padding: "3px 8px", borderRadius: 4, whiteSpace: "nowrap",
-                    background: roleColors[u.role]?.bg ?? "rgba(100,116,139,0.15)",
-                    color: roleColors[u.role]?.color ?? "#94a3b8",
-                    border: `1px solid ${roleColors[u.role]?.color ?? "#94a3b8"}`,
-                  }}>
-                    {u.role}
-                  </span>
+                <td style={{ padding: "0.5rem 0.75rem", color: "#94a3b8", fontSize: 12, textTransform: "uppercase", letterSpacing: "0.04em" }}>
+                  {u.role}
                 </td>
-                <td style={{ padding: "0.5rem 0.75rem" }}>
-                  <span style={{
-                    fontSize: 11, padding: "2px 7px", borderRadius: 4,
-                    background: u.isActive ? "rgba(0,255,136,0.15)" : "rgba(255,68,68,0.15)",
-                    color: u.isActive ? "#00ff88" : "#ff4444",
-                  }}>
-                    {u.isActive ? "Active" : "Disabled"}
-                  </span>
+                <td style={{ padding: "0.5rem 0.75rem", color: u.isActive ? "#94a3b8" : "#64748b", fontSize: 12 }}>
+                  {u.isActive ? "Active" : "Disabled"}
                 </td>
                 <td style={{ padding: "0.5rem 0.75rem", color: "#64748b", fontSize: 12 }}>
                   {u.createdAt ? new Date(u.createdAt).toLocaleDateString() : "—"}
