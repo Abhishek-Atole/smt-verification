@@ -1111,6 +1111,31 @@ router.post("/sessions", requireRole("operator", "qa", "supervisor", "admin"), a
       }
     }
 
+    // A TAGGED BOM DECIDES the line and machine. Enforced here, not only in the picker, so a
+    // direct API call cannot start a changeover whose line or machine disagrees with the BOM
+    // it claims to run — which is the entire point of tagging the BOM. An untagged BOM
+    // (every BOM that predates tagging) is unaffected and behaves exactly as before.
+    if (finalBomId !== null) {
+      const [bomTag] = await db
+        .select({ lineId: bomsTable.lineId, machineId: bomsTable.machineId })
+        .from(bomsTable)
+        .where(eq(bomsTable.id, finalBomId));
+      if (bomTag?.lineId != null) {
+        if (lineRow?.id !== bomTag.lineId) {
+          res.status(409).json({
+            error: "This BOM is assigned to a different line. Its line and machine are fixed by the BOM — pick the BOM for the line you are running.",
+          });
+          return;
+        }
+        if (bomTag.machineId != null && machineRow?.id !== bomTag.machineId) {
+          res.status(409).json({
+            error: "This BOM is assigned to a different machine. Its line and machine are fixed by the BOM.",
+          });
+          return;
+        }
+      }
+    }
+
     // The program must be one of that machine's programs. This is the last link in
     // line → machine → program: the picker is already filtered, but the API is what makes
     // "a program from another machine/line" impossible rather than merely inconvenient.

@@ -38,12 +38,16 @@ function NameSelect({
   value,
   onChange,
   required,
+  disabled,
 }: {
   label: string;
   names: string[];
   value: string;
   onChange: (v: string) => void;
   required?: boolean;
+  // Locked when something else decides the value — the Line picker when the selected BOM
+  // already carries a line, so the two cannot disagree.
+  disabled?: boolean;
 }) {
   const isOther = value === "__other__" || (value && !names.includes(value));
   const selectVal = isOther ? "__other__" : value;
@@ -55,6 +59,7 @@ function NameSelect({
         value={selectVal}
         onValueChange={(v) => onChange(v)}
         required={required}
+        disabled={disabled}
       >
         <SelectTrigger className="bg-background rounded-sm">
           <SelectValue placeholder={`Select ${label.toLowerCase()}...`} />
@@ -70,6 +75,7 @@ function NameSelect({
         <Input
           autoFocus
           required={required}
+          disabled={disabled}
           placeholder={`Enter ${label.toLowerCase()} name`}
           value={value === "__other__" ? "" : value}
           onChange={(e) => onChange(e.target.value)}
@@ -240,6 +246,26 @@ export default function SessionNew() {
     (bom: any) => (bom.status ?? "active") === "active",
   );
   const selectedBom = bomsArray.find((bom) => bom.id.toString() === bomId);
+
+  // The BOM carries the line and machine it runs on. When it does, the changeover follows
+  // it — that is the point of tagging: the two can no longer disagree with the BOM being
+  // run. Generated types do not carry these fields yet, hence the cast.
+  const taggedBom = selectedBom as
+    | { lineId?: number | null; machineId?: number | null }
+    | undefined;
+  const bomLineId = taggedBom?.lineId ?? null;
+  const bomMachineId = taggedBom?.machineId ?? null;
+  const bomIsTagged = bomLineId != null;
+
+  useEffect(() => {
+    if (bomLineId == null) return; // untagged BOM — operator picks by hand, as before
+    const line = linesWithMachines.find((l) => l.id === bomLineId);
+    if (line) setLineName(line.name);
+    if (bomMachineId != null) {
+      const machine = linesWithMachines.flatMap((l) => l.machines).find((m) => m.id === bomMachineId);
+      if (machine) setMachineName(machine.value);
+    }
+  }, [bomLineId, bomMachineId, linesWithMachines]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -473,7 +499,19 @@ export default function SessionNew() {
         {/* Step 2: Approvers */}
         <div className="space-y-4">
           <h2 className="text-base sm:text-lg font-bold text-primary border-b border-border pb-2 tracking-wide">2 · LINE & APPROVERS</h2>
-          <NameSelect label="Line Number" names={lineNames} value={lineName} onChange={setLineName} required />
+          <NameSelect
+            label="Line Number"
+            names={lineNames}
+            value={lineName}
+            onChange={setLineName}
+            required
+            disabled={bomIsTagged}
+          />
+          {bomIsTagged && (
+            <p className="text-xs text-muted-foreground -mt-1">
+              Set by the BOM you selected. To run a different line, pick a different BOM.
+            </p>
+          )}
           <NameSelect label="Supervisor" names={supervisorNames} value={supervisorName} onChange={setSupervisorName} required />
           <NameSelect label="QA" names={qaNames} value={qaName} onChange={setQaName} required />
         </div>
@@ -489,7 +527,14 @@ export default function SessionNew() {
         {/* Step 3: Machine — pick from the shared machine list (/api/masters) or scan its QR */}
         <div className="space-y-3">
           <h2 className="text-base sm:text-lg font-bold text-primary border-b border-border pb-2 tracking-wide">3 · MACHINE</h2>
-          <NameSelect label="Machine" names={machineNamesForLine} value={machineName} onChange={setMachineName} required />
+          <NameSelect
+            label="Machine"
+            names={machineNamesForLine}
+            value={machineName}
+            onChange={setMachineName}
+            required
+            disabled={bomIsTagged}
+          />
           <div className="flex items-center gap-3 text-xs text-muted-foreground">
             <span className="h-px flex-1 bg-border" />
             or scan

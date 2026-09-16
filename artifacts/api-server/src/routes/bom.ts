@@ -222,6 +222,11 @@ router.get("/bom", requireRole("operator", "qa", "supervisor", "admin"), async (
       createdAt: b.createdAt,
       deletedAt: b.deletedAt,
       deletedBy: b.deletedBy,
+      // Carried so the changeover can DERIVE its line and machine from the BOM being run
+      // rather than let them be chosen independently and disagree with it. Null on every
+      // BOM that predates the tagging, which falls back to choosing them by hand.
+      lineId: b.lineId,
+      machineId: b.machineId,
     }));
 
     setCached("bom", cacheKey, result);

@@ -3742,3 +3742,26 @@ mismatch case (machine belonging to another line) has no test at all** for BOMs 
 
 **Still to build:** the BOM upload/edit UI fields (line first, then its machines), and making New Changeover derive
 the line and machine from the selected BOM rather than offering them as free choices. Neither is started.
+
+## The changeover derives its line and machine from the BOM
+
+**Context:** last piece of the agreed design — the BOM carries the line and machine, so the changeover follows
+the BOM instead of choosing them independently and being able to disagree with it.
+
+**Built:**
+- `GET /api/bom` list payload now carries `lineId` / `machineId`, so the changeover can read them. (It could not
+  before — the list projected a fixed set of fields.)
+- `NewSession.tsx` derives the line and machine from the selected BOM and **locks both pickers** when the BOM is
+  tagged, with a line explaining why: *"Set by the BOM you selected. To run a different line, pick a different
+  BOM."* `NameSelect` gained a `disabled` prop for this.
+- **`POST /sessions` enforces it server-side**: when the BOM is tagged, a session whose line or machine disagrees
+  is refused (409). The picker lock is convenience; this is the guarantee, and it stops a direct API call starting
+  a changeover that contradicts the BOM it claims to run.
+
+**Untagged BOMs are unaffected** — every BOM that predates tagging behaves exactly as before (line and machine
+chosen by hand), which is what keeps the change additive. Confirmed: the list returns `lineId: null` for all four
+sampled BOMs.
+
+**Verification:** both typechecks clean; feeder-scanner **54 passed**; rebuilt and live; the BOM list confirmed
+carrying the new fields over HTTP. **The session-create enforcement has no test yet**, and none of this was
+browser-verified.
