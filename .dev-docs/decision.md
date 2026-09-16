@@ -3797,3 +3797,28 @@ the line/machine pickers from the previous change needs revisiting: if the line 
 the wrong mechanism and should be replaced by filtering plus the existing server check.
 
 **Status:** requested, not started. Not evaluated in a browser, and no test covers the screen's ordering.
+
+### Boundary map for the New Changeover reorder (established 2026-09-16)
+
+Line numbers are as of commit `a64c3f7`. The three sections are siblings inside `<form onSubmit={handleSubmit}>`,
+each wrapped in its own `<div>` and preceded by a `{/* Step N ... */}` comment — which makes the reassembly
+mechanical if done by those markers rather than by line number:
+
+| Marker | Starts | Ends just before | Contents |
+|---|---|---|---|
+| `{/* Step 1: BOM */}` | ~371 | `{/* Step 2: Approvers */}` | Free Scan toggle, BOM picker, **Verification Mode** |
+| `{/* Step 2: Approvers */}` | ~499 | `{/* Step 3: Machine` | **Line Number** picker + its `bomIsTagged` note, Supervisor, QA, shift/date box |
+| `{/* Step 3: Machine` | ~529 | the submit block | Machine picker, machine QR scan, **Machine Program** |
+
+**Target order:** 1 · LINE → 2 · MACHINE → 3 · BOM (+ mode) → 4 · SUPERVISOR + QA → Start.
+
+So section 2 must be **split**: the Line picker (and its note) moves to the top as its own section; Supervisor, QA
+and the shift box move down after the BOM section. Sections 1 and 3 are moved whole.
+
+**Still to establish before editing:** the exact sub-boundary inside section 2 where the Line picker ends and
+Supervisor begins — the two `NameSelect` lines are adjacent, so the split point is around the `bomIsTagged` note's
+closing `</div>`/`)}`. Read that region first rather than guessing.
+
+**Also required:** the BOM picker must filter to the selected line's BOMs (line-only, per the user's wording
+"after that line selection the BOM selection"). And the `bomIsTagged` lock on the Line/Machine pickers should be
+**replaced** by that filtering — it was correct when the BOM came first, and is the wrong mechanism now.
