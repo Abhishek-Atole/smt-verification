@@ -3822,3 +3822,41 @@ closing `</div>`/`)}`. Read that region first rather than guessing.
 **Also required:** the BOM picker must filter to the selected line's BOMs (line-only, per the user's wording
 "after that line selection the BOM selection"). And the `bomIsTagged` lock on the Line/Machine pickers should be
 **replaced** by that filtering — it was correct when the BOM came first, and is the wrong mechanism now.
+
+## New Changeover — consolidated requirement (user-confirmed 2026-09-17)
+
+This supersedes the two earlier "requested, not built" notes above, and answers the question left open there.
+**The BOM list filters by line AND machine** (not line only). Recorded in the user's words, decoded:
+
+**1. Changeover screen order — LINE first.**
+```
+1 · LINE          ← chosen first
+2 · MACHINE       ← fetched/filtered from the chosen line
+3 · BOM           ← filtered by the chosen line AND machine
+   · MODE         ← AUTO / AUTO_LEGACY (already sits at the end of the BOM section)
+4 · SUPERVISOR + QA
+   · Start
+```
+The BOM picker narrows to BOMs tagged with **that line and that machine**. The line appears in the BOM selection
+along with the machine, per what the supervisor configured.
+
+**2. Manage Approvers — assign line + machine to an EXISTING BOM.**
+The client already holds BOMs (six on dev, all currently untagged). Today only *creation* can tag a BOM, so those
+existing ones can never be tagged. Required: a section in **Manage Approvers** listing the **pending (untagged)
+BOMs**, each with **line and machine dropdowns**; assigning them sets the BOM's `line_id` / `machine_id`, and the
+changeover's BOM filter then picks them up.
+
+That is the missing half — without it the filtering has almost nothing to filter, and every pre-existing BOM stays
+untagged forever.
+
+**Consequence for what is already built.** The `bomIsTagged` lock on the Line/Machine pickers in NewSession becomes
+the **wrong mechanism** and must be **replaced** by this filtering: with the line chosen first, locking the pickers
+against the BOM is backwards. The server-side rule in `POST /sessions` (a tagged BOM refuses a mismatched
+line/machine) stays as the guarantee.
+
+**Implementation note.** The BOM write API (`PATCH /api/bom/:id`) sits behind `requireStepUp` — a fresh password
+confirmation — so the Manage Approvers assignment UI needs the step-up flow, not a plain PATCH.
+
+**Status:** requested in full, NOT built. The boundary map for the screen reorder is in the note above; the Manage
+Approvers section is new and additive (the `LineMachineSection` / `ProgramsSection` pattern already in that file is
+the shape to follow).
