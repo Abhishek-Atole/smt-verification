@@ -3765,3 +3765,35 @@ sampled BOMs.
 **Verification:** both typechecks clean; feeder-scanner **54 passed**; rebuilt and live; the BOM list confirmed
 carrying the new fields over HTTP. **The session-create enforcement has no test yet**, and none of this was
 browser-verified.
+
+## New Changeover — line FIRST, then machine, then BOM (requested, NOT built)
+
+**Context:** the screen currently opens on the BOM (BOM → Line & Approvers → Machine). The user wants the entry
+point inverted so the LINE is chosen first and everything else follows from it.
+
+**Requested order:**
+1. **Line** — the first thing chosen
+2. **Machine** — fetched/filtered from the selected line
+3. **BOM**
+4. **Mode** (AUTO / AUTO_LEGACY)
+5. **Supervisor + QA**
+6. **Start**
+
+**Design consequence to settle FIRST.** The previous change made the **BOM** drive line and machine, with
+`POST /sessions` refusing a session whose line/machine disagrees with a tagged BOM. Choosing the line first is
+compatible with that, but only if the filters are consistent. The open question:
+
+- **Line only** — picking a line narrows the machines and the BOM list to that line; BOMs tagged to line+another
+  machine still appear.
+- **Line + machine** — the BOM list additionally narrows to BOMs tagged with the chosen machine. Shorter list, but
+  a BOM tagged to the line and a *different* machine disappears, which may be surprising.
+
+Everything else stays: `POST /sessions` still enforces agreement between a tagged BOM and the submitted
+line/machine, and untagged BOMs still fall back to free choice.
+
+**Touches (when built):** `artifacts/feeder-scanner/src/feeder/pages/NewSession.tsx` — reorder the sections (the
+BOM picker block, Line & Approvers, Machine) and add the line filter to the BOM picker. The `bomIsTagged` lock on
+the line/machine pickers from the previous change needs revisiting: if the line is now chosen first, that lock is
+the wrong mechanism and should be replaced by filtering plus the existing server check.
+
+**Status:** requested, not started. Not evaluated in a browser, and no test covers the screen's ordering.
