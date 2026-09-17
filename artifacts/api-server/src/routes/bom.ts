@@ -980,5 +980,60 @@ router.delete("/bom/:bomId/permanent", requireRole("qa", "supervisor", "admin"),
   }
 });
 
+// ─── Line/machine assignment (deliberately NOT behind requireStepUp) ──────────────
+// Tagging a BOM with the line and machine it runs on is PLANNING data, not BOM content.
+// The step-up guard exists to stop someone editing what parts go on a board from an
+// unattended terminal; a line assignment is not that. The same class of change — writing a
+// line/machine pairing — is already role-only on the line roster
+// (PUT /api/lines/:id/machines) and on session creation, so this makes the guard consistent
+// rather than inventing a second standard.
+//
+// Content writes stay behind step-up on PATCH /bom/:id. This route touches only the two
+// assignment columns and cannot alter a BOM's parts, quantities or MPNs.
+router.patch(
+  "/bom/:bomId/assignment",
+  requireRole("qa", "supervisor", "admin"),
+  async (req: AuthRequest, res) => {
+    try {
+      const bomId = Number(req.params.bomId);
+      if (!Number.isInteger(bomId)) {
+        res.status(400).json({ error: "Invalid bomId" });
+        return;
+      }
+      if (!(await assertBomEditable(bomId, res))) return;
+
+      const { lineId, machineId } = (req.body ?? {}) as { lineId?: unknown; machineId?: unknown };
+      const pairing = await validateLineMachine(lineId, machineId);
+      if ("error" in pairing) {
+        res.status(409).json({ error: pairing.error });
+        return;
+      }
+
+      const [updated] = await db
+        .update(bomsTable)
+        .set({ lineId: pairing.lineId, machineId: pairing.machineId })
+        .where(eq(bomsTable.id, bomId))
+        .returning({ id: bomsTable.id, name: bomsTable.name, lineId: bomsTable.lineId, machineId: bomsTable.machineId });
+
+      if (!updated) {
+        res.status(404).json({ error: "BOM not found" });
+        return;
+      }
+
+      invalidateBomCache();
+      await auditLog({
+        event: "BOM_UPDATED",
+        operatorId: req.actor?.id,
+        detail: `BOM "${updated.name}" line/machine assigned -> ${pairing.lineId ?? "none"}/${pairing.machineId ?? "none"}`,
+        ip: req.ip,
+      });
+
+      res.json({ id: updated.id, lineId: updated.lineId, machineId: updated.machineId });
+    } catch (err) {
+      req.log.error(err);
+      res.status(500).json({ error: "Failed to assign the BOM's line and machine" });
+    }
+  }
+);
 
 export default router;

@@ -3860,3 +3860,31 @@ confirmation — so the Manage Approvers assignment UI needs the step-up flow, n
 **Status:** requested in full, NOT built. The boundary map for the screen reorder is in the note above; the Manage
 Approvers section is new and additive (the `LineMachineSection` / `ProgramsSection` pattern already in that file is
 the shape to follow).
+
+## BOM line/machine assignment — role-guarded route, not step-up
+
+**Context:** the Manage Approvers section that tags existing BOMs needs a write path. `PATCH /bom/:id` (the
+general BOM edit) sits behind `requireStepUp`, so tagging would demand a password each time.
+
+**Decision & why:** a dedicated `PATCH /api/bom/:bomId/assignment`, guarded by `requireRole("qa", "supervisor",
+"admin")` and **not** step-up. Tagging a BOM with its line and machine is **planning data, not BOM content**: the
+step-up guard exists to stop someone editing what parts go on a board from an unattended terminal, and a line
+assignment is not that. The same class of change is already role-only twice over — `PUT /api/lines/:id/machines`
+(the roster) and `POST /api/sessions` (the recorded line) — so this makes the guard **consistent** rather than
+introducing a second standard.
+
+**The content guard is untouched.** `PATCH /bom/:id` keeps step-up; the new route can only write the two
+assignment columns and cannot alter parts, quantities or MPNs. That is why this approach was chosen over removing
+step-up from the general edit, which would have weakened real content protection to solve a small problem.
+
+The route reuses `validateLineMachine()` and `assertBomEditable()`, so the same pairing rule and the
+locked/held-revision rule apply. Audited as `BOM_UPDATED` with the assigned values.
+
+**Verification (live):** assigning BOM 3 to a **mismatched** pairing (Line - 01 + YSM-20R, when YSM-20R belongs to
+Line-03) was refused **409** with *"Machine \"YSM-20R\" is not configured on line Line - 01."* — the cross-line
+guard firing correctly. A valid pairing (Line-03 + YSM-20R) returned **200**, and `GET /api/bom` then reported
+`lineId: 8, machineId: 18` for BOM 3. **BOM 3 (D104) is now the first tagged BOM on dev** — a real data change,
+reversible by calling the same route with `lineId: null, machineId: null`.
+
+**Dev data has moved on:** the roster now holds Line-02/M-10, Line-03/YSM-20R and Line - 01/ysm-020 — the user has
+been configuring lines, so the single line/machine I set earlier is gone.
