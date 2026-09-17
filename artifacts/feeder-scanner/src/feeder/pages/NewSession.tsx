@@ -238,7 +238,13 @@ export default function SessionNew() {
   }, []);
 
   const machineScanner = useScanner({
-    onSubmit: (v) => setMachineName(v),
+    // A tagged BOM owns the machine, so a scan must not overwrite it behind the disabled
+    // picker — otherwise the lock is bypassable by scanning a QR. Flag read at submit time,
+    // after render has initialised it.
+    onSubmit: (v) => {
+      if (bomIsTagged) return;
+      setMachineName(v);
+    },
     autoFocus: false,
   });
 
@@ -370,11 +376,19 @@ export default function SessionNew() {
                 {/* Step 1: Line — the primary filter; machine and BOM follow it */}
         <div className="space-y-4">
           <h2 className="text-base sm:text-lg font-bold text-primary border-b border-border pb-2 tracking-wide">1 · LINE</h2>
-<NameSelect
+          <NameSelect
             label="Line Number"
             names={lineNames}
             value={lineName}
-            onChange={setLineName}
+            // Changing the line invalidates whatever was picked under the old one: the
+            // machine list re-narrows to the new line, so a machine (and its program) from
+            // the previous line would otherwise survive as a selection the server then
+            // rejects at submit.
+            onChange={(v) => {
+              setLineName(v);
+              setMachineName("");
+              setProgramId("");
+            }}
             required
             disabled={bomIsTagged}
           />
@@ -408,9 +422,10 @@ export default function SessionNew() {
               value={machineScanner.value}
               onChange={(e) => machineScanner.setValue(e.target.value)}
               onKeyDown={machineScanner.handleKeyDown}
-              placeholder="Click here, then scan the machine QR..."
+              placeholder={bomIsTagged ? "Machine is set by the selected BOM" : "Click here, then scan the machine QR..."}
               className="h-auto border-0 bg-transparent p-0 shadow-none focus-visible:ring-0 text-sm"
               autoComplete="off"
+              disabled={bomIsTagged}
             />
           </div>
 
