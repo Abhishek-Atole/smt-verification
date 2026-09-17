@@ -367,9 +367,84 @@ export default function SessionNew() {
       </div>
 
       <form onSubmit={handleSubmit} className="mx-auto max-w-3xl bg-card p-4 sm:p-6 lg:p-8 border border-border rounded-sm space-y-6 sm:space-y-8 font-mono">
-        {/* Step 1: BOM */}
+                {/* Step 1: Line — the primary filter; machine and BOM follow it */}
+        <div className="space-y-4">
+          <h2 className="text-base sm:text-lg font-bold text-primary border-b border-border pb-2 tracking-wide">1 · LINE</h2>
+<NameSelect
+            label="Line Number"
+            names={lineNames}
+            value={lineName}
+            onChange={setLineName}
+            required
+            disabled={bomIsTagged}
+          />
+          {bomIsTagged && (
+            <p className="text-xs text-muted-foreground -mt-1">
+              Set by the BOM you selected. To run a different line, pick a different BOM.
+            </p>
+          )}
+                  </div>
+
+{/* Step 2: Machine — pick from the shared machine list (/api/masters) or scan its QR */}
         <div className="space-y-3">
-          <h2 className="text-base sm:text-lg font-bold text-primary border-b border-border pb-2 tracking-wide">1 · SELECT BOM</h2>
+          <h2 className="text-base sm:text-lg font-bold text-primary border-b border-border pb-2 tracking-wide">2 · MACHINE</h2>
+          <NameSelect
+            label="Machine"
+            names={machineNamesForLine}
+            value={machineName}
+            onChange={setMachineName}
+            required
+            disabled={bomIsTagged}
+          />
+          <div className="flex items-center gap-3 text-xs text-muted-foreground">
+            <span className="h-px flex-1 bg-border" />
+            or scan
+            <span className="h-px flex-1 bg-border" />
+          </div>
+          <div className="flex items-center gap-2 rounded-sm border border-primary bg-background px-3 py-2">
+            <ScanLine className="h-4 w-4 shrink-0 opacity-50" />
+            <Input
+              ref={machineScanner.inputRef}
+              value={machineScanner.value}
+              onChange={(e) => machineScanner.setValue(e.target.value)}
+              onKeyDown={machineScanner.handleKeyDown}
+              placeholder="Click here, then scan the machine QR..."
+              className="h-auto border-0 bg-transparent p-0 shadow-none focus-visible:ring-0 text-sm"
+              autoComplete="off"
+            />
+          </div>
+
+          {/* Machine program. Optional: existing changeovers ran without one, and a
+              free-typed machine has no id to look programs up by. */}
+          <div className="space-y-2">
+            <Label htmlFor="machine-program">Machine Program</Label>
+            {programs.length === 0 ? (
+              <p className="text-xs text-muted-foreground">
+                {selectedMachineId == null
+                  ? "Pick a machine from the list to choose its program."
+                  : "No programs registered for this machine — add them under Manage Approvers."}
+              </p>
+            ) : (
+              <select
+                id="machine-program"
+                className="w-full h-10 rounded-sm border border-border bg-background px-3 text-sm"
+                value={programId}
+                onChange={(e) => setProgramId(e.target.value)}
+              >
+                <option value="">— none —</option>
+                {programs.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.programName}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+        </div>
+
+        {/* Step 3: BOM */}
+        <div className="space-y-3">
+          <h2 className="text-base sm:text-lg font-bold text-primary border-b border-border pb-2 tracking-wide">3 · SELECT BOM</h2>
           {canFreeScan && (
             <div className="flex items-center gap-2">
               <input
@@ -496,89 +571,19 @@ export default function SessionNew() {
           </div>
         </div>
 
-        {/* Step 2: Approvers */}
+                {/* Step 4: Approvers */}
         <div className="space-y-4">
-          <h2 className="text-base sm:text-lg font-bold text-primary border-b border-border pb-2 tracking-wide">2 · LINE & APPROVERS</h2>
-          <NameSelect
-            label="Line Number"
-            names={lineNames}
-            value={lineName}
-            onChange={setLineName}
-            required
-            disabled={bomIsTagged}
-          />
-          {bomIsTagged && (
-            <p className="text-xs text-muted-foreground -mt-1">
-              Set by the BOM you selected. To run a different line, pick a different BOM.
-            </p>
-          )}
-          <NameSelect label="Supervisor" names={supervisorNames} value={supervisorName} onChange={setSupervisorName} required />
+          <h2 className="text-base sm:text-lg font-bold text-primary border-b border-border pb-2 tracking-wide">4 · SUPERVISOR &amp; APPROVERS</h2>
+<NameSelect label="Supervisor" names={supervisorNames} value={supervisorName} onChange={setSupervisorName} required />
           <NameSelect label="QA" names={qaNames} value={qaName} onChange={setQaName} required />
-        </div>
+                </div>
 
-        {/* Auto shift + date */}
+{/* Auto shift + date */}
         <div className="rounded-sm border border-border bg-background px-4 py-3 text-sm">
           <span className="text-muted-foreground">Shift (auto): </span>
           <span className="font-bold text-foreground">{shiftName}</span>
           <span className="text-muted-foreground"> · </span>
           <span className="font-bold text-foreground">{shiftDate}</span>
-        </div>
-
-        {/* Step 3: Machine — pick from the shared machine list (/api/masters) or scan its QR */}
-        <div className="space-y-3">
-          <h2 className="text-base sm:text-lg font-bold text-primary border-b border-border pb-2 tracking-wide">3 · MACHINE</h2>
-          <NameSelect
-            label="Machine"
-            names={machineNamesForLine}
-            value={machineName}
-            onChange={setMachineName}
-            required
-            disabled={bomIsTagged}
-          />
-          <div className="flex items-center gap-3 text-xs text-muted-foreground">
-            <span className="h-px flex-1 bg-border" />
-            or scan
-            <span className="h-px flex-1 bg-border" />
-          </div>
-          <div className="flex items-center gap-2 rounded-sm border border-primary bg-background px-3 py-2">
-            <ScanLine className="h-4 w-4 shrink-0 opacity-50" />
-            <Input
-              ref={machineScanner.inputRef}
-              value={machineScanner.value}
-              onChange={(e) => machineScanner.setValue(e.target.value)}
-              onKeyDown={machineScanner.handleKeyDown}
-              placeholder="Click here, then scan the machine QR..."
-              className="h-auto border-0 bg-transparent p-0 shadow-none focus-visible:ring-0 text-sm"
-              autoComplete="off"
-            />
-          </div>
-
-          {/* Machine program. Optional: existing changeovers ran without one, and a
-              free-typed machine has no id to look programs up by. */}
-          <div className="space-y-2">
-            <Label htmlFor="machine-program">Machine Program</Label>
-            {programs.length === 0 ? (
-              <p className="text-xs text-muted-foreground">
-                {selectedMachineId == null
-                  ? "Pick a machine from the list to choose its program."
-                  : "No programs registered for this machine — add them under Manage Approvers."}
-              </p>
-            ) : (
-              <select
-                id="machine-program"
-                className="w-full h-10 rounded-sm border border-border bg-background px-3 text-sm"
-                value={programId}
-                onChange={(e) => setProgramId(e.target.value)}
-              >
-                <option value="">— none —</option>
-                {programs.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.programName}
-                  </option>
-                ))}
-              </select>
-            )}
-          </div>
         </div>
 
         {/* Single-active-changeover notice */}
