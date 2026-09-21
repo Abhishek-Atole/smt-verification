@@ -38,7 +38,7 @@ import { snapshot as metricsSnapshot, latest as metricsLatest } from "../lib/met
 import { checkLockout, recordFailure, recordSuccess } from "../lib/lockoutStore";
 import { userCache, buildKey, getCached, invalidatePrefix, setCached, getCacheStats } from "../lib/cache";
 import { pushNotification, type NotificationType } from "../lib/notify";
-import { getSplicingQaRequired, setSplicingQaRequired } from "./verification-settings";
+import { getQaRequired, setQaRequired } from "./verification-settings";
 
 const DEVICE_TYPES: DeviceType[] = ["end_device", "admin_device", "store_device", "server"];
 const DEVICE_STATUSES: DeviceStatus[] = ["active", "blocked", "pending"];
@@ -1003,34 +1003,57 @@ router.post("/notifications/broadcast", requireAdminAuth, slideAdminCookie, asyn
   res.status(201).json({ success: true, targetRole: rawRole });
 });
 
-// ─── 200% QA verification (splicing gate) ───────────────────────────────────────
+// ─── 200% QA verification (loading + splicing gates) ────────────────────────────
 // The admin portal carries its own cookie, so it cannot use the attachActor route the
 // operator screens read (/api/verification-settings). Both doors call the same helpers —
 // one implementation, no chance of the two drifting apart.
 //
-// The GET here exists so the admin page can prefill the current value; the operator-facing
+// The GET here exists so the admin page can prefill the current values; the operator-facing
 // GET already serves everyone else.
 router.get("/verification-settings", requireAdminAuth, slideAdminCookie, async (_req, res) => {
-  res.json({ settings: { splicingQaRequired: await getSplicingQaRequired() } });
+  res.json({
+    settings: {
+      loadingQaRequired: await getQaRequired("loadingQaRequired"),
+      splicingQaRequired: await getQaRequired("splicingQaRequired"),
+    },
+  });
 });
 
 router.patch("/verification-settings", requireAdminAuth, slideAdminCookie, async (req: AdminAuthRequest, res: Response) => {
-  const body = req.body as { splicingQaRequired?: unknown } | null;
-  if (typeof body?.splicingQaRequired !== "boolean") {
-    res.status(400).json({ error: "splicingQaRequired must be a boolean" });
-    return;
+  const body = req.body as { loadingQaRequired?: unknown; splicingQaRequired?: unknown } | null;
+
+  // Either gate, or both — the two are independent, so a partial body must not rewrite the
+  // other one.
+  const changes: string[] = [];
+  for (const gate of ["loadingQaRequired", "splicingQaRequired"] as const) {
+    const next = body?.[gate];
+    if (next === undefined) continue;
+    if (typeof next !== "boolean") {
+      res.status(400).json({ error: `${gate} must be a boolean` });
+      return;
+    }
+    const { before } = await setQaRequired(gate, next, req.admin?.username);
+    changes.push(`${gate} ${before} -> ${next}`);
   }
 
-  const { before, after } = await setSplicingQaRequired(body.splicingQaRequired, req.admin?.username);
+  if (changes.length === 0) {
+    res.status(400).json({ error: "Provide loadingQaRequired, splicingQaRequired, or both" });
+    return;
+  }
 
   await auditLog({
     event: "QA_VERIFICATION_SETTINGS_UPDATED",
     operatorId: req.admin?.adminId,
-    detail: `splicingQaRequired ${before} -> ${after} (admin portal)`,
+    detail: `${changes.join("; ")} (admin portal)`,
     ip: req.ip,
   });
 
-  res.json({ settings: { splicingQaRequired: after } });
+  res.json({
+    settings: {
+      loadingQaRequired: await getQaRequired("loadingQaRequired"),
+      splicingQaRequired: await getQaRequired("splicingQaRequired"),
+    },
+  });
 });
 
 export default router;

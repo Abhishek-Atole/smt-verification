@@ -1,0 +1,33 @@
+-- 0012_sessions_bom_snapshot.sql
+-- Freeze the BOM a changeover ran against, so editing the BOM can no longer rewrite the history
+-- of a finished changeover.
+--
+-- THE PROBLEM. `missing` and `completionPercent` on a report are computed by comparing the
+-- CURRENT bom_items against the scans taken at the time (routes/sessions.ts, buildSessionReportPayload
+-- and GET /sessions/:id/summary). BOM item edits are in-place — bom.ts deletes an item row,
+-- bom-comprehensive.ts updates one — so editing a BOM retroactively changed what completed
+-- changeovers reported:
+--
+--   * renaming a feeder made the completed changeover report that feeder as MISSING;
+--   * trashing items shrank the denominator, so okCount/totalBomItems drifted;
+--   * sessions 12/17/19 (IMCR, 21-22 Aug) verified three feeders, then YSM-002/YSM-003 were
+--     trashed on 24 Aug — they now report 300% (three scans over a BOM holding one item).
+--
+-- THE FIX. Snapshot the BOM items onto the session, and have reports read the snapshot. Same
+-- reasoning as the 200%-QA flag already snapshotted at splicing submission: a value that can be
+-- edited later must not retroactively change what a finished record says.
+--
+-- This migration is ADDITIVE ONLY — one nullable column, no existing value is read or rewritten.
+-- It cannot change what any current session displays. The backfill that populates existing
+-- sessions is a separate, explicit step (scripts/backfill-bom-snapshots.mjs) precisely because
+-- it writes to existing rows and should be run and reviewed deliberately, not as a side effect of
+-- a schema change.
+--
+-- Nullable, deliberately:
+--   * every session predating this has none, and the report falls back to the live BOM for those,
+--     so the read-path change is inert until a session is backfilled;
+--   * free-scan sessions have no BOM at all and legitimately stay null.
+--
+-- Idempotent: safe to re-run.
+
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS bom_snapshot jsonb;

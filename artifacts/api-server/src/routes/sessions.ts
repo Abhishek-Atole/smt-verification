@@ -7,6 +7,8 @@ import { z } from "zod";
 import { attachActor, requireRole, requireAuth, type AuthRequest } from "../middleware/auth";
 import { scanLimiter } from "../middleware/rateLimiters";
 import { auditLog } from "../lib/auditLogger";
+import { normalizeFeederNumber, sameFeederNumber, sqlFeederExpr } from "../lib/feederNumber";
+import { getQaRequired } from "./verification-settings";
 import { pushNotification } from "../lib/notify";
 import { isUniqueViolation } from "../lib/dbErrors";
 import { formatSmtSessionId } from "../lib/session-id";
@@ -446,6 +448,48 @@ function formatMatchedAs(matchedField: string | null | undefined, matchedMake: s
   return "—";
 }
 
+// Spec 4.7 — one entry per shift change. The OUTGOING operator records what their shift produced
+// and any remark; the INCOMING operator records the supervisor and QA they continued under. Both
+// live on the same changeover_operators row, which is why this is one list and not two.
+type HandoverSegment = {
+  fromOperatorName: string | null;
+  toOperatorName: string | null;
+  productionQty: number | null;
+  remarks: string | null;
+  supervisorName: string | null; // named at ACCEPT — the continuation record
+  qaName: string | null;
+  initiatedAt: string | Date | null;
+  acceptedAt: string | Date | null;
+  status: string;
+};
+
+// `role = 'handover'` on purpose: the creator row is the STARTING ownership, not a handover, and
+// including it would show a phantom first segment that nobody handed over.
+async function loadHandoverSegments(sessionId: number): Promise<HandoverSegment[]> {
+  const result = await db.execute(sql`
+    SELECT
+      fu.name AS "fromOperatorName",
+      tu.name AS "toOperatorName",
+      ho.production_qty AS "productionQty",
+      ho.notes AS "remarks",
+      ho.supervisor_name AS "supervisorName",
+      ho.qa_name AS "qaName",
+      ho.added_at AS "initiatedAt",
+      ho.accepted_at AS "acceptedAt",
+      ho.status
+    FROM changeover_operators ho
+    LEFT JOIN users fu ON fu.id = ho.from_operator_id
+    LEFT JOIN users tu ON tu.id = ho.operator_id
+    WHERE ho.session_id = ${sessionId}
+      AND ho.role = 'handover'
+    ORDER BY ho.added_at ASC
+  `);
+  const rows: any[] = Array.isArray((result as any)?.rows)
+    ? (result as any).rows
+    : (Array.isArray(result) ? (result as any) : []);
+  return rows as HandoverSegment[];
+}
+
 type SessionReportPayload = {
   session: {
     id: number;
@@ -481,7 +525,33 @@ type SessionReportPayload = {
     durationMinutes: number;
   };
   reportRows: any[];
+  // Spec 4.7. Empty for a changeover that never changed hands, which is the common case.
+  handovers: HandoverSegment[];
 };
+
+// The BOM items a changeover ran against.
+//
+// Prefers the SNAPSHOT taken when the session was created. That snapshot is the whole point: BOM
+// item edits are in-place, so reading the live BOM meant renaming a feeder made a completed
+// changeover report it as missing, and trashing items shrank the denominator — sessions 12/17/19
+// ended up reporting 300% (three verified feeders against a BOM now holding one item).
+//
+// Falls back to the live BOM only for sessions that have no snapshot — those that predate the
+// column and have not been backfilled. That fallback keeps the change inert for existing data.
+async function sessionBomItems(session: { bomId: number | null; bomSnapshot?: unknown }): Promise<any[]> {
+  if (Array.isArray(session.bomSnapshot)) return session.bomSnapshot as any[];
+  if (session.bomId == null) return [];
+  return db
+    .select()
+    .from(bomItemsTable)
+    .where(
+      and(
+        eq(bomItemsTable.bomId, session.bomId),
+        isNull(bomItemsTable.deletedAt),
+        sql`COALESCE(${bomItemsTable.isDeleted}, FALSE) = FALSE`,
+      ),
+    );
+}
 
 async function buildSessionReportPayload(sessionId: number): Promise<SessionReportPayload | null> {
   const changeoverJoinResult = await db.execute(sql`
@@ -606,6 +676,7 @@ async function buildSessionReportPayload(sessionId: number): Promise<SessionRepo
         durationMinutes,
       },
       reportRows: scansOnly,
+      handovers: await loadHandoverSegments(sessionId),
     };
 
     // Enrich with machine/line from sessions table if missing
@@ -631,18 +702,7 @@ async function buildSessionReportPayload(sessionId: number): Promise<SessionRepo
     .from(scanRecordsTable)
     .where(eq(scanRecordsTable.sessionId, sessionId))
     .orderBy(scanRecordsTable.scannedAt);
-  const bomItems = session.bomId
-    ? await db
-        .select()
-        .from(bomItemsTable)
-        .where(
-          and(
-            eq(bomItemsTable.bomId, session.bomId),
-            isNull(bomItemsTable.deletedAt),
-            sql`COALESCE(${bomItemsTable.isDeleted}, FALSE) = FALSE`,
-          ),
-        )
-    : [];
+  const bomItems = await sessionBomItems(session);
   const [bom] = session.bomId
     ? await db.select().from(bomsTable).where(eq(bomsTable.id, session.bomId))
     : [null];
@@ -653,8 +713,12 @@ async function buildSessionReportPayload(sessionId: number): Promise<SessionRepo
   const totalBomItems = bomItems.length > 0 ? bomItems.length : scans.length;
   const okCount = scans.filter((s) => s.status === "ok").length;
   const rejectCount = scans.filter((s) => s.status === "reject").length;
-  const scannedFeederNumbers = new Set(scans.filter((s) => s.status === "ok").map((s) => s.feederNumber.trim().toLowerCase()));
-  const missingCount = bomItems.filter((item) => !scannedFeederNumbers.has(item.feederNumber.trim().toLowerCase())).length;
+  const scannedFeederNumbers = new Set(
+    scans.filter((s) => s.status === "ok").map((s) => normalizeFeederNumber(s.feederNumber)),
+  );
+  const missingCount = bomItems.filter(
+    (item) => !scannedFeederNumbers.has(normalizeFeederNumber(item.feederNumber)),
+  ).length;
   const completionPercent = totalBomItems > 0 ? Math.round((okCount / totalBomItems) * 100) : 0;
   const start = new Date(session.startTime);
   const end = session.endTime ? new Date(session.endTime) : new Date();
@@ -705,7 +769,7 @@ async function buildSessionReportPayload(sessionId: number): Promise<SessionRepo
         };
       })
     : bomItems.map((item: any) => {
-    const feederScan = scans.find((s: any) => s.feederNumber?.trim()?.toUpperCase() === item.feederNumber?.trim()?.toUpperCase());
+    const feederScan = scans.find((s: any) => sameFeederNumber(s.feederNumber, item.feederNumber));
     
     // Determine scanned value and matched field
     const scannedVal = feederScan?.spoolBarcode ?? feederScan?.internalIdScanned ?? feederScan?.scannedMpn ?? null;
@@ -864,6 +928,8 @@ async function buildSessionReportPayload(sessionId: number): Promise<SessionRepo
       durationMinutes,
     },
     reportRows,
+    // Spec 4.7 — shift segments. Empty when the changeover never changed hands.
+    handovers: await loadHandoverSegments(sessionId),
   };
 }
 
@@ -1103,7 +1169,11 @@ router.post("/sessions", requireRole("operator", "qa", "supervisor", "admin"), a
         .select({ lineId: lineMachinesTable.lineId })
         .from(lineMachinesTable)
         .where(eq(lineMachinesTable.machineId, machineRow.id));
-      if (mapped && mapped.lineId !== lineRow.id) {
+      // `!mapped` is refused as well as a mismatch: a machine on no line's roster used to be
+      // accepted here, which let a changeover run on a pairing that means nothing. This is the
+      // same rule validateLineMachine applies when tagging a BOM (routes/bom.ts), kept
+      // deliberately identical so a BOM can never carry a pairing a changeover would refuse.
+      if (!mapped || mapped.lineId !== lineRow.id) {
         res.status(409).json({
           error: `Machine "${machineRow.value}" is not configured on line ${lineRow.name} — pick a machine belonging to that line.`,
         });
@@ -1111,30 +1181,10 @@ router.post("/sessions", requireRole("operator", "qa", "supervisor", "admin"), a
       }
     }
 
-    // A TAGGED BOM DECIDES the line and machine. Enforced here, not only in the picker, so a
-    // direct API call cannot start a changeover whose line or machine disagrees with the BOM
-    // it claims to run — which is the entire point of tagging the BOM. An untagged BOM
-    // (every BOM that predates tagging) is unaffected and behaves exactly as before.
-    if (finalBomId !== null) {
-      const [bomTag] = await db
-        .select({ lineId: bomsTable.lineId, machineId: bomsTable.machineId })
-        .from(bomsTable)
-        .where(eq(bomsTable.id, finalBomId));
-      if (bomTag?.lineId != null) {
-        if (lineRow?.id !== bomTag.lineId) {
-          res.status(409).json({
-            error: "This BOM is assigned to a different line. Its line and machine are fixed by the BOM — pick the BOM for the line you are running.",
-          });
-          return;
-        }
-        if (bomTag.machineId != null && machineRow?.id !== bomTag.machineId) {
-          res.status(409).json({
-            error: "This BOM is assigned to a different machine. Its line and machine are fixed by the BOM.",
-          });
-          return;
-        }
-      }
-    }
+    // A tagged-BOM guard used to sit here: it refused (409) a session whose line or machine
+    // disagreed with the tagged BOM it named. It was removed deliberately — step 3 now filters
+    // the BOM list by the selected line, and a BOM/machine mismatch is allowed through. The
+    // line ↔ machine roster check above is a different rule and still applies.
 
     // The program must be one of that machine's programs. This is the last link in
     // line → machine → program: the picker is already filtered, but the API is what makes
@@ -1158,10 +1208,29 @@ router.post("/sessions", requireRole("operator", "qa", "supervisor", "admin"), a
       programRow = found;
     }
 
+    // Snapshot the BOM now, so editing it later cannot rewrite THIS changeover's report. Captured
+    // with the same query the report uses as its live fallback, so a session read from its
+    // snapshot and one read from the live BOM produce identical rows. Free-scan sessions have no
+    // BOM — null, which the report already handles.
+    const bomSnapshot =
+      finalBomId === null
+        ? null
+        : await db
+            .select()
+            .from(bomItemsTable)
+            .where(
+              and(
+                eq(bomItemsTable.bomId, finalBomId),
+                isNull(bomItemsTable.deletedAt),
+                sql`COALESCE(${bomItemsTable.isDeleted}, FALSE) = FALSE`,
+              ),
+            );
+
     const [session] = await db
       .insert(sessionsTable)
       .values({
         bomId: finalBomId, companyName, customerName, panelName, supervisorName,
+        bomSnapshot,
         // Free-scan sessions (no BOM) carry a manually-entered PCB name; BOM
         // sessions leave it null and derive the name from the BOM.
         pcbName: finalBomId === null && typeof pcbName === "string" && pcbName.trim() ? pcbName.trim() : null,
@@ -1261,6 +1330,24 @@ router.post("/sessions/:sessionId/handover", requireAuth, async (req: AuthReques
       return;
     }
 
+    // The outgoing operator records what THEIR shift produced, as the changeover leaves them.
+    // Required, and refused with a readable 400 rather than by a NOT NULL column: a column
+    // constraint would reject the statement, and the route could not tell that apart from any
+    // other database failure to explain it. Blank and null are both "not answered" — Number('')
+    // is 0, which would otherwise sail through as a legitimate zero.
+    const rawProductionQty = req.body?.productionQty;
+    const productionQty =
+      rawProductionQty === undefined || rawProductionQty === null || rawProductionQty === ""
+        ? NaN
+        : Number(rawProductionQty);
+    if (!Number.isInteger(productionQty) || productionQty < 0) {
+      res.status(400).json({
+        error:
+          "productionQty is required — enter the quantity this shift produced before handing the changeover over.",
+      });
+      return;
+    }
+
     const [session] = await db
       .select({ id: sessionsTable.id, status: sessionsTable.status })
       .from(sessionsTable)
@@ -1274,23 +1361,34 @@ router.post("/sessions/:sessionId/handover", requireAuth, async (req: AuthReques
       return;
     }
 
-    // Authz: an owner-operator (creator/handover) or a privileged role.
-    const isPrivileged = ["qa", "supervisor", "admin"].includes(actor.role);
-    if (!isPrivileged) {
-      const [owner] = await db
-        .select({ id: changeoverOperatorsTable.id })
-        .from(changeoverOperatorsTable)
-        .where(
-          and(
-            eq(changeoverOperatorsTable.sessionId, sessionId),
-            eq(changeoverOperatorsTable.operatorId, actor.id),
-            eq(changeoverOperatorsTable.status, "accepted"),
-          ),
-        );
-      if (!owner) {
-        res.status(403).json({ error: "Only an owner of this changeover or a supervisor can initiate handover" });
-        return;
-      }
+    // Authz: an ACCEPTED OWNER only — privilege is not enough.
+    //
+    // actor.id is what gets written as changeover_operators.from_operator_id, and the guards
+    // read that column as "the operator being relieved": it is what makes the giver read-only
+    // and what releases them from the single-active block. Letting a supervisor initiate on an
+    // operator's behalf therefore named the wrong person — the operator kept write access to a
+    // changeover someone else was now running (two people recording work against one session),
+    // the supervisor was wrongly locked out of a session they never ran, and the accept
+    // notification went to the supervisor instead of to whoever lost the changeover.
+    //
+    // Supervisors can still RECEIVE a handover (the optional toSupervisorId recipient below);
+    // they just cannot start one on someone else's behalf.
+    const [owner] = await db
+      .select({ id: changeoverOperatorsTable.id })
+      .from(changeoverOperatorsTable)
+      .where(
+        and(
+          eq(changeoverOperatorsTable.sessionId, sessionId),
+          eq(changeoverOperatorsTable.operatorId, actor.id),
+          eq(changeoverOperatorsTable.status, "accepted"),
+        ),
+      );
+    if (!owner) {
+      res.status(403).json({
+        error:
+          "Only the operator running this changeover can hand it over. A supervisor can be named as the handover recipient instead.",
+      });
+      return;
     }
 
     // Resolve recipient(s). The incoming operator is required; a supervisor is
@@ -1332,10 +1430,23 @@ router.post("/sessions/:sessionId/handover", requireAuth, async (req: AuthReques
       );
 
     if (existingRecipient?.status === "accepted") {
-      await db
-        .update(changeoverOperatorsTable)
-        .set({ fromOperatorId: actor.id, notes: notes || null })
-        .where(eq(changeoverOperatorsTable.id, existingRecipient.id));
+      // Two writes that must agree, so they go together. Without the second one the session
+      // kept reporting whoever gave it away: A → B (B accepts, operator_name = B), then B hands
+      // back to A — A already had an accepted row, so this branch ran and updated only A's row,
+      // leaving the report's Operator field naming B while A was the one running it. The accept
+      // handler updates operator_name to the ACCEPTING operator; this is the same rule for the
+      // hand-back case, which never goes through accept.
+      await db.transaction(async (tx) => {
+        await tx
+          .update(changeoverOperatorsTable)
+          .set({ fromOperatorId: actor.id, notes: notes || null, productionQty })
+          .where(eq(changeoverOperatorsTable.id, existingRecipient.id));
+
+        await tx
+          .update(sessionsTable)
+          .set({ operatorName: toOperator.name })
+          .where(eq(sessionsTable.id, sessionId));
+      });
     } else {
       await db
         .insert(changeoverOperatorsTable)
@@ -1346,11 +1457,12 @@ router.post("/sessions/:sessionId/handover", requireAuth, async (req: AuthReques
           status: "pending",
           fromOperatorId: actor.id,
           notes: notes || null,
+          productionQty,
           acceptedAt: null,
         })
         .onConflictDoUpdate({
           target: [changeoverOperatorsTable.sessionId, changeoverOperatorsTable.operatorId],
-          set: { role: "handover", status: "pending", fromOperatorId: actor.id, notes: notes || null, acceptedAt: null },
+          set: { role: "handover", status: "pending", fromOperatorId: actor.id, notes: notes || null, productionQty, acceptedAt: null },
         });
     }
     if (toSupervisorId) {
@@ -1617,8 +1729,10 @@ router.get("/sessions/:sessionId/scans", requireRole("operator", "qa", "supervis
         bomItemsTable,
         session.bomId === null
           ? sql`1 = 0`
+          // Both sides normalised: a scan recorded as "FL-32" must still join to the BOM item
+          // now written "FL32", or the detail view shows the scan with no BOM row beside it.
           : and(
-              eq(bomItemsTable.feederNumber, scanRecordsTable.feederNumber),
+              eq(sqlFeederExpr(bomItemsTable.feederNumber), sqlFeederExpr(scanRecordsTable.feederNumber)),
               eq(bomItemsTable.bomId, session.bomId),
               isNull(bomItemsTable.deletedAt),
               sql`COALESCE(${bomItemsTable.isDeleted}, FALSE) = FALSE`,
@@ -1859,6 +1973,65 @@ router.patch("/sessions/:sessionId/mode", requireRole("operator", "qa", "supervi
 // Operator explicitly submits a completed loading verification for QA quality
 // confirmation. Idempotent: moves an active session to pending_qa (or leaves an
 // already-pending one unchanged) and fires a cross-dashboard notification so QA
+/**
+ * Loading is complete — decide where the changeover goes, and record how the gate was satisfied.
+ *
+ * With the loading 200% gate ON (the default) this is the `pending_qa` transition it has always
+ * been. With it OFF the load auto-confirms straight to `qa_confirmed` — which is also the status
+ * that unlocks Splicing — and the session records loading_qa_mode='auto', so a report can never
+ * mistake an auto-confirmed load for one a QA officer signed off.
+ *
+ * Mirrors the splicing gate's auto-approve (SPLICING_QA_AUTO_APPROVED) so the two behave
+ * identically. Called from EVERY path that completes loading: the explicit submit-qa route and
+ * both automatic after-scan transitions.
+ */
+async function completeLoadingStage(
+  sessionId: number,
+  session: { panelName?: string | null; operatorName?: string | null },
+  actor: { id?: string; name?: string } | undefined,
+  ip: string | undefined,
+): Promise<"pending_qa" | "qa_confirmed"> {
+  const loadingQaRequired = await getQaRequired("loadingQaRequired");
+
+  if (loadingQaRequired) {
+    await db
+      .update(sessionsTable)
+      .set({ status: "pending_qa", loadingQaRequired: true, loadingQaMode: "qa" })
+      .where(eq(sessionsTable.id, sessionId));
+    return "pending_qa";
+  }
+
+  await db
+    .update(sessionsTable)
+    .set({ status: "qa_confirmed", loadingQaRequired: false, loadingQaMode: "auto" })
+    .where(eq(sessionsTable.id, sessionId));
+
+  await auditLog({
+    event: "LOADING_QA_AUTO_APPROVED",
+    operatorId: actor?.id,
+    sessionId: String(sessionId),
+    detail:
+      "Loading 200% QA verification is disabled — the load auto-confirmed and the changeover moved on without a QA officer.",
+    ip,
+  });
+
+  // QA still hears about it, but informationally: nothing is waiting on them.
+  await pushNotification({
+    type: "info",
+    message: `Session #${sessionId} — loading auto-confirmed (200% QA verification is OFF)`,
+    detail: [session.panelName, session.operatorName].filter(Boolean).join(" · ") || undefined,
+    entityId: String(sessionId),
+    createdBy: actor?.name,
+    eventClass: "qa_request",
+    targetRole: "qa",
+    relatedEntityType: "session",
+    relatedEntityId: String(sessionId),
+    createdByUserId: actor?.id,
+  });
+
+  return "qa_confirmed";
+}
+
 // sees it on their queue. QA then confirms from their own dashboard.
 router.post("/sessions/:sessionId/submit-qa", requireRole("operator", "qa", "supervisor", "admin"), requireLegacySessionOwnership, blockIfHandedOver, async (req: AuthRequest, res) => {
   try {
@@ -1880,7 +2053,12 @@ router.post("/sessions/:sessionId/submit-qa", requireRole("operator", "qa", "sup
     }
 
     if (session.status === "active") {
-      await db.update(sessionsTable).set({ status: "pending_qa" }).where(eq(sessionsTable.id, sessionId));
+      const next = await completeLoadingStage(sessionId, session, req.actor, req.ip);
+      if (next === "qa_confirmed") {
+        // The gate is off — nothing is queued, so there is no "awaiting QA" warning to send.
+        res.json({ sessionId, status: "qa_confirmed", loadingQaMode: "auto" });
+        return;
+      }
     }
 
     await pushNotification({
@@ -2078,9 +2256,9 @@ router.post("/sessions/:sessionId/scans", scanLimiter, requireRole("operator", "
         const total = Number(totalItems ?? 0);
         const scanned = Number(scannedItems ?? 0);
         if (total > 0 && scanned >= total) {
-          await db.update(sessionsTable).set({ status: "pending_qa" }).where(eq(sessionsTable.id, sessionId));
-          session.status = "pending_qa";
-          req.log.info({ sessionId }, "Legacy session auto-transitioned to pending_qa");
+          const next = await completeLoadingStage(sessionId, session, req.actor, req.ip);
+          session.status = next;
+          req.log.info({ sessionId, status: next }, "Legacy session auto-transitioned on load completion");
         }
       } catch (_e) {
         req.log.warn({ sessionId }, "Auto-transition check failed");
@@ -2092,7 +2270,7 @@ router.post("/sessions/:sessionId/scans", scanLimiter, requireRole("operator", "
       : "AUTO";
 
     // === STEP 1: CASE NORMALIZATION ===
-    const normalizedFeeder = normalizeInput(feederNumber);
+    const normalizedFeeder = normalizeFeederNumber(feederNumber);
     const normalizedMpnId = normalizeInput(mpnOrInternalId);
     const normalizedLotCode = normalizeInput(lotCode);
     const normalizedSpool = normalizeInput(spoolBarcode);
@@ -2109,7 +2287,7 @@ router.post("/sessions/:sessionId/scans", scanLimiter, requireRole("operator", "
       .where(
         and(
           eq(scanRecordsTable.sessionId, sessionId),
-          eq(scanRecordsTable.feederNumber, normalizedFeeder!),
+          eq(sqlFeederExpr(scanRecordsTable.feederNumber), normalizedFeeder),
           eq(scanRecordsTable.status, "ok")
         )
       );
@@ -2161,17 +2339,14 @@ router.post("/sessions/:sessionId/scans", scanLimiter, requireRole("operator", "
           ),
         );
 
-      // Find primary item and alternates
+      // Find primary item and alternates. Formatting-insensitive, so a BOM item restyled from
+      // "FL-32" to "FL32" still matches the feeder the operator scanned.
       primaryItems = bomItems.filter(
-        (item) =>
-          item.feederNumber.trim().toUpperCase() === normalizedFeeder &&
-          !item.isAlternate
+        (item) => sameFeederNumber(item.feederNumber, normalizedFeeder) && !item.isAlternate
       );
 
       alternateItems = bomItems.filter(
-        (item) =>
-          item.feederNumber.trim().toUpperCase() === normalizedFeeder &&
-          item.isAlternate
+        (item) => sameFeederNumber(item.feederNumber, normalizedFeeder) && item.isAlternate
       );
 
       // Determine which item was selected
@@ -2180,7 +2355,7 @@ router.post("/sessions/:sessionId/scans", scanLimiter, requireRole("operator", "
 
       if (selectedItemId) {
         const specified = bomItems.find((item) => item.id === selectedItemId);
-        if (specified && specified.feederNumber.trim().toUpperCase() === normalizedFeeder) {
+        if (specified && sameFeederNumber(specified.feederNumber, normalizedFeeder)) {
           selectedItem = specified;
           usedAlternate = specified.isAlternate ?? false;
         }
@@ -2326,7 +2501,7 @@ router.post("/sessions/:sessionId/scans", scanLimiter, requireRole("operator", "
         .where(
           and(
             eq(scanRecordsTable.sessionId, sessionId),
-            eq(scanRecordsTable.feederNumber, normalizedFeeder!),
+            eq(sqlFeederExpr(scanRecordsTable.feederNumber), normalizedFeeder),
           ),
         )
         .orderBy(desc(scanRecordsTable.scannedAt))
@@ -2397,9 +2572,9 @@ router.post("/sessions/:sessionId/scans", scanLimiter, requireRole("operator", "
         const total = Number(totalItems ?? 0);
         const scanned = Number(scannedItems ?? 0);
         if (total > 0 && scanned >= total) {
-          await db.update(sessionsTable).set({ status: "pending_qa" }).where(eq(sessionsTable.id, sessionId));
-          session.status = "pending_qa";
-          req.log.info({ sessionId }, "Legacy session auto-transitioned to pending_qa (after-save)");
+          const next = await completeLoadingStage(sessionId, session, req.actor, req.ip);
+          session.status = next;
+          req.log.info({ sessionId, status: next }, "Legacy session auto-transitioned on load completion (after-save)");
         }
       } catch (_e) {
         req.log.warn({ sessionId }, "After-save auto-transition check failed");
@@ -2675,7 +2850,8 @@ router.post("/sessions/:sessionId/splices", requireRole("operator", "qa", "super
     }
 
     // === STEP 2: Verify Feeder Was Scanned & Verified ===
-    const normalizedFeeder = String(feederNumber).trim().toUpperCase();
+    const normalizedFeeder = String(feederNumber).trim().toUpperCase(); // for messages
+    const feederKey = normalizeFeederNumber(feederNumber); // for MATCHING — punctuation-insensitive
     const normalizedOperatorId = String(operatorId).trim();
     const feederScans = await db
       .select()
@@ -2683,7 +2859,9 @@ router.post("/sessions/:sessionId/splices", requireRole("operator", "qa", "super
       .where(
         and(
           eq(scanRecordsTable.sessionId, sessionId),
-          eq(scanRecordsTable.feederNumber, normalizedFeeder),
+          // Normalised on both sides: a BOM edited from "FL-32" to "FL32" must not stop the
+          // operator's scans from finding their own history.
+          eq(sqlFeederExpr(scanRecordsTable.feederNumber), feederKey),
           eq(scanRecordsTable.status, "ok")
         )
       );
@@ -2697,7 +2875,7 @@ router.post("/sessions/:sessionId/splices", requireRole("operator", "qa", "super
       ? await db
           .select()
           .from(bomItemsTable)
-          .where(and(eq(bomItemsTable.bomId, session.bomId), eq(bomItemsTable.feederNumber, normalizedFeeder), isNull(bomItemsTable.deletedAt)))
+          .where(and(eq(bomItemsTable.bomId, session.bomId), eq(sqlFeederExpr(bomItemsTable.feederNumber), feederKey), isNull(bomItemsTable.deletedAt)))
       : [];
 
     if (!bomItem) {
@@ -2900,16 +3078,9 @@ router.get("/sessions/:sessionId/summary", requireRole("operator", "qa", "superv
       return;
     }
 
-    const bomItems = await db
-      .select()
-      .from(bomItemsTable)
-      .where(
-        and(
-          eq(bomItemsTable.bomId, session.bomId),
-          isNull(bomItemsTable.deletedAt),
-          sql`COALESCE(${bomItemsTable.isDeleted}, FALSE) = FALSE`,
-        ),
-      );
+    // Same snapshot-first read as the report: this endpoint exposes totalBomItems and
+    // completionPercent, which drifted with every BOM edit before the snapshot existed.
+    const bomItems = await sessionBomItems(session);
     const scans = await db.select().from(scanRecordsTable).where(eq(scanRecordsTable.sessionId, sessionId));
 
     const totalBomItems = bomItems.length;
@@ -2918,10 +3089,10 @@ router.get("/sessions/:sessionId/summary", requireRole("operator", "qa", "superv
     const rejectCount = scans.filter((s) => s.status === "reject").length;
 
     const scannedFeederNumbers = new Set(
-      scans.filter((s) => s.status === "ok").map((s) => s.feederNumber.trim().toLowerCase())
+      scans.filter((s) => s.status === "ok").map((s) => normalizeFeederNumber(s.feederNumber))
     );
     const missingCount = bomItems.filter(
-      (item) => !scannedFeederNumbers.has(item.feederNumber.trim().toLowerCase())
+      (item) => !scannedFeederNumbers.has(normalizeFeederNumber(item.feederNumber))
     ).length;
 
     const completionPercent = totalBomItems > 0 ? Math.round((okCount / totalBomItems) * 100) : 0;

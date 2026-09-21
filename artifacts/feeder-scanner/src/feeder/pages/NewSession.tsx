@@ -3,7 +3,6 @@ import { useEffect, useMemo, useState } from "react";
 import { useLocation } from "wouter";
 import { useListBoms, useCreateSession, type CreateSessionRequest } from "@workspace/api-client-react";
 import { useAuth } from "@/context/auth-context";
-import { useScanner } from "@/hooks/useScanner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -11,8 +10,9 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { format } from "date-fns";
-import { ChevronDown, Loader2, ScanLine, Search, Upload } from "lucide-react";
+import { ChevronDown, Loader2, Search, Upload } from "lucide-react";
 import { appConfig } from "@/lib/appConfig";
+import { bomMatchesLine } from "@/utils/bomLineFilter";
 import { AppLogo } from "@/components/AppLogo";
 
 const COMPANY_NAME = "UCAL ELECTRONICS PVT.LTD.";
@@ -110,53 +110,17 @@ export default function SessionNew() {
     { id: number; name: string; machines: { id: number; value: string }[] }[]
   >([]);
   const [lineName, setLineName] = useState("");
-  // Programs belong to a machine, which belongs to a line — so the program list is
-  // whichever programs the selected machine has. The API enforces the same link on submit.
-  const [programs, setPrograms] = useState<{ id: string; programName: string; machineId: number | null }[]>([]);
-  const [programId, setProgramId] = useState("");
-  // Narrow the machine list to the selected line's machines. A line with no machines
-  // configured yet falls back to the full list rather than showing an empty picker — that
-  // keeps un-migrated lines usable, which is the same rule the API applies on submit.
+  // Narrow the machine list to the selected line's machines. A KNOWN line with an empty roster
+  // now offers nothing: the API refuses a machine that is not on the line's roster, so falling
+  // back to every machine only produced a rejection at submit. A line we cannot resolve at all
+  // — /api/lines failed to load — still falls back, so a transient failure cannot leave the
+  // operator staring at an empty picker with no way forward.
   const machineNamesForLine = useMemo(() => {
     const line = linesWithMachines.find((l) => l.name === lineName);
-    if (!line || line.machines.length === 0) return machineNames;
+    if (!line) return machineNames;
     return line.machines.map((m) => m.value);
   }, [lineName, linesWithMachines, machineNames]);
 
-  // Which machine the operator picked, resolved to its id so the program list can be asked
-  // for that machine's programs specifically.
-  const selectedMachineId = useMemo(() => {
-    for (const line of linesWithMachines) {
-      const match = line.machines.find((m) => m.value === machineName);
-      if (match) return match.id;
-    }
-    return null;
-  }, [machineName, linesWithMachines]);
-
-  useEffect(() => {
-    let active = true;
-    setProgramId("");
-    if (selectedMachineId == null) {
-      // Free-typed machine: no id to filter by, so there is nothing to offer. The operator
-      // can still start the changeover — the program is optional.
-      setPrograms([]);
-      return;
-    }
-    void (async () => {
-      try {
-        const res = await fetch(`/api/programs?machineId=${selectedMachineId}`, { credentials: "include" });
-        if (!res.ok) return;
-        const data = (await res.json()) as { programs?: { id: string; programName: string; machineId: number | null }[] };
-        if (!active) return;
-        setPrograms(Array.isArray(data.programs) ? data.programs : []);
-      } catch {
-        if (active) setPrograms([]);
-      }
-    })();
-    return () => {
-      active = false;
-    };
-  }, [selectedMachineId]);
   const [bomVerificationSkipped, setBomVerificationSkipped] = useState(false);
   const [verificationMode, setVerificationMode] = useState<"AUTO" | "AUTO_LEGACY">("AUTO");
   // A 409 from POST /sessions means another changeover is still in progress and
@@ -237,41 +201,25 @@ export default function SessionNew() {
     };
   }, []);
 
-  const machineScanner = useScanner({
-    // A tagged BOM owns the machine, so a scan must not overwrite it behind the disabled
-    // picker — otherwise the lock is bypassable by scanning a QR. Flag read at submit time,
-    // after render has initialised it.
-    onSubmit: (v) => {
-      if (bomIsTagged) return;
-      setMachineName(v);
-    },
-    autoFocus: false,
-  });
-
   const bomsArray = (Array.isArray(boms) ? boms : []).filter(
     (bom: any) => (bom.status ?? "active") === "active",
   );
   const selectedBom = bomsArray.find((bom) => bom.id.toString() === bomId);
 
-  // The BOM carries the line and machine it runs on. When it does, the changeover follows
-  // it — that is the point of tagging: the two can no longer disagree with the BOM being
-  // run. Generated types do not carry these fields yet, hence the cast.
-  const taggedBom = selectedBom as
-    | { lineId?: number | null; machineId?: number | null }
-    | undefined;
-  const bomLineId = taggedBom?.lineId ?? null;
-  const bomMachineId = taggedBom?.machineId ?? null;
-  const bomIsTagged = bomLineId != null;
+  // The line picked in step 1, resolved to its id. Step 3 filters the BOM list by it.
+  const selectedLineId = linesWithMachines.find((l) => l.name === lineName)?.id ?? null;
 
-  useEffect(() => {
-    if (bomLineId == null) return; // untagged BOM — operator picks by hand, as before
-    const line = linesWithMachines.find((l) => l.id === bomLineId);
-    if (line) setLineName(line.name);
-    if (bomMachineId != null) {
-      const machine = linesWithMachines.flatMap((l) => l.machines).find((m) => m.id === bomMachineId);
-      if (machine) setMachineName(machine.value);
-    }
-  }, [bomLineId, bomMachineId, linesWithMachines]);
+  // Step 3 offers the BOMs assigned to this line, plus any BOM that was never assigned a line
+  // — every BOM predating assignment — so a line whose BOMs are not tagged yet stays usable.
+  // Generated types do not carry lineId yet, hence the cast.
+  const bomsForLine = bomsArray.filter((bom) =>
+    bomMatchesLine(bom as { lineId?: number | null }, selectedLineId),
+  );
+
+  // Step 3 depends on both earlier picks — the list is filtered by the line, and the machine
+  // is what the changeover records. Gating the picker here makes the 1 → 2 → 3 order the
+  // screen enforces rather than a convention the operator has to remember.
+  const bomPickerLocked = !lineName || !machineName;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -304,15 +252,10 @@ export default function SessionNew() {
         machineName: resolvedMachine,
         lineName,
         // Optional; the API rejects a program that is not one of the chosen machine's.
-        programId: programId || undefined,
         logoUrl: defaultLogoUrl,
         verificationMode,
         bomVerificationSkipped,
-        // programId is not in the orval-generated CreateSessionRequest yet — the spec lives
-        // in lib/api-spec/openapi.yaml and regenerating is the pending codegen tier. The
-        // server accepts it today; the cast follows the same pattern used elsewhere for
-        // fields the generated client has not caught up with.
-      } as CreateSessionRequest & { programId?: string },
+      },
     }, {
       onSuccess: (session) => setLocation(`/session/${session.id}`),
       onError: (err: unknown) => {
@@ -342,12 +285,12 @@ export default function SessionNew() {
   const normalizedBomSearch = bomSearch.trim().toLowerCase();
   const showBomSearchResults = normalizedBomSearch.length >= 1;
   const filteredBoms = showBomSearchResults
-    ? bomsArray.filter((bom) => {
+    ? bomsForLine.filter((bom) => {
         const name = (bom.name || "").toLowerCase();
         const description = (bom.description || "").toLowerCase();
         return name.includes(normalizedBomSearch) || description.includes(normalizedBomSearch);
       })
-    : bomsArray;
+    : bomsForLine;
 
   const canStart =
     !createSession.isPending &&
@@ -380,26 +323,20 @@ export default function SessionNew() {
             label="Line Number"
             names={lineNames}
             value={lineName}
-            // Changing the line invalidates whatever was picked under the old one: the
-            // machine list re-narrows to the new line, so a machine (and its program) from
-            // the previous line would otherwise survive as a selection the server then
-            // rejects at submit.
+            // Changing the line invalidates everything picked under the old one: the machine
+            // list re-narrows to the new line and the BOM list to the new line's BOMs, so a
+            // machine, program or BOM from the previous line would otherwise survive as a
+            // selection that is no longer offered anywhere on screen.
             onChange={(v) => {
               setLineName(v);
               setMachineName("");
-              setProgramId("");
+              setBomId("");
             }}
             required
-            disabled={bomIsTagged}
           />
-          {bomIsTagged && (
-            <p className="text-xs text-muted-foreground -mt-1">
-              Set by the BOM you selected. To run a different line, pick a different BOM.
-            </p>
-          )}
-                  </div>
+        </div>
 
-{/* Step 2: Machine — pick from the shared machine list (/api/masters) or scan its QR */}
+{/* Step 2: Machine — picked from the selected line's machines (/api/lines) */}
         <div className="space-y-3">
           <h2 className="text-base sm:text-lg font-bold text-primary border-b border-border pb-2 tracking-wide">2 · MACHINE</h2>
           <NameSelect
@@ -408,53 +345,17 @@ export default function SessionNew() {
             value={machineName}
             onChange={setMachineName}
             required
-            disabled={bomIsTagged}
           />
-          <div className="flex items-center gap-3 text-xs text-muted-foreground">
-            <span className="h-px flex-1 bg-border" />
-            or scan
-            <span className="h-px flex-1 bg-border" />
-          </div>
-          <div className="flex items-center gap-2 rounded-sm border border-primary bg-background px-3 py-2">
-            <ScanLine className="h-4 w-4 shrink-0 opacity-50" />
-            <Input
-              ref={machineScanner.inputRef}
-              value={machineScanner.value}
-              onChange={(e) => machineScanner.setValue(e.target.value)}
-              onKeyDown={machineScanner.handleKeyDown}
-              placeholder={bomIsTagged ? "Machine is set by the selected BOM" : "Click here, then scan the machine QR..."}
-              className="h-auto border-0 bg-transparent p-0 shadow-none focus-visible:ring-0 text-sm"
-              autoComplete="off"
-              disabled={bomIsTagged}
-            />
-          </div>
+          {/* A line with a known-but-empty roster now has no machines to offer — the API
+              refuses any machine not on the roster, so this is a dead end until the roster
+              is set up, and it should say so rather than show a blank dropdown. */}
+          {lineName && linesWithMachines.some((l) => l.name === lineName) && machineNamesForLine.length === 0 && (
+            <p className="text-xs text-muted-foreground -mt-1">
+              No machines are configured on {lineName}. Add them under Manage Approvers before running a
+              changeover on this line.
+            </p>
+          )}
 
-          {/* Machine program. Optional: existing changeovers ran without one, and a
-              free-typed machine has no id to look programs up by. */}
-          <div className="space-y-2">
-            <Label htmlFor="machine-program">Machine Program</Label>
-            {programs.length === 0 ? (
-              <p className="text-xs text-muted-foreground">
-                {selectedMachineId == null
-                  ? "Pick a machine from the list to choose its program."
-                  : "No programs registered for this machine — add them under Manage Approvers."}
-              </p>
-            ) : (
-              <select
-                id="machine-program"
-                className="w-full h-10 rounded-sm border border-border bg-background px-3 text-sm"
-                value={programId}
-                onChange={(e) => setProgramId(e.target.value)}
-              >
-                <option value="">— none —</option>
-                {programs.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.programName}
-                  </option>
-                ))}
-              </select>
-            )}
-          </div>
         </div>
 
         {/* Step 3: BOM */}
@@ -484,11 +385,16 @@ export default function SessionNew() {
                 <Button
                   type="button"
                   variant="outline"
+                  disabled={bomPickerLocked}
                   className="flex w-full items-center justify-between whitespace-nowrap border px-3 py-2 shadow-sm bg-background rounded-sm border-primary text-sm h-10"
                   aria-expanded={bomPickerOpen}
                 >
                   <span className="truncate">
-                    {selectedBom ? `${selectedBom.name} (${selectedBom.itemCount} items)` : "Select a BOM..."}
+                    {bomPickerLocked
+                      ? "Select a line and machine first..."
+                      : selectedBom
+                        ? `${selectedBom.name} (${selectedBom.itemCount} items)`
+                        : "Select a BOM..."}
                   </span>
                   <ChevronDown className="h-4 w-4 opacity-50 shrink-0" />
                 </Button>
@@ -514,7 +420,11 @@ export default function SessionNew() {
                 <ScrollArea className="h-72 w-full">
                   <div className="p-1">
                     {filteredBoms.length === 0 ? (
-                      <div className="px-3 py-6 text-center text-sm text-muted-foreground">No BOMs match your search.</div>
+                      <div className="px-3 py-6 text-center text-sm text-muted-foreground">
+                        {showBomSearchResults
+                          ? "No BOMs match your search."
+                          : "No BOMs for this line — assign one under Manage Approvers."}
+                      </div>
                     ) : (
                       filteredBoms.map((bom) => (
                         <button

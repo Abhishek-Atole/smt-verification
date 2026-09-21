@@ -1,6 +1,7 @@
 import { Router, type IRouter } from "express";
 import { db } from "@workspace/db";
 import { sessionsTable, scanRecordsTable, spliceRecordsTable } from "@workspace/db/schema";
+import { normalizeFeederNumber } from "../lib/feederNumber";
 import { eq, sql, desc, and, gte } from "drizzle-orm";
 import { AnalyticsService } from "../services/analytics-service";
 import { attachActor, requireRole, type AuthRequest } from "../middleware/auth";
@@ -103,10 +104,12 @@ router.get("/dashboard/alarms", requireRole("operator", "qa", "supervisor", "adm
     >();
 
     for (const scan of mismatchScans) {
-      const key = scan.feederNumber;
+      // Normalised key so one physical feeder restyled between sessions is not split in two.
+      const key = normalizeFeederNumber(scan.feederNumber);
+      if (!key) continue;
       if (!feederMap.has(key)) {
         feederMap.set(key, {
-          feederNumber: key,
+          feederNumber: scan.feederNumber,
           mismatchCount: 0,
           lastOccurrence: new Date(scan.scannedAt),
           partNumbers: new Set(),
@@ -168,10 +171,12 @@ router.get("/dashboard/operator", requireRole("qa", "supervisor", "admin"), asyn
     >();
 
     for (const scan of scans) {
-      const feederNum = scan.feederNumber;
+      // Normalised key — see the mismatch map above.
+      const feederNum = normalizeFeederNumber(scan.feederNumber);
+      if (!feederNum) continue;
       if (!feederMap.has(feederNum)) {
         feederMap.set(feederNum, {
-          feederNumber: feederNum,
+          feederNumber: scan.feederNumber,
           scanCount: 0,
           passCount: 0,
           defectCount: 0,
@@ -316,9 +321,11 @@ router.get("/dashboard/traceability/:panelId", requireRole("operator", "qa", "su
     // Find scans matching this feeder or component ID
     const allScans = await db.select().from(scanRecordsTable);
     
-    // Filter by panelId (can be feederNumber, feeder_id, or component_id)
-    const panelScans = allScans.filter((scan) => 
-      scan.feederNumber === panelId || 
+    // Filter by panelId (can be feederNumber, feeder_id, or component_id). The feeder arm is
+    // format-insensitive so searching "FL32" finds scans recorded as "FL-32".
+    const panelKey = normalizeFeederNumber(String(panelId));
+    const panelScans = allScans.filter((scan) =>
+      (panelKey !== "" && normalizeFeederNumber(scan.feederNumber) === panelKey) ||
       String(scan.feederId) === panelId ||
       String(scan.componentId) === panelId
     );

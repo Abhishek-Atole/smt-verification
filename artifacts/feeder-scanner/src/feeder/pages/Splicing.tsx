@@ -295,7 +295,23 @@ export default function SplicingPage() {
   const canHandover = ["qa_confirmed", "active_splicing"].includes(String(activeSession?.status));
 
   const sessionQuery = useGetSession(sessionId, {
-    query: { enabled: !!sessionId, queryKey: getGetSessionQueryKey(sessionId) },
+    query: {
+      enabled: !!sessionId,
+      queryKey: getGetSessionQueryKey(sessionId),
+      // Splicing records the most work per changeover, so a giver is read-only here from the
+      // moment they hand over — and a REJECTION restores their access server-side. Nothing
+      // else refetches this query, so without polling the rejection never reaches the screen:
+      // the operator is left on disabled controls until a manual reload. Poll only while the
+      // handover is pending — accepted is terminal for the giver, and rejection drops the
+      // field from the response entirely, which stops the polling.
+      refetchInterval: (query) => {
+        const d = query.state.data as
+          | { handoverGivenAway?: { status?: string } | null }
+          | undefined;
+        return d?.handoverGivenAway?.status === "pending" ? 5000 : false;
+      },
+      refetchIntervalInBackground: true,
+    },
   });
   const bomQuery = useGetBom(bomId, {
     query: { enabled: !!bomId, queryKey: getGetBomQueryKey(bomId) },
@@ -609,6 +625,15 @@ export default function SplicingPage() {
   };
 
   const onFinalize = async () => {
+    // The single chokepoint for EVERY finalize path — the auto-submit timer, the global Enter
+    // listener, the accept barcode, and the three submit buttons. handleWorkflowScan's guard
+    // does not reach them: the timer and the key listener call onFinalizeRef directly, and the
+    // buttons call this. Guarding here is what actually stops the write.
+    if (handoverGivenAway) {
+      cancelAutoSubmit();
+      return;
+    }
+
     if (!summary || !lockedBomItem || !oldSpool || !newSpool || !oldMatch || !newMatch || !sessionId) {
       showErrorAlert("No confirmed splice is ready to finalize.", "high");
       return;
@@ -701,7 +726,7 @@ export default function SplicingPage() {
   const AUTO_SUBMIT_SECONDS = 5;
 
   useEffect(() => {
-    if (step !== "confirm" || !summary || finalizing || workflowLocked) {
+    if (step !== "confirm" || !summary || finalizing || workflowLocked || handoverGivenAway) {
       setAutoSubmitCountdown(null);
       return;
     }
@@ -721,13 +746,13 @@ export default function SplicingPage() {
     }, 1000);
 
     return () => clearInterval(tick);
-  }, [step, summary, finalizing, workflowLocked]);
+  }, [step, summary, finalizing, workflowLocked, handoverGivenAway]);
 
   // ─── Enter-to-submit ─────────────────────────────────────────────────────────
   // During the confirm step, pressing Enter on the keyboard (outside of any
   // text input) submits the splice immediately. The manual button stays available.
   useEffect(() => {
-    if (step !== "confirm" || finalizing || workflowLocked) return;
+    if (step !== "confirm" || finalizing || workflowLocked || handoverGivenAway) return;
 
     const handleKey = (event: KeyboardEvent) => {
       if (event.key !== "Enter" || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) {
@@ -745,7 +770,7 @@ export default function SplicingPage() {
 
     window.addEventListener("keydown", handleKey);
     return () => window.removeEventListener("keydown", handleKey);
-  }, [step, finalizing, workflowLocked]);
+  }, [step, finalizing, workflowLocked, handoverGivenAway]);
 
   const handleWorkflowScan = async (raw: string) => {
     // Guarded at the single entry every splice scan funnels through (auto-scan, Enter,
@@ -1384,15 +1409,16 @@ export default function SplicingPage() {
                       cancelAutoSubmit();
                       onFinalize();
                     }}
-                    disabled={finalizing}
+                    disabled={finalizing || !!handoverGivenAway}
                   >
                     {finalizing ? "Submitting..." : "Submit & Finalize"}
                   </Button>
                 </div>
 
                 {/* Three-way accept: the button above, Enter, or the app accept
-                    barcode (##ACCEPT##) scanned into this field. */}
-                {!finalizing && (
+                    barcode (##ACCEPT##) scanned into this field. Hidden once the
+                    changeover has been handed over — the giver cannot write it. */}
+                {!finalizing && !handoverGivenAway && (
                   <input
                     autoFocus
                     aria-label="Scan accept barcode or press Enter to finalize"

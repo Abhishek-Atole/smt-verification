@@ -80,6 +80,8 @@ describe.runIf(runIntegration)("line → machine configuration and enforcement",
   let lineB = 0;
   let machineA = 0;
   let machineB = 0;
+  // Deliberately NEVER mapped to any line — the fixture for "belongs to no roster".
+  let machineC = 0;
   let bomId = 0;
   const stamp = Date.now();
 
@@ -118,6 +120,7 @@ describe.runIf(runIntegration)("line → machine configuration and enforcement",
     lineB = await makeLine(`LM-Line-B-${stamp}`);
     machineA = await makeMachine(`LM-Mach-A-${stamp}`);
     machineB = await makeMachine(`LM-Mach-B-${stamp}`);
+    machineC = await makeMachine(`LM-Mach-C-${stamp}`); // never assigned to a line
   });
 
   afterAll(async () => {
@@ -187,6 +190,67 @@ describe.runIf(runIntegration)("line → machine configuration and enforcement",
 
     expect(res.status).toBe(409);
     expect(String(res.body.error)).toMatch(/not configured on line/i);
+  });
+
+  test("a machine on NO line's roster is refused for a changeover", async () => {
+    // machineC is never assigned to any line. This used to be ACCEPTED: the check only
+    // rejected a machine mapped to a DIFFERENT line (`mapped && mapped.lineId !== lineId`),
+    // so a machine belonging to nothing sailed through as if it belonged to the chosen line.
+    //
+    // A fresh supervisor: the single-active guard would otherwise answer 409 and the test
+    // would pass for the wrong reason.
+    const unmappedSupId = randomUUID();
+    await db.insert(usersTable).values({
+      id: unmappedSupId,
+      name: "LM Supervisor Unmapped",
+      role: "supervisor",
+      employee_id: `LM-SU-${stamp}`,
+    });
+
+    const res = await request(app)
+      .post("/api/sessions")
+      .set("Cookie", cookie(unmappedSupId, "LM Supervisor Unmapped", "supervisor"))
+      .set("X-Requested-With", csrf)
+      .send({
+        bomId,
+        companyName: "LM Co",
+        panelName: "LM Panel",
+        supervisorName: "LM Supervisor",
+        operatorName: "LM Operator",
+        shiftName: "A",
+        shiftDate: "2026-01-01",
+        lineName: `LM-Line-A-${stamp}`,
+        machineName: `LM-Mach-C-${stamp}`,
+      });
+
+    expect(res.status).toBe(409);
+    expect(String(res.body.error)).toMatch(/not configured on line/i);
+  });
+
+  test("a BOM cannot be tagged with a machine on NO line's roster", async () => {
+    // The same rule on the BOM side (validateLineMachine, routes/bom.ts). If these two ever
+    // drift, a BOM could be tagged with a pairing that starting a changeover would refuse.
+    const res = await request(app)
+      .patch(`/api/bom/${bomId}/assignment`)
+      .set("Cookie", supervisorCookie)
+      .set("X-Requested-With", csrf)
+      .send({ lineId: lineA, machineId: machineC });
+
+    expect(res.status).toBe(409);
+    expect(String(res.body.error)).toMatch(/not configured on line/i);
+  });
+
+  test("a BOM can still be tagged with a machine that IS on the line", async () => {
+    // The tightened check must not refuse valid pairings — machineA is on lineA.
+    const res = await request(app)
+      .patch(`/api/bom/${bomId}/assignment`)
+      .set("Cookie", supervisorCookie)
+      .set("X-Requested-With", csrf)
+      .send({ lineId: lineA, machineId: machineA });
+
+    expect(res.status).toBe(200);
+    expect(res.body.lineId).toBe(lineA);
+    expect(res.body.machineId).toBe(machineA);
   });
 
   test("the matching line + machine is accepted and the ids are recorded", async () => {
@@ -273,5 +337,59 @@ describe.runIf(runIntegration)("line → machine configuration and enforcement",
     } finally {
       await db.delete(usersTable).where(eq(usersTable.id, operatorId));
     }
+  });
+
+  test("a malformed machineIds entry is refused rather than silently dropped", async () => {
+    // These used to be filtered out, so a typo quietly shrank the line's roster — and a body of
+    // nothing but garbage emptied it, which blocks every changeover on the line.
+    const res = await request(app)
+      .put(`/api/lines/${lineA}/machines`)
+      .set("Cookie", supervisorCookie)
+      .set("X-Requested-With", csrf)
+      .send({ machineIds: [machineA, "not-an-id"] });
+
+    expect(res.status).toBe(400);
+    expect(String(res.body.error)).toMatch(/positive integers/i);
+
+    // ...and the roster is untouched by the rejection.
+    const rows = await db
+      .select({ machineId: lineMachinesTable.machineId })
+      .from(lineMachinesTable)
+      .where(eq(lineMachinesTable.lineId, lineA));
+    expect(rows.map((r) => r.machineId)).toContain(machineA);
+  });
+
+  test("moving a machine to another line clears BOMs tagged with the broken pairing", async () => {
+    // Tag a BOM with (lineA, machineC)...
+    await request(app)
+      .put(`/api/lines/${lineA}/machines`)
+      .set("Cookie", supervisorCookie)
+      .set("X-Requested-With", csrf)
+      .send({ machineIds: [machineA, machineC] })
+      .expect(200);
+
+    await request(app)
+      .patch(`/api/bom/${bomId}/assignment`)
+      .set("Cookie", supervisorCookie)
+      .set("X-Requested-With", csrf)
+      .send({ lineId: lineA, machineId: machineC })
+      .expect(200);
+
+    // ...then move machineC off lineA. The BOM's tag now names a pairing validateLineMachine
+    // would refuse to re-create, so the move must untag it rather than leave it invalid.
+    await request(app)
+      .put(`/api/lines/${lineB}/machines`)
+      .set("Cookie", supervisorCookie)
+      .set("X-Requested-With", csrf)
+      .send({ machineIds: [machineB, machineC] })
+      .expect(200);
+
+    const [row] = await db
+      .select({ lineId: bomsTable.lineId, machineId: bomsTable.machineId })
+      .from(bomsTable)
+      .where(eq(bomsTable.id, bomId));
+
+    expect(row?.lineId).toBeNull();
+    expect(row?.machineId).toBeNull();
   });
 });

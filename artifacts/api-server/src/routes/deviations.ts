@@ -2,6 +2,7 @@ import { Router, type IRouter, type Response } from "express";
 import { db } from "@workspace/db";
 import { componentDeviationsTable, sessionsTable, bomItemsTable } from "@workspace/db/schema";
 import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { normalizeFeederNumber, sqlFeederExpr } from "../lib/feederNumber";
 import { z } from "zod";
 import { attachActor, requireRole, type AuthRequest } from "../middleware/auth";
 import { auditLog } from "../lib/auditLogger";
@@ -128,7 +129,7 @@ router.post("/sessions/:sessionId/deviations", async (req: AuthRequest, res: Res
           and(
             eq(bomItemsTable.bomId, session.bomId),
             isNull(bomItemsTable.deletedAt),
-            eq(bomItemsTable.feederNumber, feederNumber),
+            eq(sqlFeederExpr(bomItemsTable.feederNumber), normalizeFeederNumber(feederNumber)),
           ),
         )
     : [];
@@ -205,8 +206,19 @@ async function decide(req: AuthRequest, res: Response, next: "approved" | "rejec
       qaApprovedAt: new Date(),
       qaRemarks: parsed.data.remarks ?? null,
     })
-    .where(eq(componentDeviationsTable.id, id))
+    // The pending check is IN the update, not just above it: the read at the top is a separate
+    // query, so two decisions arriving together — a double-click, or two QA logins on the same
+    // deviation — could both pass it and both write. The second would silently overwrite the
+    // first. Carrying qaStatus='pending' here makes the update itself the compare-and-set.
+    .where(and(eq(componentDeviationsTable.id, id), eq(componentDeviationsTable.qaStatus, "pending")))
     .returning();
+
+  // No row matched: someone else decided it first. Return BEFORE the audit entry and the
+  // notification, so the losing request leaves no trace of a decision it did not make.
+  if (!updated) {
+    res.status(409).json({ error: "This deviation was already decided" });
+    return;
+  }
 
   await auditLog({
     event: next === "approved" ? "DEVIATION_APPROVED" : "DEVIATION_REJECTED",

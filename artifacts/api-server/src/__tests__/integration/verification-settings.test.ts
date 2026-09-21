@@ -2,12 +2,16 @@ import request from "supertest";
 import { randomUUID } from "crypto";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 
-// Admin-controlled 200% QA verification. OFF auto-approves the splices rather than
-// skipping the step, and the setting is snapshotted per session so flipping it cannot
-// retroactively change a changeover already in the QA queue.
+// Admin-controlled 200% QA verification — BOTH gates, loading and splicing. OFF auto-approves
+// the step rather than skipping it, and each setting is snapshotted per session so flipping it
+// cannot retroactively change a changeover already in the QA queue.
+//
+// The two gates are INDEPENDENT and live in one single-row config, so their tests share this
+// file deliberately: a separate file would mutate the same row from another parallel worker and
+// the two would corrupt each other's expectations.
 //
 // The safety property this file exists to protect: the DEFAULT is "required". A missing row
-// or a NULL column must read as required, so turning the gate off can only ever be a
+// or a NULL column must read as required, so turning a gate off can only ever be a
 // deliberate admin act.
 //
 // Needs real rows, so it is gated on DATABASE_URL_TEST like the other integration files.
@@ -30,6 +34,8 @@ let eq: typeof import("drizzle-orm")["eq"];
 let inArray: typeof import("drizzle-orm")["inArray"];
 let verificationSettingsTable: typeof import("@workspace/db/schema")["verificationSettingsTable"];
 let spliceRecordsTable: typeof import("@workspace/db/schema")["spliceRecordsTable"];
+let bomItemsTable: typeof import("@workspace/db/schema")["bomItemsTable"];
+let scanRecordsTable: typeof import("@workspace/db/schema")["scanRecordsTable"];
 let bomsTable: typeof import("@workspace/db/schema")["bomsTable"];
 let sessionsTable: typeof import("@workspace/db/schema")["sessionsTable"];
 let usersTable: typeof import("@workspace/db/schema")["usersTable"];
@@ -101,6 +107,46 @@ describe.runIf(runIntegration)("200% QA verification setting", () => {
   let fixtureUserId = "";
   const supervisorIdForFixture = () => fixtureUserId;
 
+  /**
+   * A changeover whose load has just COMPLETED — every feeder in its BOM already scanned ok — so
+   * submitting it exercises the loading gate. Its own BOM, because the shared `bomId` has no items
+   * and an itemless BOM never counts as fully loaded.
+   */
+  async function makeLoadedSession(): Promise<number> {
+    const [bom] = await db
+      .insert(bomsTable)
+      .values({ name: `vg-loaded-${stamp}-${Math.random().toString(36).slice(2, 7)}` })
+      .returning({ id: bomsTable.id });
+    bomIds.push(bom.id);
+
+    await db.insert(bomItemsTable).values([
+      { bomId: bom.id, srNo: "1", feederNumber: "VG-01", internalPartNumber: "IPN-1", quantity: 1 },
+      { bomId: bom.id, srNo: "2", feederNumber: "VG-02", internalPartNumber: "IPN-2", quantity: 1 },
+    ]);
+
+    const [session] = await db
+      .insert(sessionsTable)
+      .values({
+        bomId: bom.id,
+        companyName: "VG Co",
+        panelName: `VG-Loaded-${stamp}-${Math.random().toString(36).slice(2, 7)}`,
+        supervisorName: "VG Supervisor",
+        operatorName: "VG Operator",
+        shiftName: "A",
+        shiftDate: "2026-01-01",
+        status: "active",
+      })
+      .returning({ id: sessionsTable.id });
+    sessionIds.push(session.id);
+
+    await db.insert(scanRecordsTable).values([
+      { sessionId: session.id, feederNumber: "VG-01", status: "ok" },
+      { sessionId: session.id, feederNumber: "VG-02", status: "ok" },
+    ]);
+
+    return session.id;
+  }
+
   beforeAll(async () => {
     app = (await import("../../app")).default;
     ({ db } = await import("@workspace/db"));
@@ -110,6 +156,8 @@ describe.runIf(runIntegration)("200% QA verification setting", () => {
     const schema = await import("@workspace/db/schema");
     verificationSettingsTable = schema.verificationSettingsTable;
     spliceRecordsTable = schema.spliceRecordsTable;
+    bomItemsTable = schema.bomItemsTable;
+    scanRecordsTable = schema.scanRecordsTable;
     bomsTable = schema.bomsTable;
     sessionsTable = schema.sessionsTable;
     usersTable = schema.usersTable;
@@ -136,14 +184,23 @@ describe.runIf(runIntegration)("200% QA verification setting", () => {
   afterAll(async () => {
     if (!db) return;
     if (spliceIds.length > 0) await db.delete(spliceRecordsTable).where(inArray(spliceRecordsTable.id, spliceIds));
-    if (sessionIds.length > 0) await db.delete(sessionsTable).where(inArray(sessionsTable.id, sessionIds));
+    // scan_records FIRST: its FK to sessions is RESTRICT, so deleting the session while a scan
+    // still points at it fails — and a failing afterAll reports as a file-level error, not as a
+    // test failure, which makes it look like flakiness rather than a missing cleanup step.
+    if (sessionIds.length > 0) {
+      await db.delete(scanRecordsTable).where(inArray(scanRecordsTable.sessionId, sessionIds));
+      await db.delete(sessionsTable).where(inArray(sessionsTable.id, sessionIds));
+    }
     if (bomIds.length > 0) await db.delete(bomsTable).where(inArray(bomsTable.id, bomIds));
     if (userIds.length > 0) await db.delete(usersTable).where(inArray(usersTable.id, userIds));
-    // Leave the setting REQUIRED — the safe default — whatever the tests did to it.
+    // Leave BOTH gates REQUIRED — the safe default — whatever the tests did to them.
     await db
       .insert(verificationSettingsTable)
-      .values({ id: true, splicingQaRequired: true })
-      .onConflictDoUpdate({ target: verificationSettingsTable.id, set: { splicingQaRequired: true } });
+      .values({ id: true, loadingQaRequired: true, splicingQaRequired: true })
+      .onConflictDoUpdate({
+        target: verificationSettingsTable.id,
+        set: { loadingQaRequired: true, splicingQaRequired: true },
+      });
   });
 
   test("only an admin may change the setting", async () => {
@@ -156,7 +213,7 @@ describe.runIf(runIntegration)("200% QA verification setting", () => {
   });
 
   test("the gate reads as REQUIRED when the config row is missing", async () => {
-    // The safety property: absent config must never mean "gate off".
+    // The safety property: absent config must never mean "gate off" — for EITHER gate.
     const [saved] = await db.select().from(verificationSettingsTable).where(eq(verificationSettingsTable.id, true));
     await db.delete(verificationSettingsTable).where(eq(verificationSettingsTable.id, true));
 
@@ -164,14 +221,94 @@ describe.runIf(runIntegration)("200% QA verification setting", () => {
       const res = await request(app).get("/api/verification-settings").set("Cookie", supervisorCookie);
       expect(res.status).toBe(200);
       expect(res.body.settings.splicingQaRequired).toBe(true);
+      expect(res.body.settings.loadingQaRequired).toBe(true);
     } finally {
       if (saved) {
         await db.insert(verificationSettingsTable).values({
           id: true,
+          loadingQaRequired: saved.loadingQaRequired,
           splicingQaRequired: saved.splicingQaRequired,
         });
       }
     }
+  });
+
+  test("flipping one gate does NOT touch the other", async () => {
+    // They are separate columns in one row. A full-object write would couple them, so this pins
+    // the independence: switching loading OFF must leave splicing exactly as it was.
+    await request(app)
+      .patch("/api/verification-settings")
+      .set("Cookie", adminCookie)
+      .set("X-Requested-With", csrf)
+      .send({ loadingQaRequired: true, splicingQaRequired: true })
+      .expect(200);
+
+    await request(app)
+      .patch("/api/verification-settings")
+      .set("Cookie", adminCookie)
+      .set("X-Requested-With", csrf)
+      .send({ loadingQaRequired: false })
+      .expect(200);
+
+    const [row] = await db.select().from(verificationSettingsTable).where(eq(verificationSettingsTable.id, true));
+    expect(row.loadingQaRequired).toBe(false);
+    expect(row.splicingQaRequired).toBe(true); // untouched
+  });
+
+  test("LOADING ON: a completed load still queues for QA", async () => {
+    await request(app)
+      .patch("/api/verification-settings")
+      .set("Cookie", adminCookie)
+      .set("X-Requested-With", csrf)
+      .send({ loadingQaRequired: true })
+      .expect(200);
+
+    const sessionId = await makeLoadedSession();
+    const res = await request(app)
+      .post(`/api/sessions/${sessionId}/submit-qa`)
+      .set("Cookie", supervisorCookie)
+      .set("X-Requested-With", csrf)
+      .send({});
+
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe("pending_qa");
+
+    const [row] = await db
+      .select({ status: sessionsTable.status, mode: sessionsTable.loadingQaMode, required: sessionsTable.loadingQaRequired })
+      .from(sessionsTable)
+      .where(eq(sessionsTable.id, sessionId));
+    expect(row.status).toBe("pending_qa");
+    expect(row.mode).toBe("qa");
+    expect(row.required).toBe(true);
+  });
+
+  test("LOADING OFF: a completed load auto-confirms and moves straight on", async () => {
+    await request(app)
+      .patch("/api/verification-settings")
+      .set("Cookie", adminCookie)
+      .set("X-Requested-With", csrf)
+      .send({ loadingQaRequired: false })
+      .expect(200);
+
+    const sessionId = await makeLoadedSession();
+    const res = await request(app)
+      .post(`/api/sessions/${sessionId}/submit-qa`)
+      .set("Cookie", supervisorCookie)
+      .set("X-Requested-With", csrf)
+      .send({});
+
+    expect(res.status).toBe(200);
+    // qa_confirmed is also what UNLOCKS splicing — the operator moves straight on.
+    expect(res.body.status).toBe("qa_confirmed");
+
+    const [row] = await db
+      .select({ status: sessionsTable.status, mode: sessionsTable.loadingQaMode, required: sessionsTable.loadingQaRequired })
+      .from(sessionsTable)
+      .where(eq(sessionsTable.id, sessionId));
+    expect(row.status).toBe("qa_confirmed");
+    // ...and the session records that no QA officer was involved.
+    expect(row.mode).toBe("auto");
+    expect(row.required).toBe(false);
   });
 
   test("ON: submitting splicing queues for QA and snapshots required=true", async () => {

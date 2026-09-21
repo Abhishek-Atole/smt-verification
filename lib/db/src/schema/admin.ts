@@ -6,7 +6,17 @@ export const loginEventsTable = pgTable(
   "login_events",
   {
     id: uuid("id").primaryKey().defaultRandom(),
-    userId: uuid("user_id").references(() => usersTable.id, { onDelete: "set null" }),
+    // RESTRICT, deliberately, and it is what the deployed databases already do (created that way
+    // by the original raw-SQL migration). DELETE /api/admin/users/:id CATCHES the FK violation and
+    // turns it into a 409 "user has dependent records; disable instead" — that is the intended
+    // product behaviour, per the PRD lines cited in that handler.
+    //
+    // This declared "set null" until 2026-09-19, which is a silent trap: a database provisioned
+    // from the schema (drizzle-kit push, as the install scripts run) got SET NULL instead, so the
+    // same delete SUCCEEDED there and quietly nulled the user's login history — no 409, no
+    // "disable instead". The two provisioning paths disagreed about what deleting a user does, and
+    // push-force could have rewritten the deployed constraint to match the wrong one.
+    userId: uuid("user_id").references(() => usersTable.id, { onDelete: "restrict" }),
     employeeId: text("employee_id"),      // snapshot at login time (user may be deleted later)
     ip: text("ip"),
     userAgent: text("user_agent"),

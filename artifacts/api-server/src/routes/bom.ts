@@ -240,8 +240,9 @@ router.get("/bom", requireRole("operator", "qa", "supervisor", "admin"), async (
 
 // A BOM carries the line and machine it runs on. Both are optional — every BOM that
 // predates this has neither, and an untagged BOM falls back to choosing them by hand at
-// changeover — but when they ARE given, the machine must belong to that line. That is the
-// same rule POST /sessions enforces, so a BOM can never be tagged with a pairing a
+// changeover — but when they ARE given, the machine must be ON that line's roster. A machine
+// mapped to no line is refused too: it belongs to nothing, so it cannot belong to this line.
+// POST /sessions enforces the identical rule, so a BOM can never be tagged with a pairing a
 // changeover would then refuse.
 async function validateLineMachine(
   lineIdRaw: unknown,
@@ -274,7 +275,9 @@ async function validateLineMachine(
     .select({ lineId: lineMachinesTable.lineId })
     .from(lineMachinesTable)
     .where(eq(lineMachinesTable.machineId, machineId));
-  if (mapped && mapped.lineId !== lineId) {
+  // `!mapped` matters as much as a mismatch: a machine on NO line's roster used to pass this
+  // check, so a BOM could be tagged with a pairing that means nothing. It is refused now.
+  if (!mapped || mapped.lineId !== lineId) {
     return { error: `Machine "${machine.value}" is not configured on line ${line.name}.` };
   }
   return { lineId, machineId };

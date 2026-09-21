@@ -106,6 +106,40 @@ ALTER TABLE sessions ADD COLUMN IF NOT EXISTS splicing_qa_mode     text;
 --
 -- Guarded on the current type so the file stays re-runnable: the cast is NOT idempotent —
 -- applying it twice tries to NULLIF an already-integer column against '' and errors.
+-- Preflight: the cast below aborts the WHOLE migration on any value that is neither exactly '' nor
+-- an integer. machine_id was free text, and a machine NAME (e.g. 'SMT-01') was a perfectly
+-- reasonable thing to have typed in it. The note above records "programs holds 0 rows" as verified
+-- — true of the database this was written against, but not something a later deployment can assume,
+-- and what it produces there is a bare "invalid input syntax for type integer" naming no rows and
+-- no remedy. Name the offending values instead, so whoever is deploying knows what to fix.
+--
+-- The WHERE mirrors NULLIF(machine_id, '')::integer exactly: only the empty string is rescued, so
+-- a whitespace-only value IS an offender (NULLIF leaves it alone and the cast then rejects it).
+DO $$
+DECLARE
+  offenders text;
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public'
+      AND table_name = 'programs'
+      AND column_name = 'machine_id'
+      AND data_type <> 'integer'
+  ) THEN
+    SELECT string_agg(DISTINCT machine_id::text, ', ') INTO offenders
+    FROM programs
+    WHERE machine_id IS NOT NULL
+      AND machine_id <> ''
+      AND btrim(machine_id) !~ '^[+-]?[0-9]+$';
+
+    IF offenders IS NOT NULL THEN
+      RAISE EXCEPTION
+        'programs.machine_id holds non-integer value(s): %. Map each to its master_lists.id before running this migration, e.g.  UPDATE programs SET machine_id = (SELECT id FROM master_lists WHERE value = <name> AND category = ''machine'') WHERE machine_id = <name>;',
+        offenders;
+    END IF;
+  END IF;
+END $$;
+
 DO $$
 BEGIN
   IF EXISTS (

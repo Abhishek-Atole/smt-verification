@@ -27,6 +27,10 @@ const csrf = "XMLHttpRequest";
 const OP_A_NAME = "HO Operator A";
 const OP_B_NAME = "HO Operator B";
 const SUP_NAME = "HO Supervisor S";
+// Named by the INCOMING operator when they accept, per spec 4.5 — the continuation record,
+// separate from the creation-time supervisor/QA on the session row.
+const CONTINUATION_SUP = "HO Continuation Supervisor";
+const CONTINUATION_QA = "HO Continuation QA";
 const INACTIVE_OP_NAME = "HO Operator Inactive";
 const supId = randomUUID();
 const inactiveOpId = randomUUID();
@@ -149,7 +153,7 @@ describe.runIf(runIntegration)("handover accept/reject round-trip (real DB)", ()
       .post(`/api/sessions/${sessionId}/handover`)
       .set("Cookie", cookieA)
       .set("X-Requested-With", csrf)
-      .send({ toOperatorId: opBId, notes: "night shift" });
+      .send({ toOperatorId: opBId, notes: "night shift", productionQty: 1200 });
     expect(init.status).toBe(201);
 
     const pending = await request(app)
@@ -159,6 +163,10 @@ describe.runIf(runIntegration)("handover accept/reject round-trip (real DB)", ()
     const mine = pending.body.handovers.find((h: { sessionId: number }) => h.sessionId === sessionId);
     expect(mine).toEqual(expect.objectContaining({
       sessionId, status: "pending", notes: "night shift", fromOperatorName: OP_A_NAME,
+      // What the outgoing shift produced, so the incoming operator can accept it knowingly.
+      productionQty: 1200,
+      // Spec 4.4's popup names the changeover — the panel (and line, when set) come back with it.
+      panelName: "P1",
     }));
 
     // The whole point of the explicit-Accept model: pending ≠ access.
@@ -174,17 +182,41 @@ describe.runIf(runIntegration)("handover accept/reject round-trip (real DB)", ()
     const accept = await request(app)
       .post(`/api/verification/handover/${sessionId}/accept`)
       .set("Cookie", cookieB)
-      .set("X-Requested-With", csrf);
+      .set("X-Requested-With", csrf)
+      .send({ supervisorName: CONTINUATION_SUP, qaName: CONTINUATION_QA });
     expect(accept.status).toBe(200);
 
     // Accepting makes B the operator of record. The report's Operator field (and the
     // session header) read sessions.operator_name, which is written once at creation and
     // never updated anywhere else — so without this the report kept naming A.
     const [record] = await db
-      .select({ operatorName: sessionsTable.operatorName })
+      .select({
+        operatorName: sessionsTable.operatorName,
+        supervisorName: sessionsTable.supervisorName,
+      })
       .from(sessionsTable)
       .where(eq(sessionsTable.id, sessionId));
     expect(record?.operatorName).toBe(OP_B_NAME);
+    // Spec 4.5's continuation pair is NOT written here. Accepting names the supervisor and QA
+    // the changeover continues UNDER, which is a different fact from who started it — writing
+    // it over the session row would lose the creation-time supervisor from the session record
+    // and every report that reads it.
+    expect(record?.supervisorName).toBe("SV1");
+
+    const [handoverRow] = await db
+      .select({
+        supervisorName: changeoverOperatorsTable.supervisorName,
+        qaName: changeoverOperatorsTable.qaName,
+      })
+      .from(changeoverOperatorsTable)
+      .where(
+        and(
+          eq(changeoverOperatorsTable.sessionId, sessionId),
+          eq(changeoverOperatorsTable.operatorId, opBId),
+        ),
+      );
+    expect(handoverRow?.supervisorName).toBe(CONTINUATION_SUP);
+    expect(handoverRow?.qaName).toBe(CONTINUATION_QA);
 
     const granted = await request(app).get(`/api/sessions/${sessionId}`).set("Cookie", cookieB);
     expect(granted.status).not.toBe(403);
@@ -227,19 +259,20 @@ describe.runIf(runIntegration)("handover accept/reject round-trip (real DB)", ()
       .post(`/api/sessions/${handbackSessionId}/handover`)
       .set("Cookie", cookieA)
       .set("X-Requested-With", csrf)
-      .send({ toOperatorId: opBId })
+      .send({ toOperatorId: opBId, productionQty: 1200 })
       .expect(201);
     await request(app)
       .post(`/api/verification/handover/${handbackSessionId}/accept`)
       .set("Cookie", cookieB)
       .set("X-Requested-With", csrf)
+      .send({ supervisorName: CONTINUATION_SUP, qaName: CONTINUATION_QA })
       .expect(200);
 
     await request(app)
       .post(`/api/sessions/${handbackSessionId}/handover`)
       .set("Cookie", cookieB)
       .set("X-Requested-With", csrf)
-      .send({ toOperatorId: opAId, notes: "handing back" })
+      .send({ toOperatorId: opAId, notes: "handing back", productionQty: 1200 })
       .expect(201);
 
     const [row] = await db
@@ -259,6 +292,15 @@ describe.runIf(runIntegration)("handover accept/reject round-trip (real DB)", ()
     expect(row?.role).toBe("creator"); // not downgraded to "handover"
     expect(row?.status).toBe("accepted"); // never forced back to "pending"
     expect(row?.fromOperatorId).toBe(opBId); // but the transfer IS recorded
+
+    // The operator of record comes back to A. Accepting sets operator_name to the accepting
+    // operator, but a hand-back to someone who ALREADY owns the changeover never goes through
+    // accept — so this branch has to move it too, or the report keeps naming B while A runs it.
+    const [back] = await db
+      .select({ operatorName: sessionsTable.operatorName })
+      .from(sessionsTable)
+      .where(eq(sessionsTable.id, handbackSessionId));
+    expect(back?.operatorName).toBe(OP_A_NAME);
 
     // A never lost access...
     const readable = await request(app)
@@ -284,7 +326,7 @@ describe.runIf(runIntegration)("handover accept/reject round-trip (real DB)", ()
       .post(`/api/sessions/${rejectSession}/handover`)
       .set("Cookie", cookieA)
       .set("X-Requested-With", csrf)
-      .send({ toOperatorId: opBId })
+      .send({ toOperatorId: opBId, productionQty: 1200 })
       .expect(201);
     await request(app)
       .post(`/api/verification/handover/${rejectSession}/reject`)
@@ -315,7 +357,7 @@ describe.runIf(runIntegration)("handover accept/reject round-trip (real DB)", ()
       .post(`/api/sessions/${reArmSession}/handover`)
       .set("Cookie", cookieA)
       .set("X-Requested-With", csrf)
-      .send({ toOperatorId: opBId })
+      .send({ toOperatorId: opBId, productionQty: 1200 })
       .expect(201);
     await request(app)
       .post(`/api/verification/handover/${reArmSession}/reject`)
@@ -326,7 +368,7 @@ describe.runIf(runIntegration)("handover accept/reject round-trip (real DB)", ()
       .post(`/api/sessions/${reArmSession}/handover`)
       .set("Cookie", cookieA)
       .set("X-Requested-With", csrf)
-      .send({ toOperatorId: opBId, notes: "retry" })
+      .send({ toOperatorId: opBId, notes: "retry", productionQty: 1200 })
       .expect(201);
 
     const [row] = await db
@@ -350,7 +392,7 @@ describe.runIf(runIntegration)("handover accept/reject round-trip (real DB)", ()
       .post(`/api/sessions/${pendingSessionId}/handover`)
       .set("Cookie", cookieA)
       .set("X-Requested-With", csrf)
-      .send({ toOperatorId: opBId })
+      .send({ toOperatorId: opBId, productionQty: 1200 })
       .expect(201);
 
     const blocking = await findBlockingSession(opAId);
@@ -406,7 +448,10 @@ describe.runIf(runIntegration)("handover accept/reject round-trip (real DB)", ()
     const again = await request(app)
       .post(`/api/verification/handover/${sessionId}/accept`)
       .set("Cookie", cookieB)
-      .set("X-Requested-With", csrf);
+      .set("X-Requested-With", csrf)
+      // A VALID body on purpose: this asserts there is no pending row left (404). Sending
+      // nothing would now fail the supervisor/QA validation first and pass for the wrong reason.
+      .send({ supervisorName: CONTINUATION_SUP, qaName: CONTINUATION_QA });
     expect(again.status).toBe(404);
   });
 
@@ -415,7 +460,7 @@ describe.runIf(runIntegration)("handover accept/reject round-trip (real DB)", ()
       .post(`/api/sessions/${rejectSessionId}/handover`)
       .set("Cookie", cookieA)
       .set("X-Requested-With", csrf)
-      .send({ toOperatorId: opBId, notes: "wrong person" })
+      .send({ toOperatorId: opBId, notes: "wrong person", productionQty: 1200 })
       .expect(201);
 
     const reject = await request(app)
@@ -446,7 +491,7 @@ describe.runIf(runIntegration)("handover accept/reject round-trip (real DB)", ()
       .post(`/api/sessions/${rejectSessionId}/handover`)
       .set("Cookie", cookieA)
       .set("X-Requested-With", csrf)
-      .send({ toOperatorId: opBId, notes: "retry" })
+      .send({ toOperatorId: opBId, notes: "retry", productionQty: 1200 })
       .expect(201);
 
     const pending = await request(app)
@@ -460,8 +505,142 @@ describe.runIf(runIntegration)("handover accept/reject round-trip (real DB)", ()
     const res = await request(app)
       .post(`/api/verification/handover/${rejectSessionId}/accept`)
       .set("Cookie", cookieA)
-      .set("X-Requested-With", csrf);
+      .set("X-Requested-With", csrf)
+      // Valid body for the same reason as above — A is not a recipient, so the 404 must come
+      // from there being no pending row for them, not from a missing field.
+      .send({ supervisorName: CONTINUATION_SUP, qaName: CONTINUATION_QA });
     expect(res.status).toBe(404); // A has an 'accepted' creator row, not a pending one
+  });
+
+  test("a handover without a production quantity is refused", async () => {
+    // The outgoing operator records what THEIR shift produced. Refused before the row is
+    // written, so the changeover does not change hands with an unknown shift output.
+    const guardSession = await seedSession();
+
+    const missing = await request(app)
+      .post(`/api/sessions/${guardSession}/handover`)
+      .set("Cookie", cookieA)
+      .set("X-Requested-With", csrf)
+      .send({ toOperatorId: opBId });
+    expect(missing.status).toBe(400);
+    expect(String(missing.body.error)).toMatch(/productionQty is required/i);
+
+    // A blank string is "not answered", not zero — Number('') would otherwise let it through.
+    const blank = await request(app)
+      .post(`/api/sessions/${guardSession}/handover`)
+      .set("Cookie", cookieA)
+      .set("X-Requested-With", csrf)
+      .send({ toOperatorId: opBId, productionQty: "" });
+    expect(blank.status).toBe(400);
+
+    // Nothing was written by either refusal.
+    const after = await request(app).get("/api/verification/handover/pending").set("Cookie", cookieB);
+    expect(
+      after.body.handovers.find((h: { sessionId: number }) => h.sessionId === guardSession),
+    ).toBeUndefined();
+
+    // An explicit 0 IS a valid answer — a shift that produced nothing is a real figure, and
+    // it must be distinguishable from having skipped the question.
+    const zero = await request(app)
+      .post(`/api/sessions/${guardSession}/handover`)
+      .set("Cookie", cookieA)
+      .set("X-Requested-With", csrf)
+      .send({ toOperatorId: opBId, productionQty: 0 });
+    expect(zero.status).toBe(201);
+  });
+
+  test("accepting without naming a supervisor and QA is refused", async () => {
+    // Spec 4.5: a changeover cannot be continued without saying who it is being continued
+    // under. Refused before the row is touched.
+    const guardSession = await seedSession();
+    await request(app)
+      .post(`/api/sessions/${guardSession}/handover`)
+      .set("Cookie", cookieA)
+      .set("X-Requested-With", csrf)
+      .send({ toOperatorId: opBId, productionQty: 500 })
+      .expect(201);
+
+    const missingBoth = await request(app)
+      .post(`/api/verification/handover/${guardSession}/accept`)
+      .set("Cookie", cookieB)
+      .set("X-Requested-With", csrf)
+      .send({});
+    expect(missingBoth.status).toBe(400);
+
+    const missingQa = await request(app)
+      .post(`/api/verification/handover/${guardSession}/accept`)
+      .set("Cookie", cookieB)
+      .set("X-Requested-With", csrf)
+      .send({ supervisorName: "Only A Supervisor" });
+    expect(missingQa.status).toBe(400);
+    expect(String(missingQa.body.error)).toMatch(/supervisorName and qaName/i);
+
+    // Neither refusal consumed the pending row — it is still there to accept properly.
+    const stillPending = await request(app)
+      .get("/api/verification/handover/pending")
+      .set("Cookie", cookieB);
+    expect(
+      stillPending.body.handovers.find((h: { sessionId: number }) => h.sessionId === guardSession),
+    ).toBeDefined();
+
+    const ok = await request(app)
+      .post(`/api/verification/handover/${guardSession}/accept`)
+      .set("Cookie", cookieB)
+      .set("X-Requested-With", csrf)
+      .send({ supervisorName: CONTINUATION_SUP, qaName: CONTINUATION_QA });
+    expect(ok.status).toBe(200);
+  });
+
+  test("the report carries the shift segment once a changeover changes hands", async () => {
+    // Spec 4.7: the report must name BOTH operators, what the outgoing shift produced, and the
+    // supervisor/QA the incoming operator continued under.
+    const reportSession = await seedSession();
+    await request(app)
+      .post(`/api/sessions/${reportSession}/handover`)
+      .set("Cookie", cookieA)
+      .set("X-Requested-With", csrf)
+      .send({ toOperatorId: opBId, notes: "shift remark", productionQty: 1750 })
+      .expect(201);
+    await request(app)
+      .post(`/api/verification/handover/${reportSession}/accept`)
+      .set("Cookie", cookieB)
+      .set("X-Requested-With", csrf)
+      .send({ supervisorName: CONTINUATION_SUP, qaName: CONTINUATION_QA })
+      .expect(200);
+
+    const report = await request(app)
+      .get(`/api/sessions/${reportSession}/report`)
+      .set("Cookie", cookieB);
+    expect(report.status).toBe(200);
+
+    expect(Array.isArray(report.body.handovers)).toBe(true);
+    expect(report.body.handovers).toHaveLength(1);
+    expect(report.body.handovers[0]).toEqual(
+      expect.objectContaining({
+        fromOperatorName: OP_A_NAME,
+        toOperatorName: OP_B_NAME,
+        // The outgoing shift's OWN output, and its remark.
+        productionQty: 1750,
+        remarks: "shift remark",
+        // The continuation pair, named by the INCOMING operator at accept.
+        supervisorName: CONTINUATION_SUP,
+        qaName: CONTINUATION_QA,
+        status: "accepted",
+      }),
+    );
+    // ...and the session-level pair is still the CREATION-time record, not overwritten.
+    expect(report.body.session.supervisorName).toBe("SV1");
+  });
+
+  test("the report has no shift segments for a changeover that never changed hands", async () => {
+    const loneSession = await seedSession();
+    // seedSession inserts the creator's own changeover_operators row with role 'creator'. It must
+    // NOT be reported as a handover — otherwise every changeover shows a phantom first segment.
+    const report = await request(app)
+      .get(`/api/sessions/${loneSession}/report`)
+      .set("Cookie", cookieA);
+    expect(report.status).toBe(200);
+    expect(report.body.handovers).toEqual([]);
   });
 });
 

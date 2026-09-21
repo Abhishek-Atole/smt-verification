@@ -3888,3 +3888,1257 @@ reversible by calling the same route with `lineId: null, machineId: null`.
 
 **Dev data has moved on:** the roster now holds Line-02/M-10, Line-03/YSM-20R and Line - 01/ysm-020 — the user has
 been configuring lines, so the single line/machine I set earlier is gone.
+
+## New Changeover — BOM list scoped to the line; machine scan removed; tagged-BOM guard removed
+
+**Context:** the user reviewed the live screen and reported the twist: step 3 still listed every
+BOM, so the line and machine chosen in steps 1–2 changed nothing about which BOMs were offered.
+They also asked for the machine QR scan to go, and — after being shown the consequence — for the
+server-side tagged-BOM rule to be removed.
+
+**Built** (all in `feeder-scanner/src/feeder/pages/NewSession.tsx` unless noted):
+
+- **Machine QR scan removed.** Step 2 is a dropdown only. The `useScanner` hook, the `ScanLine`
+  icon and the imports that existed only for it went with it — it only did `setMachineName(v)`,
+  retyping what the dropdown already sets.
+- **Step 3's list is filtered by the chosen line.** `bomsForLine` keeps a BOM when its `lineId`
+  matches the selected line **or** is null (untagged). The predicate lives in
+  `src/utils/bomLineFilter.ts` with a test, alongside the existing `bomOrder` / `mpnUtils` utils.
+- **Step 3 is gated** until a line *and* a machine are chosen; the trigger reads "Select a line and
+  machine first...". Untagged BOMs stay listed so a line whose BOMs are not assigned yet is still
+  runnable — a strict filter would hide every BOM on an un-migrated install.
+- **Changing the line now clears the BOM** as well as the machine and program. Without that a BOM
+  from the previous line stayed selected while being absent from the list.
+- **The `bomIsTagged` lock is gone** — from the Line picker, the Machine picker, the machine scan
+  (which no longer exists) — along with the effect that copied a tagged BOM's line and machine into
+  the pickers. It was the correct mechanism when the BOM came first; with the line first it is
+  backwards. `decision.md` had already flagged it for replacement.
+
+**Decision — the filter matches the LINE only, not the machine.** A BOM assigned to the same line and
+a *different* machine is still offered, and selecting one does not force the machine to agree. The
+user chose this over strict line + machine matching.
+
+**Decision — the server-side tagged-BOM guard was REMOVED** (`api-server/src/routes/sessions.ts`; it
+used to answer 409 "This BOM is assigned to a different line/machine"). The gap was put to the user
+explicitly: because the filter matches line only, a BOM belonging to another machine is selectable
+*on purpose*, so the client filter cannot cover that case and the guard was the only thing catching
+it. The user confirmed removal. **A changeover can now be recorded against a BOM for a different
+machine — through the UI or a direct API call.** This is deliberate, not an oversight; a comment marks
+the spot so it is not re-added by mistake.
+
+**What still holds:** the **line ↔ machine roster check is a separate rule and is untouched** — a
+machine not configured on the chosen line is still refused 409, and `PATCH /bom/:id/assignment`
+still validates the pairing. The BOM↔line filter is client-side only; the API does not enforce it.
+
+**Verification:** both typechecks clean; feeder-scanner **58 passed** (54 before, +4 for the new
+filter). The API was rebuilt and the guard's error strings confirmed absent from `dist/index.mjs`
+while the roster guard is still present (2 call sites).
+
+**Not done:** never browser-verified, and **the API service was not restarted** — the running
+`smtverify-api` still serves the previous build, so the old 409 will still fire until
+`systemctl restart smtverify-api` is run.
+
+---
+
+# BACKFILL — three commits of 2026-09-17, logged 2026-09-18
+
+These three landed before the entry above but were never written up. They are appended here rather
+than inserted, so the file stays append-only. **They predate the entry above**, which supersedes
+parts of the third one — see the note at its end.
+
+## Assign a line and machine to an existing BOM — Manage Approvers UI (`5e42829`)
+
+**Context and why:** the "missing half" of the line/machine-on-the-BOM design. Creation could tag a
+BOM, but the client already holds BOMs from before tagging existed and they could never be tagged —
+so the changeover's line/machine filter would have had almost nothing to filter, and every
+pre-existing BOM would have stayed untagged forever.
+
+**Built:** a "BOM Line & Machine" section in `feeder/pages/ManageApprovers.tsx` (+178 lines, the only
+file touched). The pending (untagged) BOMs are listed with line and machine dropdowns, the machine
+list narrows to the chosen line, and an Assign button writes to `PATCH /api/bom/:id/assignment`.
+Shows the pending count and can reveal the already-assigned BOMs for reference. Reuses the
+`LineMachineSection` / `ProgramsSection` shape already in that file.
+
+**Why this route and not `PATCH /api/bom/:id`:** the general BOM edit sits behind `requireStepUp`
+(a fresh password), which would be wrong here — the line and machine are *planning data*, not BOM
+content, and the same class of change is already role-only in `PUT /api/lines/:id/machines` and
+`POST /api/sessions`. Recorded in full in the entry above this one.
+
+## New Changeover — line first, then machine, then BOM (`9fc5164`)
+
+**Context and why:** the screen opened on the BOM, so the BOM decided everything below it. The agreed
+design has the line decide. This commit performed the reorder only.
+
+**Built:** `feeder/pages/NewSession.tsx` (82 insertions, 77 deletions — a move, not a rewrite).
+Sections were relocated by their `{/* Step N */}` markers rather than by line number; section 2
+(LINE & APPROVERS) was split, with the Line picker becoming its own first section and
+Supervisor/QA moving below the BOM. Machine and BOM sections moved whole. Result:
+
+```
+1 · LINE  →  2 · MACHINE  →  3 · SELECT BOM (+ mode)  →  4 · SUPERVISOR & APPROVERS
+```
+
+**Deliberately NOT included, and stated as such in the commit:** the BOM list was still not
+*filtered* by the chosen line and machine, and the `bomIsTagged` picker lock — which enforced the
+opposite direction, the BOM deciding the line — was still in place. An attempt to fold both into
+this change went wrong and was reverted, so they were left for a clean pass. **Both were completed
+in the entry above this backfill.**
+
+## Clear machine/program on line change; the scanner bypassed the machine lock (`9bdd206`)
+
+**Context:** two code-review findings, each verified against the code before being fixed.
+
+**1. A stale machine and program survived a line change.** The Line picker's `onChange` was
+`setLineName` alone. Pick Line A → Machine X → Program P, then switch to Line B: the machine list
+re-narrows to Line B, so Machine X is not even in the list, but it stayed selected and `programId`
+survived with it. The mismatch surfaced only as a server 409 at the final submit. Changing the line
+now clears `machineName` and `programId`.
+
+**2. The QR scanner bypassed the machine lock.** The Machine *picker* was `disabled={bomIsTagged}`
+but the scanner input beside it was not, and its `onSubmit` called `setMachineName(v)`
+unconditionally — so scanning any machine's QR overwrote the BOM-assigned machine and defeated the
+lock. The input was disabled too, with a placeholder saying why, and the submit guarded. `useScanner`
+holds no global key listener, so `disabled` alone would have sufficed; the guard was kept because the
+finding asked for both and it cost a line.
+
+**Note:** both fixes concerned the `bomIsTagged` LOCK, which the commit itself predicted would be
+replaced by BOM filtering once the line was chosen first. **That happened in the entry above**, which
+removed the lock and the scanner outright — so fix 2 is gone with its cause (there is no machine
+scanner any more), and fix 1 is retained and extended, the line change now clearing the BOM as well.
+
+## Review chunk A — handover server logic (findings 7–10)
+
+**Context:** first of six chunks from the 22-finding review batch that crashed the previous session on a
+context overflow. Each finding was re-verified against current code before any edit; the review's line
+numbers had drifted. Plan: `.dev-docs/plan-handover-and-review-fixes.md`.
+
+### Finding 7 — an accepted owner is now required to initiate (BUILT)
+
+`from_operator_id` is not informational: `hasOutgoingHandover` reads it to make the giver **read-only**,
+and `ownedSessionIds`'s `NOT EXISTS` reads it to **release them from the single-active-changeover block**.
+The route also authorised qa/supervisor/admin, so a supervisor initiating on an operator's behalf wrote
+*the supervisor's* id. Three consequences, all of them wrong:
+
+- the operator actually running it **kept write access** while a second owner was added — two people
+  recording work against one changeover, which is the exact thing the read-only guard exists to prevent;
+- the supervisor was wrongly read-only on a session they never ran, and wrongly released from a block;
+- the accept notification targets `from_operator_id`, so it went to the **supervisor**, and the operator
+  who lost the changeover was never told.
+
+**Decision (user): require the initiator to be an accepted owner.** Supervisors keep the ability to
+*receive* a handover — the optional `toSupervisorId` recipient is still inserted directly as `accepted` —
+they just cannot start one on someone else's behalf.
+
+**Why not "resolve the actual outgoing owner" instead:** `sessions` has no `operator_id`, only
+`operator_name`, and after a handover the giver *and* recipient both keep `accepted` rows, so "the current
+owner" is genuinely ambiguous at two or more owners. Supporting a path the UI never takes would have
+meant inventing a tie-break rule.
+
+### Finding 8 — the hand-back now moves `operator_name` (BUILT)
+
+`sessions.operator_name` is the report's Operator field. It is written at creation and updated in exactly
+one other place, the accept handler (`verification.ts:2853`). The `existingRecipient.status === "accepted"`
+branch — handing back to someone who already owns the changeover — did not, and that path never goes
+through accept. So A → B (*B accepts*, name = B) → B hands back to A left the report naming **B** while A
+ran it. The branch now updates it in the same transaction as the row update, matching the accept handler's
+own discipline.
+
+**The review's wording was backwards** — it said to write "the handing-back operator's name", which is the
+person *giving it away*. The correct value is the **recipient's** (`toOperator.name`), because the
+recipient is who now owns it. Implemented as the correct value, not the literal instruction.
+
+### Finding 9 — a second pending handover is NOT blocked (no change, by decision)
+
+**Decision (user): leave it. First-accept-wins** — A may hand to B *and* to C, and whoever accepts first
+becomes the owner. Recorded here rather than silently dropped, with the two consequences accepted:
+
+1. **No supersede signal.** If A re-hands to C, B's pending row stays live and B can still accept later.
+   Nothing tells B they were superseded.
+2. **There is no withdraw/cancel route** — only initiate, accept, reject, and the reads. This is *why*
+   blocking was rejected: blocking a second handover would strand the sender with no way out when a
+   recipient never responds.
+
+### Finding 10 — INVALID, skipped (no change)
+
+The finding asked to wrap the post-commit `pushNotification` calls in try/catch. `pushNotification`
+already wraps its insert in try/catch and logs a warning (`lib/notify.ts:44-46`); it returns
+`Promise<void>` and cannot reject. A try/catch at the call sites would be unreachable code.
+
+**Verification:** api-server typecheck clean. The handover integration suite was run for real against the
+scratch DB (`smtverification_test`, `DATABASE_URL_TEST`) — **14 passed / 1 skipped**, where it had
+previously been skipped entirely. The new hand-back assertion was confirmed to **fail pre-fix** with
+`expected 'HO Operator B' to be 'HO Operator A'` and pass after. No test initiates a handover as a
+supervisor, so finding 7's change broke nothing.
+
+**Environment note (not caused by these changes):** the full integration suite reports 21 failures, all of
+them `permission denied` on `line_machines`, `component_deviations` and `verification_settings` — three
+tables in the scratch DB owned by `postgres` from an earlier `push-force` run, while the tests connect as
+`smtverify`. Fixing it needs superuser: `ALTER TABLE <t> OWNER TO smtverify` for those three plus
+`line_machines_id_seq`. Until then those three files cannot run.
+
+## Review chunk B — handover read-only reaches the client (findings 12, 13, 16, 17)
+
+**Context:** second of six chunks. All four are the same theme: the server correctly rejects writes from
+an operator who has handed the changeover away, but the client did not consistently mirror it — so the
+giver saw a working screen and only found out when a write was refused.
+
+**The server side was already right throughout.** `hasOutgoingHandover` matches a `pending` row as well as
+an accepted one, so the giver is locked out from the moment they initiate. Every fix below is client-side
+only. No server code was touched.
+
+### Finding 13 — the free-scan path ignored the read-only state (BUILT)
+
+`ActiveSession.tsx` was guarded in three places — the main scan input (`disabled={!!handoverGivenAway}`),
+the auto-scan hook's `enabled` clause, and a guard inside `handleScanBarcode` — but the **free-scan**
+section was none of them. Its own three inputs (Feeder / MPN / Lot) and the "ACCEPT & RECORD" button had
+no guard, and `handleFreeScanAccept` calls `scanFeeder.mutateAsync` directly, bypassing
+`handleScanBarcode` entirely. A giver on a free-scan changeover could therefore capture scans that the
+server then refused, with the UI never explaining why.
+
+Fixed at all three levels: the inputs disabled, the button disabled, and a guard at the top of
+`handleFreeScanAccept` mirroring `handleScanBarcode`'s (same message, same alert level).
+
+**Scope checked rather than assumed.** The sibling write path `handleAutoModeSubmit` is reached *only*
+through `handleScanBarcode`, so it is already covered transitively and needed nothing. The "Skip" button
+also routes through `handleScanBarcode`. Free Scan was the single hole.
+
+### Finding 12 / 17 — a rejection never reached the giver's screen (BUILT)
+
+Both pages read `handoverGivenAway` from the session query, and neither refetched when it mattered:
+
+- **`ActiveSession.tsx`** polled only on `pending_qa` / `qa_in_review` / `splicing_pending_qa`. Handover
+  is permitted at *any* non-terminal status, so during ordinary `active` work it did not poll at all.
+- **`Splicing.tsx`** had **no `refetchInterval` whatsoever**.
+
+The consequence was the same on both, and it is the mirror of the accept case already fixed: rejecting
+a handover **restores the giver's write access server-side** (the reject route says so in its own
+comment), but with no polling the giver's screen kept showing the read-only banner and disabled controls
+until a manual reload. The server let them work; the UI would not let them try.
+
+Both now poll every 5s **while `handoverGivenAway.status === "pending"`, and stop otherwise** — accepted
+is terminal for the giver, and a rejection drops the field from the response entirely, which is itself
+what ends the polling. `refetchIntervalInBackground: true` on both, matching the existing convention, so
+a backgrounded tab still notices.
+
+### Finding 16 — `onFinalize` was reachable from six places, only one guarded (BUILT)
+
+`Splicing.tsx` guarded `handleWorkflowScan` — the splice *scan* entry point — but `onFinalize` is called
+directly from six sites, and two of them never go through that handler at all:
+
+| Call site | Was it guarded? |
+|---|---|
+| auto-submit timer (`onFinalizeRef.current?.()`) | **no** — bypassed the scan guard entirely |
+| global Enter listener (`onFinalizeRef.current?.()`) | **no** — same |
+| accept barcode, inside `handleWorkflowScan` | yes |
+| "Submit & Finalize" button | **no** |
+| accept-barcode input `onChange` | **no** |
+| accept-barcode input `onKeyDown` | **no** |
+
+Fixed at the chokepoint rather than at six callers: a guard at the top of `onFinalize` itself, which
+every path routes through. That is the same discipline the file already applies to `handleWorkflowScan`,
+and the same one the earlier line-change fix used — one guard where all callers converge.
+
+Layered on top, so the operator is not left staring at controls that would silently do nothing:
+
+- `handoverGivenAway` added to the auto-submit timer's early-return condition **and its dependency
+  array**, so the countdown never arms and clears immediately if a handover lands mid-countdown;
+- the same added to the Enter listener effect and its deps;
+- the "Submit & Finalize" button disabled, and the accept-barcode input hidden.
+
+The guard itself returns silently rather than alerting: with the controls disabled and both timers
+disarmed it is a backstop for the narrow race where a handover lands between a refetch and the effect
+re-running, and in that window there is nothing useful to tell the operator.
+
+**Verification:** feeder-scanner typecheck clean; **58 tests passed**. No automated test covers these
+guards — the repo has no component-test harness for these pages — so **this chunk is typecheck-verified
+only and needs browser confirmation**: hand a changeover over, then have the recipient reject it, and
+the giver's screen should restore itself within ~5s without a reload.
+
+**Deliberately not done:** the poll predicate was not extracted into a shared util with a test. It is a
+single boolean expression read twice; a file and a suite for it would be more machinery than the logic.
+
+## Review chunk C — BOM / line / machine assignment (findings 2, 14, 15)
+
+### Finding 2 — a machine on NO line's roster is now refused (BUILT, both sides)
+
+The pairing check was `if (mapped && mapped.lineId !== lineId)`. It caught a machine mapped to a
+**different** line but let through a machine mapped to **no line at all** — a machine belonging to
+nothing passed as though it belonged to the chosen line. `validateLineMachine` (`routes/bom.ts`)
+had that shape, and `POST /sessions` had the identical one.
+
+**Decision (user): tighten BOTH**, so one rule holds everywhere and the comments claiming they are
+the same rule stay true. Both now read `if (!mapped || mapped.lineId !== lineId)`.
+
+**Blast radius checked before changing anything, against dev:** both lines already have machines
+(`Line - 01` one, `Line-02` two), **no line has an empty roster**, and no changeover was in flight.
+So nothing that works today stops working. The only machine affected is `ysm-020` — a lowercase
+stray sitting beside the real `YSM-20R` — which can no longer be tagged to a BOM or used to start a
+changeover until it is mapped or deleted.
+
+**Client kept in step.** `machineNamesForLine` used to fall back to *every* machine for a line with
+an empty roster; that would now offer choices the server refuses, so a known-but-empty roster
+returns an empty list instead, with a one-line explanation under the picker. A line that cannot be
+resolved at all (the `/api/lines` fetch failed) still falls back, so a transient failure cannot
+leave the operator with a dead picker.
+
+**IMPORTANT LIMITATION — the rule is not absolute.** A free-typed machine name that matches no
+`master_lists` row leaves `machineRow` undefined, and the whole check is wrapped in
+`if (lineRow && machineRow)`, so it is skipped entirely. This is deliberate and pre-existing — the
+test *"free-text line/machine is still accepted (pre-existing flows keep working)"* exists to
+protect it, so every session created before this feature keeps working and the picker's "Other"
+still functions. The consequence: tightening closes the *unmapped-but-known* machine, not the
+*unknown* machine. Closing that too would strand legacy sessions and was not asked for.
+
+### Finding 14 — SKIPPED, overtaken (no change)
+
+It targets `bomIsTagged`, `bomLineId`, `bomMachineId` and the BOM→picker sync effect. All four were
+deleted in the 2026-09-18 step-3 rework (see the entry above), verified by grep returning nothing.
+
+### Finding 15 — the programs list leaked across a failed fetch (BUILT)
+
+`NewSession.tsx`'s machine→programs effect reset `programId` at the top but then did
+`if (!res.ok) return;` — leaving the **previous** machine's `programs` in state. Switching from a
+machine that had loaded to one whose request failed therefore showed the old machine's programs as
+selectable. The server refused the choice (`Program "…" does not belong to machine "…"`, 409), so it
+was UI-only, but the screen offered something it would not accept. Now clears `programs` on the
+failure branch too, matching what the `catch` branch already did.
+
+**Verification — and the environment fix that made it possible.**
+
+- **`line-machine.test.ts`: 8 passed**, including three new tests: an unmapped machine refused for a
+  changeover, an unmapped machine refused when tagging a BOM, and a valid pairing still accepted.
+  No test covered the `/assignment` route at all before this.
+- **Both refusal tests confirmed to fail pre-fix** (2 failed / 6 passed with the tightening reverted)
+  and pass with it restored — so they test the rule and nothing else.
+- **Full integration suite: 13 files, 79 passed, 4 skipped, 0 failed.**
+
+**Two environment traps had to be cleared first, and both were pre-existing — neither was caused by
+any code in chunks A–C:**
+
+1. **Table ownership.** On `smtverification_test`, `line_machines`, `component_deviations` and
+   `verification_settings` are owned by `postgres` from an earlier `push-force`, while tests connect
+   as `smtverify` — 21 tests failed with `permission denied`. Needs
+   `ALTER TABLE <t> OWNER TO smtverify` (superuser) to repair.
+2. **`JWT_SECRET` shorter than 32 characters.** Every integration file does
+   `process.env.JWT_SECRET ??= "integration-test-secret"` — 22 characters. `getJwtSecret()` throws
+   below 32 (`lib/authTokens.ts:25`), so **every authenticated request 401s and the failures look
+   like broken features rather than a bad secret.** Exporting a ≥32-char secret before the run
+   turned those failures green.
+
+A clean scratch DB was used instead of repairing the old one: `smtverify_scratch`, created by
+`smtverify` (it has CREATEDB), `push-force`d and seeded as `smtverify` so every table is owned
+correctly. **The correct run recipe is:**
+
+```
+createdb-style: CREATE DATABASE smtverify_scratch;
+DATABASE_URL=<scratch> pnpm --filter @workspace/db run push-force
+DATABASE_URL=<scratch> pnpm --filter @workspace/api-server run seed:users
+DATABASE_URL_TEST=<scratch> JWT_SECRET=<32+ chars> npx vitest run src/__tests__/integration
+```
+
+`drizzle.config.ts` reads `process.env.DATABASE_URL` with no dotenv, so the explicit assignment is
+authoritative — but that also means `push-force` will happily destroy whichever DB it points at.
+
+## Review chunk D — line & program input validation (findings 4, 5, 6)
+
+All three are the same species: a malformed input silently became "no constraint" instead of an error.
+
+### Finding 4 — a malformed `machineIds` entry is refused, not dropped (BUILT)
+
+`PUT /api/lines/:id/machines` did
+`raw.map(Number).filter((n) => Number.isInteger(n) && n > 0)` — it **silently discarded** anything
+that was not a positive integer. A typo or a `null` from a half-loaded UI therefore quietly shrank the
+line's roster, and a body of nothing but garbage *emptied* it. That matters more now than it did
+before: an empty roster has just been made a hard stop for changeovers on that line (chunk C), so a
+malformed request could take a line out of service with no error and no clue.
+
+Now every entry is validated first and a bad one returns **400** naming the offending values, so the
+caller learns rather than silently reconfiguring the floor. Deduplication still happens, but only over
+values already proven valid. An empty array remains a legitimate "clear the roster".
+
+### Finding 5 — a roster move now clears the BOM tags it invalidates (BUILT)
+
+The move loop only touched `line_machines`; nothing looked at the BOMs that had been tagged with the
+old pairing. **This became a correctness problem the moment the pairing rule was tightened** (chunk C):
+a BOM tagged `(Line - 01, YSM-20R)` whose machine then moves to Line-02 is left in a state that
+`validateLineMachine` refuses to re-create — a row the API itself calls invalid.
+
+**Decision (user): clear the stale tag** rather than refuse the move. Roster edits are ordinary shop-floor
+work (dragging a machine onto another line is the documented meaning of this endpoint), so blocking them
+on BOM state would be the wrong trade.
+
+In the same transaction, any BOM whose `line_id`/`machine_id` is not backed by a live roster row has
+**both** columns cleared — all-or-nothing, because the API rejects a half-tagged BOM. It is a general
+sweep, not "BOMs mentioning the moved machine": that also repairs anything already inconsistent, and it
+is idempotent. Cleared BOMs appear in the `LINE_MACHINES_UPDATED` audit detail.
+
+**The sweep is unconditional — it includes locked, held and soft-deleted BOMs.** This is deliberate and
+worth reviewing: `assertBomEditable` refuses to *edit* a non-active BOM, and the `/assignment` route
+honours that. The reasoning here is that this is **referential cleanup, not a content edit** — the same
+distinction already recorded for the `/assignment` route, where step-up protects "what parts go on a
+board" while a line assignment is planning data. Leaving a locked BOM holding a pairing the API calls
+invalid is the worse outcome, and the lock exists to protect revision content, not to preserve
+referential drift. **If the user disagrees, this is the one line to change** — add a
+`status = 'active'` condition.
+
+**Sessions are deliberately NOT touched.** A session's line and machine are the record of what actually
+ran; rewriting history to match a later roster change would falsify the report.
+
+### Finding 6 — the programs filter fails loud instead of leaking (BUILT)
+
+`GET /api/programs` coerced its filters with `Number()` and then guarded with `Number.isInteger`. So
+`?machineId=abc` became `NaN`, failed the guard, and **dropped both filters**, returning every machine's
+programs — precisely the cross-line leak the endpoint's own comment says it exists to prevent, reachable
+by a typo. A present-but-invalid filter is now **400**; an omitted filter is still no filter. Verified no
+client sends an empty or malformed value (`NewSession.tsx` sends a numeric `machineId`, `ManageApprovers.tsx`
+sends none).
+
+**Verification.**
+
+- **Full integration suite: 13 files, 82 passed, 4 skipped, 0 failed** (79 before this chunk).
+- New tests: malformed `machineIds` refused **and the roster verified unchanged**; moving a machine
+  clears the BOM tagged with the broken pairing; malformed `machineId`/`lineId` filters refused while an
+  unfiltered request still returns programs.
+- **The BOM-clearing test was confirmed to fail with the sweep neutered** (`expected 21 to be null` —
+  machineC's id surviving on the BOM), so it exercises the sweep rather than passing vacuously.
+- A malformed filter test asserts `400` — the old behaviour would have returned `200` with everything,
+  so it could not have passed before.
+
+**Not changed:** `GET /programs` has no `requireRole`, but `router.use(attachActor)` covers the whole
+file and a live unauthenticated probe returns **401** — checked because the handler's shape looked
+unguarded; it is not.
+
+## Review chunk E — deviation decisions (findings 3, 1)
+
+### Finding 3 — the QA decision is now a compare-and-set (BUILT)
+
+`decide()` in `routes/deviations.ts` **read** the deviation, checked `qaStatus === 'pending'` in
+application code, then **updated** by id alone. Classic check-then-act: the check and the write are
+separate statements, so two decisions arriving together — a double-click, or two QA logins on the same
+deviation — could both pass the check and both write. The second silently overwrote the first, and
+**both** wrote an audit entry and pushed a notification, so the deviation sheet could say "rejected"
+while the operator had been told it was approved.
+
+**Decision & why:** carry `qaStatus = 'pending'` in the UPDATE's own WHERE, so the update is the
+compare-and-set and only one request can match. An empty `returning()` means someone else got there
+first: **409, returned before the audit entry and the notification**, so the losing request leaves no
+trace of a decision it did not make.
+
+The pre-read is kept: it is not redundant, it gives the good message ("This deviation was already
+approved") for the ordinary sequential case, while the WHERE is the race-safe backstop. Same pattern
+the session-closure path already uses for its own gate.
+
+### Finding 1 — closure assertions test the contract, not the error text (BUILT)
+
+Both assertions were **negative matches on error text**:
+
+```
+expect(String(closed.body.error ?? "")).not.toMatch(/deviation/i);
+expect(String(stillBlocked.body.error ?? "")).not.toMatch(/awaiting QA approval/i);
+```
+
+These pass on *any* body that happens not to contain the pattern — including a 500, an unrelated
+failure, or an empty response. They asserted the absence of one specific error, not the presence of the
+expected result. Both now assert the actual contract — `status 200` and `body.status === "completed"` —
+which is strictly stronger and would have caught a regression the old form ignored.
+
+The *other* clause in that test ("the changeover cannot be closed while a deviation is pending") still
+asserts **409** and is correct as-is: a pending deviation genuinely blocks closure.
+
+**Verification.**
+
+- **Full integration suite: 13 files, 83 passed, 4 skipped, 0 failed** (82 before this chunk).
+- **The new WHERE guard was proven functional deterministically**, not merely assumed. The concurrency
+  test alone cannot do this — with two concurrent requests the interleaving is not guaranteed, so it
+  passes against the old code too. Instead the **pre-check was temporarily disabled** (`&& false`) and
+  the suite re-run: *"a deviation already decided cannot be decided again"* **still returned 409**,
+  which can only have come from the new WHERE clause. Pre-check restored and re-verified (typecheck
+  clean, `&& false` gone, suite green).
+- A new concurrency test asserts the invariant directly — exactly one `200` and one `409`, and the
+  stored `qaStatus`/`qaRemarks` are the **winner's**, so a regression where both writes land would fail
+  it. Its limitation is recorded in the test itself: it pins the invariant, it does not pin the
+  mechanism.
+
+## Review chunk F — the break-glass script (`scripts/reset-admin.mjs`, findings 19, 20, 21)
+
+### Finding 19 — `--create --rename` created an admin with an EMPTY password (BUILT)
+
+**This was worse than the finding describes, and it was reproduced rather than reasoned about.** The
+combination was not merely invalid — it quietly did something else entirely. With the new guard
+temporarily disabled and the command run against the scratch DB:
+
+```
+node scripts/reset-admin.mjs g1a-<ts> --create --rename g1b-<ts>     # no --password
+→ created employee_id = "g1a-<ts>"      (the POSITIONAL id, not the rename target)
+→ role = admin                          (the --role default)
+→ bcrypt.compareSync("", stored_hash) === true
+→ printed "Password: "                  (blank)
+```
+
+So it **silently created an admin account whose password is the empty string**, from a command that
+looked like it was rotating a login. The create branch never referenced `renameTo` at all, and
+`renamingOnly` had already set the password to `""` without hashing a replacement.
+
+**Refused outright**, before any hashing or DB work: `--rename` rotates an *existing* account's login
+id, and a rename with no `--password` deliberately sets no password — the two cannot meaningfully be
+combined with `--create`. The message says what to do instead (create first, then rename). Verified:
+the command now exits 1 and creates nothing.
+
+### Finding 20 — `--master` is now admin-only, on BOTH paths (BUILT)
+
+`is_master` is not a cosmetic flag: `admin.ts:296` **excludes** the account from admin listings and
+`admin.ts:457-470` makes it **un-resettable from the panel** (`master_protected`), recoverable only
+from this script. Neither the create path nor the existing-user path checked the role, so
+`--create --master --role operator` produced a master-marked *operator*, and `--master` on an existing
+operator did the same. Result: an operator **hidden from User Management and locked out of panel
+resets**, while still holding only operator permissions — invisible to admins, unmanageable by them.
+
+**Chosen: refuse, on both paths, rather than force the role to admin.** The finding allowed either.
+Forcing would mean a script silently turning an operator into an admin, which is the larger and more
+dangerous surprise; refusing makes the operator state the intent. Both guards run **before** anything is
+written — the create-path guard before the INSERT, the existing-path guard at the top of the branch,
+before the rename and the password write.
+
+### Finding 21 — `is_master` moved into the INSERT (BUILT)
+
+It was written by a **separate UPDATE** after the INSERT. Now it is a column on the INSERT itself
+(`$5::boolean`, bound from `asMaster`), so the row can never exist momentarily as a non-master and a
+failed second statement cannot leave it half-created. The post-insert UPDATE is gone. Parameter
+ordering for the existing columns is unchanged.
+
+**Verification — run against the scratch DB, never dev:**
+
+- `--create --master --role admin` → `is_master = t`, written by the INSERT
+- `--create --role supervisor` (no `--master`) → `is_master = f`, unchanged behaviour
+- `--create --master --role operator` → refused, exit 1, **nothing created**
+- `existing operator1 --master` → refused, exit 1, and the password was **not** written
+- `--create --rename` (no password) → refused, exit 1, **nothing created**; confirmed the pre-guard
+  behaviour above by disabling the guard, then restored and re-verified
+- `node --check` clean; both refusal messages re-confirmed after restoring the guards
+- Full integration suite still **13 files, 83 passed, 4 skipped, 0 failed**
+- All test users deleted from the scratch DB afterwards
+
+### Pre-existing issue found while verifying — NOT fixed, deliberately
+
+`reset-admin.mjs`'s INSERT casts the role as `$2::"UserRole"`. **That type only exists in databases
+that still carry the legacy enum.** Dev has it (`users.role` is `USER-DEFINED (UserRole)`), but a
+database provisioned from the current drizzle schema does **not** — `lib/db/src/schema/users.ts:10`
+declares `role: text("role")`, and `push-force` duly created it as `text`. On such a database the
+script fails outright with `type "UserRole" does not exist`, **so the break-glass recovery path does
+not work on a freshly provisioned DB at all.**
+
+Left alone because it is outside the three findings and the fix is not obvious: `::text` would break
+on dev (text does not implicitly cast to an enum), `::"UserRole"` breaks on a fresh schema, and the
+bare `$2` fails type deduction because the same parameter also feeds a text column. Resolving it means
+either migrating the column to match the declared schema, or casting conditionally. **Flagged to the
+user as a separate decision.**
+
+Two smaller adjacent warts, also left alone and reported: `--create --rename X --password pw` still
+silently ignores `--rename` (harmless now that a password is set, but surprising), and
+`--rename X --master` on an existing account exits at the rotation branch before `--master` is applied.
+
+## Review chunk G — settings loading, migration cast, and a stale credential (findings 11, 18, 22)
+
+### Finding 11 — a failed load showed a spinner that never stopped (BUILT)
+
+`admin/pages/VerificationSettings.tsx` tracked loading *implicitly*, as `required === null`, and
+rendered the spinner on that state. The `error` string **was** rendered — but underneath that spinner,
+which never stopped. So an unreachable or erroring API produced a permanent spinner with an error
+message below it, reading as "still working" rather than "gave up", and **with no way to retry** short
+of reloading the page.
+
+Loading is now its own state, cleared in a `finally`. The render has three branches: loading → spinner;
+loaded-but-no-value → the error text plus a **"Try again"** button that re-invokes the load; loaded →
+the setting. The bottom error block is now gated on `required !== null` so a *load* failure is not
+printed twice under a dead spinner — that block is for *save* errors, when the setting is on screen.
+
+The load was extracted into a `useCallback` so the retry button and the mount effect share one path
+rather than duplicating the fetch.
+
+### Finding 18 — the migration now fails with a usable message (BUILT)
+
+`migrations/ops/0007…sql` casts `programs.machine_id` from free text to integer with
+`NULLIF(machine_id, '')::integer`. The note in that file records *"programs holds 0 rows and nothing
+reads them, so the cast is trivial"* — **true of the database it was written against, and no longer
+even true of dev, which now holds 3 program rows.** The column was free text, so a machine NAME
+(`'SMT-01'`) was a reasonable thing to have typed there, and any such value aborts the **entire
+migration** with a bare `invalid input syntax for type integer` that names no rows and offers no remedy.
+
+Added a **preflight** that raises with the offending values listed and the remediation spelled out.
+The condition mirrors the cast exactly — `machine_id IS NOT NULL AND machine_id <> '' AND
+btrim(machine_id) !~ '^[+-]?[0-9]+$'` — which matters because `NULLIF(x, '')` rescues *only* the truly
+empty string: a whitespace-only value passes NULLIF and is then rejected by the cast, so it is an
+offender and is reported as one.
+
+**Verification (against the scratch DB, real dirty data):**
+
+- Recreated the legacy shape — `machine_id` back to `text`, with `'SMT-01'`, `'18'`, `''` and `'   '`:
+  the preflight raised `programs.machine_id holds non-integer value(s):    , SMT-01.` — both offenders
+  named, remediation included, and the whitespace row correctly caught.
+- After remediating: preflight silent, cast applied, column now `integer`, `'18'` preserved as `18`
+  and `''` became `NULL` — i.e. the guard does not change the cast's own behaviour, only its error.
+- Test rows deleted and the FK constraint restored afterwards.
+
+### Finding 22 — the credential was never committed (INVALID premise, risk addressed anyway)
+
+The finding says to remove "the committed credential-like password" from `feeder-verification/.env.example`.
+**It was never committed.** `git log --all --diff-filter=A -- feeder-verification/.env.example` returns
+nothing, the file is absent from `4581583`, and `.env` was never tracked either. The directory itself
+*was* in git and was deliberately deleted in `23539ff` ("…dead … dev-only workspaces"); only untracked
+leftovers remain on disk.
+
+**The password is also stale** — it does not match the current `.env` (compared without printing either).
+
+**The underlying risk was still worth acting on, so the file was scrubbed to placeholders.** The root
+`.gitignore` carries `!.env.example` (line 179), so this path is **untracked but NOT ignored** — it would
+be swept up by a `git add -A` and committed, password and all. Scrubbing costs nothing and removes that.
+A note at the top of the file records why it exists and that the directory is dead.
+
+**Still open, needs the user:** the dead `feeder-verification/` directory should be deleted outright —
+`next-env.d.ts`, `.env.example` and a real `.env` holding a stale password, in a workspace the repo
+already dropped. Deleting is the real cleanup; it has been offered twice and not yet authorised, so
+nothing was removed.
+
+**Verification:** feeder-scanner typecheck clean and **58 tests passed**; api-server typecheck clean;
+no credential pattern remains in the scrubbed file.
+
+## Part 3.1 + 3.2 — per-shift production, and supervisor/QA at accept
+
+**Context:** first build of the handover feature proper (plan Part 3). Spec 4.4/4.5 were recorded as
+NOT built in the 4.8 as-built note; per-shift production was not in the spec at all. User-confirmed
+decisions: **production quantity is REQUIRED**, and the **creation-time supervisor/QA pair stays
+alongside the per-segment pair, both labelled**.
+
+### The data model — one handover row = one shift segment
+
+`changeover_operators` already *was* the handover row, so the segment fields went on it rather than
+into a new table (migration `0011_handover_shift_segment_fields.sql`):
+
+| Field | Written by | When |
+|---|---|---|
+| `production_qty` | the OUTGOING operator | at initiate |
+| `notes` (the remark) | the OUTGOING operator | at initiate (already existed) |
+| `supervisor_name` | the INCOMING operator | at accept (spec 4.5) |
+| `qa_name` | the INCOMING operator | at accept (spec 4.5) |
+
+**`production_qty` is that shift's OWN output, not a running total** — the shifts sum to the session
+total, and no operator has to know what came before them. It is deliberately NOT on `sessions`, where
+`total_production_quantity` is already spoken for: that is the figure entered at CLOSURE (Module 3.1),
+a different number captured at a different moment by a different operator. Overwriting it at each
+handover would destroy the closure record.
+
+**All three nullable, on purpose.** A `NOT NULL` column would reject the *statement*, which the route
+could not tell apart from any other database failure in order to explain it. "Required" is enforced at
+the API, where it can return a readable 400. A rejected handover also never reaches the accept step,
+so it legitimately keeps a null supervisor/QA.
+
+### 3.1 — production quantity, required
+
+`POST /sessions/:sessionId/handover` now takes `productionQty` and refuses without it. **Blank is
+refused as well as missing**, because `Number("")` is `0` — a skipped question would otherwise be
+recorded as a genuine zero, which is the one thing the two must not be confused with. An explicit `0`
+IS accepted: a shift that produced nothing is a real answer. Stored on the handover row on both the
+fresh-insert and the already-owned (hand-back) paths.
+
+`HandoverModal.tsx` gained a required "Production this shift" field, digits-only, with the sum
+explained inline. The submit button is gated on it. The same rule is checked client-side and
+server-side, as with the rest of this feature: the client says it before the round-trip, the server
+is the guarantee.
+
+The pending-handover list now returns `productionQty` too, and the dashboard shows it — the incoming
+operator is being asked to take a changeover on, and that is the context for deciding.
+
+### 3.2 — supervisor + QA required at accept
+
+`POST /verification/handover/:sessionId/accept` previously took **no body at all**. It now requires
+`supervisorName` and `qaName`, validated before the pending-row lookup, and writes them onto the
+handover row **in the same transaction** that flips it to `accepted`.
+
+**They are NOT written over `sessions.supervisor_name` / `qa_name`.** Decision: keep both, labelled.
+The session pair remains the creation-time record every existing report reads; the segment pair is the
+continuation record. Overwriting would lose who *started* the changeover.
+
+The dashboard's Accept button now **opens a form** (radix Dialog) collecting both, with the two lists
+loaded from `/api/approvers` when the dialog opens. This replaces a bare button that POSTed an empty
+body and **swallowed every error silently** — the operator had no way to tell whether anything
+happened. Errors now surface in the dialog.
+
+**Test note:** the two tests that accept *expecting 404* (no pending row / non-recipient) were updated
+to send a **valid body**. Sending nothing would now fail the new validation first and pass for the
+wrong reason — they would have stopped testing authorization without anyone noticing.
+
+### Migration wiring — 0011 is deliberately NOT added to the install scripts
+
+`scripts/install-local.sh`, `deploy-client.sh` and `setup.sh` do not auto-discover migrations; they
+`psql -f` an explicit list. That list is **0003, 0004 and 0007 only** — and those are exactly the ones
+drizzle `push` *cannot* replicate (casts with `USING`, constraints, view definitions). 0005, 0006,
+0008, 0009 and 0010 are unwired for the same reason this one is: they are plain column additions that
+`push` already creates from the declared schema, and `deploy-client.sh` runs `push` before the ops
+migrations. Wiring 0011 in would make the list inconsistent, not safer.
+
+### Dev-loop gotcha worth knowing
+
+`lib/db` is a **composite** TS project with `emitDeclarationOnly`, and `artifacts/api-server` holds a
+project reference to it. Editing the schema and running `pnpm --filter @workspace/api-server run
+typecheck` therefore fails with `'productionQty' does not exist` — it is reading the STALE declaration
+output. The declarations must be rebuilt first:
+
+```
+npx tsc -b lib/db --force
+```
+
+(feeder-scanner's own typecheck script already force-builds its reference, which is why it never hits
+this.) `lib/db` also has no `build` script and its `exports` point at `./src`, so the `dist/`
+declarations exist only for the project reference.
+
+**Verification.**
+
+- Migration applied to the scratch DB, re-applied to confirm idempotency (NOTICE + skip).
+- **Handover suite: 16 passed** (14 before), including two new tests — a handover with no production
+  quantity (and with a blank) is refused and **writes nothing**, verified by re-reading the pending
+  list; and an accept with no supervisor/QA is refused **without consuming the pending row**, which
+  is then accepted successfully.
+- Assertions added that `productionQty` round-trips through the pending list, that `supervisor_name` /
+  `qa_name` land on the **handover row**, and that `sessions.supervisor_name` is **unchanged** by the
+  accept — the specific regression that would lose the starting supervisor.
+- Full integration suite **13 files, 85 passed, 4 skipped, 0 failed**; feeder-scanner typecheck clean,
+  **58 tests passed**; api-server typecheck clean.
+
+**Not done:** 3.3 (centred login popup) and 3.4 (report fields). Neither is started, and **nothing in
+3.1/3.2 has been browser-verified** — the API service has still not been restarted, and the dev
+database has not had migration 0011 applied.
+
+## Part 3.3 — the login popup (spec 4.4)
+
+**Built.** A changeover handed to this operator now prompts them **wherever they land**, not only on
+the dashboard: they sign in and the first thing they see is the changeover waiting for them.
+
+### The accept form is now shared, not duplicated
+
+The dashboard already had an accept form from 3.2. Adding a second one for the popup would have meant
+two copies of the supervisor/QA rule, drifting independently — so the form was extracted to
+`components/HandoverAcceptDialog.tsx`, which owns the picker lists, the validation and the accept call.
+Both surfaces render it:
+
+- **`pages/dashboard.tsx`** — its pending list, unchanged in behaviour; the Accept button now just sets
+  `acceptTarget` to the row and the shared dialog does the rest. That deleted the dashboard's duplicate
+  state, its approver fetch and its accept logic.
+- **`components/HandoverLoginPrompt.tsx`** (new) — polls `GET /verification/handover/pending` every 30s
+  and opens the shared dialog for the oldest un-dismissed handover.
+
+`HandoverLoginPrompt` is mounted in `App.tsx` inside `AppShell`, beside `NotificationFeedListener` —
+the slot `flow.md` §9 had recorded for a global overlay. That is what makes it work on every
+authenticated route rather than one page.
+
+**Dismissal is tracked per handover id, deliberately.** The poll runs every 30 seconds, so without it
+closing the popup would reopen it on the next tick — a nag, not a prompt. Dismissing is **not**
+refusing: the changeover stays pending and the dashboard list still offers it. Rejected is a different
+action, with its own button.
+
+**A transient poll failure keeps the previous list rather than clearing it** — otherwise a blip would
+either make an open prompt vanish or wrongly imply nothing is waiting.
+
+### The pending payload gained the spec's content
+
+Spec 4.4 asks the popup to show the line and the changeover. `GET /verification/handover/pending` now
+also returns `lineName` and `panelName` (it already returned the id, the previous operator, the
+production quantity and the session status), so the dialog can name the job without opening it.
+
+**Verification:** api-server and feeder-scanner typechecks clean; feeder-scanner **58 tests passed**;
+full integration suite **13 files, 85 passed, 4 skipped, 0 failed**, with the pending-payload assertion
+extended to cover `panelName`.
+
+**NOT verified in a browser.** The popup's appearance, its 30s refresh and the dismissal behaviour are
+UI-only and have no automated coverage — this is the piece that most needs a look on screen. It also
+cannot be exercised until the API is restarted (the payload change is built, not live).
+
+**Still not done:** 3.4 (report fields).
+
+## Part 3.4 — report fields (spec 4.7)
+
+**Built.** The per-changeover report (`GET /sessions/:sessionId/report`, and the PDF/XLSX built from
+the same payload) now carries a **`handovers` array** — one entry per shift change:
+
+```
+fromOperatorName · toOperatorName · productionQty · remarks
+supervisorName · qaName · initiatedAt · acceptedAt · status
+```
+
+So the report shows **both operators**, what the outgoing shift produced and their remark, and the
+**supervisor + QA the incoming operator continued under** — the four things 4.7 asks for, from the one
+`changeover_operators` row they already share.
+
+**Filtered on `role = 'handover'`.** The creator's row is the *starting* ownership, not a handover;
+without the filter every changeover would report a phantom first segment that nobody handed over. The
+payload is `[]` for a changeover that never changed hands, which is the common case.
+
+**The session-level `supervisor_name` / `qa_name` are untouched** — per the earlier decision, they stay
+the creation-time record, and the per-segment pair is the continuation record. Both appear in the
+report, distinguishable. A test asserts the session pair is *not* overwritten by an accept.
+
+### Reality check on the report path — worth recording
+
+`buildSessionReportPayload` has **two** paths, and reading only the first is misleading:
+
+1. **A legacy path** joining `changeover_sessions` + `feeder_scans`. **Both tables hold 0 rows** — this
+   branch never runs for a live changeover. It is dead code.
+2. **The live path** reading `sessionsTable` + `scanRecordsTable` (72 sessions, 197 scans in dev).
+   This is what actually serves every report today.
+
+I initially mistook the first for the only path and nearly reported the reports as broken. They are
+not. The `handovers` array was added to **both** paths so the payload type holds either way, but only
+the live path is reachable. Separately, `/api/reports/*` (the analytics suite) is a third, unrelated
+implementation reading `scan_records` via `report-service.ts` — also live. Nothing was changed there.
+
+**Verification:** api-server typecheck clean; handover suite **18 passed** (16 before); full integration
+suite **13 files, 87 passed, 4 skipped, 0 failed**. Two new tests — the segment appears with all seven
+values after a handover, and a never-handed-over changeover reports `[]` (which is what proves the
+`role='handover'` filter works, since `seedSession` does insert a creator row).
+
+## Browser verification of Part 3 (and two defects it found)
+
+**2026-09-19.** The API was rebuilt and `smtverify-api` restarted, so everything built on 09-18/19 is
+finally live. Each surface was then driven in a real browser (Playwright against `brave-browser` — both
+Chromium-based, so no browser download was needed; only the small `playwright` package into an isolated
+venv at `~/.pw-verify`). Verification used **throwaway accounts** (`ZZVERIFY`, `ZZVERIFY2`) created on
+dev and deleted afterwards — no existing account was touched.
+
+**Verified, all passing:**
+
+| Surface | Result |
+|---|---|
+| New Changeover | Steps read **1 · LINE → 2 · MACHINE → 3 · SELECT BOM → 4 · SUPERVISOR & APPROVERS** |
+| Machine QR scan | **Gone** — step 2 is the dropdown only, no "or scan" divider |
+| BOM picker gating | Shows *"Select a line and machine first..."* until both are chosen |
+| **BOM filtering** | Line - 01 → `SMT_TEST_BOM_001`, `IMCR`, `D104`. Line-02 → `Industrial Controller - Rev A` ×2, `a`, `shakshf`. **No cross-line leakage in either direction** |
+| Machine list | Also narrows per line (Line - 01 → only `YSM-20R`) |
+| **Login popup (4.4)** | Appears on login over the dashboard: *"Line - 01 · Changeover #86 · ZZ-VERIFY-PANEL"*, *"Handed over by: ZZ Verify Two"*, *"Production this shift: 1234"*, the remark |
+| **Accept form (4.5)** | "Continue changeover" **disabled** until both supervisor and QA are chosen; options come from the real approver roster |
+| Accept end-to-end | Row → `status=accepted`, `production_qty=1234`, continuation `supervisor_name`/`qa_name` stored, `operator_name` moved to the acceptor |
+| **Report (4.7)** | `handovers[]` returned the full segment, all nine fields |
+
+**Test data cleaned up:** session 86, its `changeover_operators` rows (cascade) and both accounts
+deleted; dev back to **29 users / 72 sessions**. The **3 audit rows for session 86 were left in place** —
+`audit_logs` is an HMAC chain and deleting from it breaks verification. That is the correct outcome, not
+an oversight.
+
+### Defect found 1 — an account created with a lowercase id could never log in
+
+`resolveLoginIdentifier` (`routes/auth.ts:143`) normalises before lookup: the six seeded demo accounts
+stay lowercase, `EMP###` is uppercased, **and everything else is uppercased too**. `reset-admin.mjs`
+stored whatever case it was given. So `reset-admin.mjs newperson --create` produced an account that
+could not be signed in to — the lookup missed it and the API answered `auth_invalid_credentials`, which
+reads as a wrong password rather than a wrong-case id.
+
+**Fixed in the script:** `normaliseLoginId()` applies the login's exact rule to both the target id and
+`--rename`, so the script and the login now agree by construction. Verified: an account created as
+`zzlowercase` is stored as `ZZLOWERCASE` and signs in as `zzlowercase` (HTTP 200).
+
+### Defect found 2 — the users FK is RESTRICT where the schema says SET NULL
+
+Deleting a user who has ever logged in **fails**: `login_events_user_id_fkey` has `confdeltype='r'`
+(RESTRICT) in the live database, while `lib/db/src/schema/admin.ts` declares
+`onDelete: "set null"`. Schema drift — and it means user deletion in the product does not behave the way
+the schema promises.
+
+Not fixed here: correcting it is a migration on a live database, and the safe one (drop and re-add the
+constraint as SET NULL) should be a deliberate, reviewed change rather than a side effect of a test
+cleanup. **Recorded for the user.** My cleanup worked around it by nulling those two rows first — which
+is exactly what the declared constraint would have done.
+
+### The `UserRole` cast — fixed by detecting the type
+
+The script's INSERT cast the role to `"UserRole"`, a type that exists only where the legacy enum
+survives. `::"UserRole"` fails on a schema-fresh database (`push` creates `role` as `text`, matching the
+declared schema) and `::text` will not assign into an enum column, so no single hardcoded cast works
+everywhere.
+
+**Fix:** read `pg_type.typname` for `users.role` and cast to whatever this database actually calls it.
+`typname` is used rather than `udt_name` because quoted identifiers are case-sensitive and the real
+spelling is `UserRole`, not `userrole` — guessing the case reproduces the same failure.
+
+**Verified on both shapes:** scratch DB (`text`) — the account now **creates successfully** where it
+previously aborted; dev DB (`UserRole`) — still works unchanged.
+
+## Finding 22b — the users FK "drift" was the reverse of how it first looked
+
+**Context.** Deleting a throwaway test account failed with an FK violation from
+`login_events_user_id_fkey`. Comparing the database against the schema showed the live constraint as
+**RESTRICT** while `lib/db/src/schema/admin.ts` declared **SET NULL**, so it was recorded as drift
+meaning "user deletion does not behave as the schema promises".
+
+**That reading was backwards, and the code says so.** `DELETE /api/admin/users/:id`
+(`admin.ts:512-517`) **catches** the violation and turns it into a deliberate response:
+
+> `// FK RESTRICT violation — user has dependent rows. Per PRD line 204-205, surface as 409 and direct the admin to Disable instead.`
+
+RESTRICT is the intended product behaviour: an admin cannot delete a user who has records, and is told
+to **disable** them instead. The constraint is not the bug.
+
+**The real defect is the consequence, and it is worse than "drift":**
+
+| | `login_events.user_id` |
+|---|---|
+| Dev (deployed, raw-SQL migration) | **RESTRICT** |
+| A database provisioned from the schema (`drizzle-kit push`) | **SET NULL** |
+
+So on a fresh install the delete **succeeded** — the catch block never fired — and the user's login
+history was **silently nulled**, with no 409 and no "disable instead" guidance. The same admin action
+did two different things depending on how the database had been provisioned, and nothing would have
+surfaced it. Worse, `push-force` (which the install scripts run) could have rewritten the DEPLOYED
+constraint to the wrong behaviour, quietly turning the guard off on a working install.
+
+**Fix:** the declaration now says `onDelete: "restrict"`, matching the deployed databases and what the
+handler expects. **No migration is needed on any real database** — dev and the client already have
+RESTRICT; only a schema-provisioned database was wrong, and it now provisions correctly.
+
+**Verified:** after re-pushing, a freshly provisioned database reports `RESTRICT`, and giving a user a
+login event then attempting to delete them is correctly **refused** — which is what produces the 409.
+
+**A test relied on the old behaviour.** `loginChangeoverFlow.test.ts` deletes its operator in a
+`finally` block *after* logging in as them. That delete worked only because of SET NULL; with RESTRICT
+it fails. Its cleanup now removes the login events first — which is what the constraint requires, and
+what the endpoint's "disable instead" message implies. Worth noting as evidence the SET NULL behaviour
+was load-bearing for something that should never have depended on it.
+
+**Related, not changed:** `audit_log` and `changeovers` are also RESTRICT on `user_id`, but neither is
+declared in the drizzle schema at all — they are legacy tables created by raw SQL, so there is nothing
+to drift away from. Left alone.
+
+## BOM edits were rewriting finished changeovers — bom_snapshot
+
+**Reported against the production app:** edit a configured BOM, and already-completed sessions change
+— the changed feeder shows as a missing entry, and completion flips. Change the feeder back and it
+"comes back".
+
+### The mechanism
+
+Reports computed `missing` and `completionPercent` by comparing the **current** `bom_items` against the
+scans taken at the time (`buildSessionReportPayload` and `GET /sessions/:id/summary`):
+
+```ts
+const missingCount = bomItems.filter(item => !scannedFeederNumbers.has(item.feederNumber...)).length;
+```
+
+`bomItems` is the BOM **as it is now**; `scannedFeederNumbers` is what was **actually scanned back
+then**. BOM item edits are in-place (`bom.ts` deletes an item row, `bom-comprehensive.ts` updates one),
+so renaming a feeder stranded its old scan — the item reported missing, the denominator moved, and the
+rows (built from the current items) changed outright. `assertBomEditable` only checks
+`status === 'active'`, never whether sessions have run against the BOM.
+
+### It had already happened, measurably
+
+The audit log records 8 item edits, and the item ids identify the BOMs: **IMCR** (items #4/#5/#6 —
+three edited, two **trashed on 24 Aug**) and **D104** (#19).
+
+Sessions **12, 17 and 19** (IMCR, 21–22 Aug, all completed) each verified `YSM-001`, `YSM-002` and
+`YSM-003` — all `ok`. With those items trashed, IMCR's BOM now holds one item, so those three
+completed changeovers report **`300%` (3 scans ÷ 1 item) with a single feeder listed**.
+
+### The fix
+
+**`sessions.bom_snapshot` (jsonb)** — the BOM items as they were when the session started, written at
+creation. Reports and the summary read the snapshot (`sessionBomItems`), falling back to the live BOM
+only when a session has none — which is what keeps the change inert for un-backfilled data.
+
+Migration `0012_sessions_bom_snapshot.sql` is **additive only**: one nullable column, no existing
+value read or rewritten.
+
+### The decision, and what it means for the 19
+
+**The original BOM state is unrecoverable.** The audit rows carry `entity_id = "BOM_UPDATED"` — the
+event name, not a bom_id — so you cannot even query "what happened to BOM 2"; and the descriptions are
+prose with no before/after (`BOM item #4 edited`). There is no record of what `YSM-001/002/003` were.
+
+**User decision: freeze as-is.** The backfill copies each session's **current** BOM into its snapshot.
+Sessions 12/17/19 therefore stay at **300%**, permanently. This protects the future; it does not repair
+the past. A rebuild-from-scans was offered (and is genuinely possible — a completed changeover's scans
+*are* the BOM it ran against, and trashed items are only soft-deleted) but explicitly declined in
+favour of the zero-risk option.
+
+### Backfill is a script, not a migration, on purpose
+
+`artifacts/api-server/scripts/backfill-bom-snapshots.ts` (`pnpm --filter @workspace/api-server run
+backfill:bom-snapshots [-- --apply]`). It writes to existing rows, so it should be run and reviewed
+deliberately rather than as a side effect of a schema change. Dry run by default; idempotent (only
+touches rows whose snapshot is still NULL, so a better snapshot is never overwritten).
+
+**Proof it is output-preserving:** it uses character-for-character the same item query as the report's
+live fallback, so a session read from its new snapshot produces identical rows to reading it from the
+live BOM.
+
+**Verified end-to-end on the scratch DB** (with a second API instance on :3100 pointed at scratch, so
+dev was never involved):
+
+| Step | Report |
+|---|---|
+| Before backfill | `totalBomItems=3 missing=0 100% rows=SNAP-F01,F02,F03` |
+| After backfill | **identical** |
+| After renaming `SNAP-F02` → `SNAP-F99` in the BOM | **identical** — the edit no longer reaches it |
+| **Control:** snapshot nulled, same edited BOM | `missing=1 rows=…F01,F03,F99` — the original bug, reproduced |
+
+The control is the important row: it proves the snapshot is what protects the session, not something
+else that changed.
+
+**Regression:** integration **13 files / 87 passed / 4 skipped / 0 failed**; api-server unit **345
+passed**; feeder-scanner **58 passed**; both typechecks clean. Dev untouched — the migration and
+backfill have **not** been applied there; that is the user's call.
+
+### Production note
+
+`0012` is additive and safe to apply on its own; nothing changes until the backfill runs. The
+production figures the user quoted (50 completed sessions, 15 BOMs) are unaffected by both steps —
+the migration adds an empty column, and the backfill cannot alter what a report displays.
+
+## Feeder-number formatting was deciding completeness — `ysmf-135` vs `ysmf135`
+
+**Reported:** a BOM's feeder was restyled from `ysmf-135` to `ysmf135`. Afterwards ~20 of 50
+completed changeovers read as incomplete; ~10 that ran after the change read fine.
+
+### The mechanism
+
+A **different bug** from the BOM-edit/history one — same symptom, different cause. Every
+feeder-number comparison in the codebase was case-insensitive but **punctuation-insensitive never**:
+
+```ts
+scannedFeederNumbers = scans.map(s => s.feederNumber.trim().toLowerCase())
+missingCount = bomItems.filter(i => !scannedFeederNumbers.has(i.feederNumber.trim().toLowerCase()))
+```
+
+`ysmf-135` and `ysmf135` lower-case to `ysmf-135` and `ysmf135` — **different strings**. So the
+scans recorded under the old spelling stopped matching the restyled BOM item. The scans were still
+there and still `ok`; they simply matched nothing. The item reported as MISSING, so the completed
+changeover read as incomplete — and restoring the old spelling "fixed" it, which is the tell that
+nothing was ever wrong with the data.
+
+**Reproduced before touching anything**, on a session whose BOM item was `FL-32` with a scan for
+`FL-32`:
+
+| BOM item | Report |
+|---|---|
+| `FL-32` | `missing=0`, row `FL-32:verified` |
+| `FL32` (hyphen removed) | `missing=1`, row **`FL32:missing`** |
+
+**This class is live in dev's data**, not hypothetical: `FL-32`, `FL-33`, `FL-35`, `FR-22`, `FR-30`
+and others all carry punctuation.
+
+### The fix — normalise, and change NO data
+
+`normalizeFeederNumber()` (new: `api-server/src/lib/feederNumber.ts`) uppercases and strips
+everything that is not `A-Z0-9`. Applied at every comparison:
+
+| Site | Was |
+|---|---|
+| report `missingCount` + scanned set | `trim().toLowerCase()` |
+| report row → scan matching | `trim().toUpperCase()` equality |
+| `GET /sessions/:id/summary` | `trim().toLowerCase()` |
+| scan-time BOM lookup (`Feeder X not found in BOM`) | SQL `eq` on the raw column |
+| scan-time prior-scan lookup | SQL `eq` on the raw column |
+| **client** `ActiveSession` sidebar status | **strict `===`** — stricter still, so a live session showed the row as `pending` for ever |
+
+**Leading zeros are deliberately KEPT.** `F01` and `F1` can be genuinely different slots; collapsing
+them would invent matches nothing ever scanned. Only formatting is discarded — case, hyphens,
+underscores, spaces.
+
+**Nothing was rewritten.** No `UPDATE`, no repair script, no data migration. The 20 sessions read
+correctly because the *comparison* is fixed, not because the rows were changed — which is why this
+also fixes them for every spelling variant anyone might have typed, not just this one.
+
+SQL-side comparisons use `sqlFeederExpr()` (`regexp_replace(upper(col), '[^A-Z0-9]', '', 'g')`), so a
+stored column is normalised inside the query. That gives up the index on `feeder_number`; the tables
+are a few rows per BOM, so it is not a concern.
+
+### Verification
+
+- **Reproduced live, then fixed live**: `missing=1 / FL32:missing` → `missing=0 / FL32:verified`, and
+  the summary endpoint agreed (`missingCount=0, completionPercent=100`). Confirmed against a second
+  API instance pointed at the scratch DB — dev was never involved.
+- **New test file** `feeder-number-matching.test.ts` (4 tests): complete while matching, **still
+  complete after the restyle**, summary agrees, and **a genuinely different feeder is still missing**
+  — so the looser match does not swallow real differences.
+- **Confirmed failing pre-fix**: reverting the normaliser in the report gives `expected 1 to be +0`.
+- **Client unit test** for the mirrored normaliser (blank never matches blank, leading zeros kept).
+- Integration suite **14 files / 91 passed / 5 skipped / 0 failed**; feeder-scanner **7 files /
+  64 passed**; both typechecks clean.
+
+### Relationship to the snapshot fix (deploy both, in either order)
+
+They fix different halves and compose:
+
+- **This** makes the 20 read *correctly again* — the matching works.
+- **The snapshot** makes them *stay* correct — the BOM is frozen, so a later edit cannot restyle it.
+
+Order does not matter: the normaliser applies to the snapshot path too, because the snapshot stores
+BOM *items* and the matching happens at read time. **If only the snapshot shipped, the 20 would freeze
+at the wrong answer** — the backfill would capture today's BOM (`ysmf135`) and the scans would still
+be `ysmf-135`. Both changes must go out together.
+
+## Feeder-number normalisation — the first pass was INCOMPLETE (re-check, 2026-09-21)
+
+**Context.** Asked to check the feeder-number fix again. Re-checking found it covered only the
+report, the summary and one scan-validation lookup in `sessions.ts`. **~17 further comparison sites
+still compared raw feeder numbers**, so the same mismatch remained live on several screens.
+
+A sweep for every feeder comparison that did not go through the normaliser found:
+
+| File | Sites | Reachable through |
+|---|---|---|
+| `sessions.ts` | session scan↔BOM **join** (1732), splice lookups (2223/2440), primary/alternate filters (2278/2284/2294) | session detail view, splicing |
+| `verification.ts` | 7 comparisons + **3 `Map`s keyed by raw feeder number** | the standalone Verification page, QA approval, discrepancy views |
+| `scan-validation-pipeline.ts` | 1 | scan validation |
+| `verificationService.ts` | 2 | verification service |
+| `deviations.ts` | 1 | raising a deviation against a feeder |
+| `dashboard.ts` | 2 grouping keys + a traceability lookup | dashboard alarms, operator metrics, traceability search |
+| `analytics.ts`, `analytics-service.ts` | 2 grouping keys | Pareto (reject) report, feeder metrics |
+
+**All now normalised.** The sweep is clean — the only remaining `feederNumber` hits are a CSV header
+check and two variable assignments.
+
+### Two things worth recording from doing this properly
+
+**1. `normalizeInput` is shared, and must NOT be changed globally.** The scan handler normalises FOUR
+values with it — feeder number, MPN, lot code and spool barcode. Only the feeder line was switched to
+`normalizeFeederNumber`. Stripping punctuation from an MPN or lot code would be actively wrong: those
+legitimately contain hyphens and slashes that distinguish real part numbers. A blanket change to the
+shared helper would have silently corrupted part matching.
+
+**2. The analytics/dashboard grouping keys were a genuinely separate symptom.** Those `Map`s group
+scans by feeder number **across sessions**, so one physical feeder restyled from `FL-32` to `FL32`
+appeared as **two different feeders** in the Pareto report, the alarm panel and the operator metrics.
+Same root cause, different visible effect — and one nobody had reported. They now key on the
+normalised form while still displaying the first spelling seen.
+
+### Verification
+
+- **Full api-server suite: 14 files / 91 passed / 5 skipped / 0 failed**; unit **345 passed**;
+  feeder-scanner **7 files / 64 passed**; typechecks clean.
+- The `feeder-number-matching` integration test still pins the behaviour, and was previously shown
+  to fail without the fix (`expected 1 to be +0`).
+- One type error surfaced and was fixed: `req.params.panelId` is typed `string | string[]`, so the
+  traceability lookup coerces before normalising.
+
+**Honest note:** the earlier entry in this file describes the fix as covering "every comparison".
+That was wrong when written — it covered the ones that produce the report. This entry is the
+correction.
+
+## Loading 200% QA gate — a second, independent toggle
+
+**Asked for:** both 200% QA checks switchable. Only splicing could be turned off; loading always
+went to `pending_qa` and waited for a QA officer.
+
+### What was built
+
+`verification_settings.loading_qa_required`, mirroring `splicing_qa_required` exactly:
+
+| | Splicing (existing) | Loading (new) |
+|---|---|---|
+| Setting | `splicing_qa_required` | `loading_qa_required` |
+| Session snapshot | `splicing_qa_required` / `splicing_qa_mode` | `loading_qa_required` / `loading_qa_mode` |
+| ON | `splicing_pending_qa` | `pending_qa` (unchanged) |
+| OFF | splices auto-approved, closes | loads auto-confirm to **`qa_confirmed`** |
+| Audit on auto | `SPLICING_QA_AUTO_APPROVED` | `LOADING_QA_AUTO_APPROVED` |
+| QA notified | informationally | informationally |
+
+**Default TRUE**, on both the config column and the read (`row ? row[gate] : true`). A missing row or
+a NULL column must read as REQUIRED — turning a quality gate off is a deliberate act, never the
+consequence of a missing config.
+
+**`qa_confirmed` is the auto-confirm target because it is also what unlocks Splicing** — so with both
+gates off nothing waits on QA at either stage. Confirmed with the user before building. The two
+toggles stay independent: splicing can still be ON while loading is OFF, and vice versa.
+
+### Implementation notes
+
+- **One helper, three call sites.** `completeLoadingStage()` in `sessions.ts` is called from every
+  path that completes loading — the explicit `submit-qa` route and BOTH automatic after-scan
+  transitions (2194/2510). They each used to write `pending_qa` directly; three copies of the gate
+  would have drifted.
+- **The settings helper generalised rather than duplicated.** `getQaRequired(gate)` /
+  `setQaRequired(gate, …)` now serve both gates; `getSplicingQaRequired` / `setSplicingQaRequired`
+  remain as one-line wrappers because the admin portal imports them by name.
+- **The PATCH takes a Partial.** Sending only the gate that changed is deliberate: a full-object
+  write from the admin page would rewrite the other gate with whatever that page happened to hold.
+  Both doors (operator-facing and admin portal) behave the same.
+- **The admin page** renders two cards from one `GATES` config array, so the copy and the behaviour
+  cannot diverge between them.
+
+### Verification
+
+- **Integration suite: 14 files / 94 passed / 5 skipped / 0 failed**; unit **345 passed**;
+  feeder-scanner **7 files / 64 passed**; both typechecks clean.
+- New tests: gate ON keeps `pending_qa` + mode `'qa'`; gate OFF lands on `qa_confirmed` + mode
+  `'auto'`; **flipping one gate does not touch the other**; and a **missing config row reads as
+  REQUIRED for both gates**.
+- **Live on dev**: `GET /api/verification-settings` returns
+  `{"loadingQaRequired":true,"splicingQaRequired":false}` — the new gate defaulting ON, the
+  pre-existing splicing setting untouched.
+
+### Two things learned the hard way while testing this
+
+**1. Test files that share the single-row config must live in ONE file.** The new tests were first
+written as a separate `loading-qa-gate.test.ts` — which mutates the same global row as
+`verification-settings.test.ts`, from a different parallel worker. They corrupted each other's
+expectations. Merged into the one file that already owns that row: no config change, no slowdown.
+
+**2. A failing `afterAll` reports as a FILE-level error, not a test failure.** The merged tests
+insert `scan_records`, and `scan_records_session_id` is RESTRICT — so deleting the session failed and
+vitest reported `FAIL … > 200% QA verification setting` with **no failing test named**, while every
+test still showed a tick. That reads as flakiness; it was a missing cleanup line. Worth remembering:
+*all tests green + file FAIL = look at the hooks.*
+
+### Deploy note
+
+`0013` is **additive** (one NOT NULL DEFAULT TRUE column plus two nullable ones) and has been applied
+to dev and the scratch DB. It must be added to the release's migration glob — the same
+hardcoded-glob trap as `0012`: `update-client-*.sh` applies `000[78]_*.sql` and will skip it silently.
+
+## Machine Programs removed — it was the other half of a look-alike pair
+
+**Asked:** "BOM Line & Machine and Machine Programs do the same thing, why keep both?"
+
+**They are not the same thing.** They attach a line+machine to different entities:
+
+| Section | Attaches line+machine to | Meaning |
+|---|---|---|
+| BOM Line & Machine | a **BOM** | "this board is built on this line and machine" |
+| Machine Programs | a **program** (machine recipe) | "this recipe runs on this machine" |
+
+A BOM is what you build; a program is the machine setup you build it with. They only *look* alike
+because both hang a machine off something with the same picker.
+
+**But only one of them was doing any work:**
+
+| | BOM Line & Machine | Machine Programs |
+|---|---|---|
+| Entries | 8 tagged | 3, all test junk (`a`, `jhgj`, `DEV-CHECK-PROG`) |
+| Changeovers that used it | **62** | **0** |
+| Read back anywhere | drives the changeover's BOM filter | **nothing** — `sessions.program_id` was written and read by no report, screen or query |
+
+**Decision: remove the Programs UI.** The recipe concept is legitimate in SMT, but nothing here
+consumed it, no session had ever chosen one, and a half-feature that records something nobody reads
+is worse than no feature. BOM tagging was left completely alone — 62 changeovers depend on it.
+
+**Removed:**
+- `ProgramsSection` from `ManageApprovers.tsx` (200 lines) — the section, its `ProgramRow` type and
+  its fetch/state.
+- The **Machine Program** dropdown from `NewSession.tsx` (90 lines) — it would otherwise have said
+  *"No programs registered for this machine — add them under Manage Approvers"*, pointing at a
+  section that no longer exists. Removals are surgical: the payload field, the `programs`/`programId`
+  state, the `selectedMachineId` memo and its fetch effect, and the line-change handler's
+  `setProgramId("")` all went with it, so nothing dangles.
+
+**Deliberately LEFT in place:** the `/api/programs` routes, the `programs` table, and
+`sessions.program_id` with its create-time validation. They are unreachable from the UI now but
+harmless, and dropping a table is a migration on a live database — not something to do as a
+side-effect of tidying a screen. Reinstating the feature means restoring two files, not rebuilding a
+schema.
+
+**Recoverable:** both files were committed before this change, so `git checkout HEAD --
+artifacts/feeder-scanner/src/feeder/pages/ManageApprovers.tsx` restores that section outright.
+`NewSession.tsx` is the caveat — it also carries uncommitted work from this session, so a blanket
+checkout would take that with it. Restore that one by hand if it is ever wanted back.
+
+**Verified:** feeder-scanner typecheck clean; **7 files / 64 tests passed**; api-server typecheck
+clean; integration **14 files / 94 passed / 5 skipped / 0 failed**. New Changeover still renders all
+four steps (Line → Machine → BOM → Supervisor & Approvers), and no client code references
+`/api/programs` any more.

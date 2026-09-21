@@ -42,8 +42,20 @@ async function assertMachineExists(machineId: number): Promise<boolean> {
 // the changeover screen can ask a narrow question instead of pulling everything and
 // filtering client-side.
 router.get("/programs", async (req: AuthRequest, res: Response) => {
-  const machineId = req.query.machineId ? Number(req.query.machineId) : null;
-  const lineId = req.query.lineId ? Number(req.query.lineId) : null;
+  // An OMITTED filter is null, meaning "no filter". A PRESENT one must be a positive integer.
+  // These were coerced with Number() and then guarded by Number.isInteger, so `?machineId=abc`
+  // became NaN, failed the guard, and silently dropped BOTH filters — returning every machine's
+  // programs, which is exactly the cross-line leak this endpoint exists to prevent. Fail loud.
+  for (const [name, value] of [["machineId", req.query.machineId], ["lineId", req.query.lineId]] as const) {
+    if (value === undefined) continue;
+    const parsed = Number(value);
+    if (!Number.isInteger(parsed) || parsed <= 0) {
+      res.status(400).json({ error: `${name} must be a positive integer` });
+      return;
+    }
+  }
+  const machineId = req.query.machineId === undefined ? null : Number(req.query.machineId);
+  const lineId = req.query.lineId === undefined ? null : Number(req.query.lineId);
 
   const conditions = [isNull(programsTable.deletedAt)];
 

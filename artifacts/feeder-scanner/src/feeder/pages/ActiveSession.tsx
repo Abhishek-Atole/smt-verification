@@ -44,6 +44,7 @@ import type { FeederScan, SplicingRecord } from "@/types";
 import { AppLogo } from "@/components/AppLogo";
 import { buildCandidates, normalizeMpn } from "@/utils/mpnUtils";
 import { compareBomOrder, pickNextLegacyFeeder } from "@/utils/bomOrder";
+import { sameFeederNumber } from "@/utils/feederNumber";
 import { logger } from "@/lib/logger";
 import { ACCEPT_TOKEN, isAcceptToken } from "@/lib/accept-token";
 import { registerScanResult, resetStrikes, signalError, signalSuccess } from "@/utils/indication";
@@ -207,8 +208,18 @@ export default function SessionActive() {
       // the moment QA confirms — for loading (status → qa_confirmed, auto-redirect
       // to splicing) and for splicing (status → completed, auto-redirect to report).
       refetchInterval: (query) => {
-        const s = String((query.state.data as { status?: string } | undefined)?.status ?? "");
-        return s === "pending_qa" || s === "qa_in_review" || s === "splicing_pending_qa" ? 5000 : false;
+        const d = query.state.data as
+          | { status?: string; handoverGivenAway?: { status?: string } | null }
+          | undefined;
+        const s = String(d?.status ?? "");
+        if (s === "pending_qa" || s === "qa_in_review" || s === "splicing_pending_qa") return 5000;
+        // A handover this login is waiting on. The giver goes read-only the moment they hand
+        // over, and a REJECTION restores their write access server-side — but with no polling
+        // the screen kept showing the read-only banner and disabled controls until a reload,
+        // so the operator had no way to tell the rejection had landed. Poll only while it is
+        // pending: accepted is terminal for the giver, and rejection drops the field entirely.
+        if (d?.handoverGivenAway?.status === "pending") return 5000;
+        return false;
       },
       // Keep polling even while the operator's tab is backgrounded, so QA's
       // confirmation is observed and the auto-redirect fires without the operator
@@ -1161,6 +1172,17 @@ export default function SessionActive() {
   // Free Scan Mode: commit the captured Feeder + MPN + Lot with no validation.
   // The backend (bomId = null) auto-accepts and still rejects duplicate feeders.
   const handleFreeScanAccept = async () => {
+    // The free-scan path does NOT funnel through handleScanBarcode, so it needs its own copy
+    // of that guard — otherwise a giver can still capture against a changeover the server has
+    // already made read-only for them, and only finds out when the write is rejected.
+    if (handoverGivenAway) {
+      showErrorAlert(
+        `You handed this changeover over to ${handoverGivenAway.toName ?? "another operator"} — it is read-only for you now.`,
+        "high",
+      );
+      return;
+    }
+
     const feeder = freeFeeder.trim();
     if (!feeder || freeInFlightRef.current) return;
 
@@ -1594,11 +1616,13 @@ export default function SessionActive() {
 
   const feederStatusMap: Record<string, "ok" | "reject" | "pending"> = {};
   bomDetail?.items.forEach((item) => {
-    const okScan = session.scans.find((s) => s.feederNumber === item.feederNumber && s.status === "ok");
+    // Formatting-insensitive: a BOM item written "FL32" and a scan recorded as "FL-32" are the
+    // same slot. Strict equality here left the row reading "pending" for ever after a BOM edit.
+    const okScan = session.scans.find((s) => sameFeederNumber(s.feederNumber, item.feederNumber) && s.status === "ok");
     if (okScan) {
       feederStatusMap[item.feederNumber] = "ok";
     } else {
-      const rejectScan = session.scans.find((s) => s.feederNumber === item.feederNumber && s.status === "reject");
+      const rejectScan = session.scans.find((s) => sameFeederNumber(s.feederNumber, item.feederNumber) && s.status === "reject");
       feederStatusMap[item.feederNumber] = rejectScan ? "reject" : "pending";
     }
   });
@@ -1866,6 +1890,7 @@ export default function SessionActive() {
                           placeholder="SCAN FEEDER"
                           autoComplete="off"
                           autoFocus
+                          disabled={!!handoverGivenAway}
                           className="text-center text-xl lg:text-2xl h-12 lg:h-14 font-mono tracking-widest"
                         />
                       </div>
@@ -1878,6 +1903,7 @@ export default function SessionActive() {
                           onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); freeLotRef.current?.focus(); } }}
                           placeholder="SCAN MPN / ID"
                           autoComplete="off"
+                          disabled={!!handoverGivenAway}
                           className="text-center text-xl lg:text-2xl h-12 lg:h-14 font-mono tracking-widest"
                         />
                       </div>
@@ -1890,6 +1916,7 @@ export default function SessionActive() {
                           onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void handleFreeScanAccept(); } }}
                           placeholder="SCAN LOT (ENTER = ACCEPT)"
                           autoComplete="off"
+                          disabled={!!handoverGivenAway}
                           className="text-center text-xl lg:text-2xl h-12 lg:h-14 font-mono tracking-widest"
                         />
                       </div>
@@ -1898,7 +1925,7 @@ export default function SessionActive() {
                     <Button
                       className="w-full h-12 font-black tracking-widest"
                       onClick={() => handleFreeScanAccept()}
-                      disabled={!freeFeeder.trim() || freeSubmitting}
+                      disabled={!freeFeeder.trim() || freeSubmitting || !!handoverGivenAway}
                     >
                       {freeSubmitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                       ✓ ACCEPT & RECORD

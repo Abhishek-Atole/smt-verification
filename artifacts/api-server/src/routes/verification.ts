@@ -23,6 +23,7 @@ import { formatSmtSessionId } from "../lib/session-id";
 import { findEarlierUnfinished } from "./session-guards";
 import { parsePagination, paginate } from "../lib/pagination";
 import { isUniqueViolation } from "../lib/dbErrors";
+import { normalizeFeederNumber, sqlFeederExpr } from "../lib/feederNumber";
 import {
   attachActor,
   requireOperatorSessionOwnership,
@@ -127,8 +128,11 @@ async function getEnrichedScansForSession(sessionId: string, limit?: number) {
       );
 
     for (const item of bomItems) {
-      if (!bomMap.has(item.feederNumber)) {
-        bomMap.set(item.feederNumber, {
+      // Keyed by the NORMALISED feeder number, and looked up the same way below — a map keyed by
+      // the raw spelling misses every scan whose formatting differs from a restyled BOM item.
+      const itemKey = normalizeFeederNumber(item.feederNumber);
+      if (itemKey && !bomMap.has(itemKey)) {
+        bomMap.set(itemKey, {
           internalPartNumber: item.internalPartNumber,
           mpn1: item.mpn1,
           mpn2: item.mpn2,
@@ -154,7 +158,7 @@ async function getEnrichedScansForSession(sessionId: string, limit?: number) {
   }
 
   const enrichedScans = scans.map((scan) => {
-    const bom = bomMap.get(scan.feederNumber) ?? null;
+    const bom = bomMap.get(normalizeFeederNumber(scan.feederNumber)) ?? null;
     return {
       ...scan,
       approvedBy: scan.matchedField === "manual_override" ? scan.matchedMake : null,
@@ -590,7 +594,7 @@ router.post("/verification/scan", requireOperatorSessionOwnership, async (req: A
         .where(
           and(
             eq(feederScansTable.sessionId, sessionId),
-            eq(feederScansTable.feederNumber, feederNumber),
+            eq(sqlFeederExpr(feederScansTable.feederNumber), normalizeFeederNumber(feederNumber)),
             eq(feederScansTable.scannedValue, scannedValue),
           ),
         )
@@ -749,7 +753,7 @@ router.post("/verification/check-feeder", attachActor, async (req: AuthRequest, 
     const existingScan = await db.query.feederScansTable.findFirst({
       where: and(
         eq(feederScansTable.sessionId, sessionId),
-        eq(feederScansTable.feederNumber, feederNumber),
+        eq(sqlFeederExpr(feederScansTable.feederNumber), normalizeFeederNumber(feederNumber)),
         eq(feederScansTable.status, "verified")
       ),
     });
@@ -767,7 +771,7 @@ router.post("/verification/check-feeder", attachActor, async (req: AuthRequest, 
     const bomItem = await db.query.bomItemsTable.findFirst({
       where: and(
         eq(bomItemsTable.bomId, session.bomId),
-        eq(bomItemsTable.feederNumber, feederNumber)
+        eq(sqlFeederExpr(bomItemsTable.feederNumber), normalizeFeederNumber(feederNumber))
       ),
     });
 
@@ -839,7 +843,7 @@ router.post("/verification/validate-mpn", attachActor, async (req: AuthRequest, 
     const bomItem = await db.query.bomItemsTable.findFirst({
       where: and(
         eq(bomItemsTable.bomId, session.bomId),
-        eq(bomItemsTable.feederNumber, feederNumber)
+        eq(sqlFeederExpr(bomItemsTable.feederNumber), normalizeFeederNumber(feederNumber))
       ),
     });
 
@@ -1614,10 +1618,10 @@ router.get(
             )
         : [];
 
-      const bomMap = new Map(bomItems.map((b) => [b.feederNumber, b]));
+      const bomMap = new Map(bomItems.map((b) => [normalizeFeederNumber(b.feederNumber), b]));
       const enrichedScans = scans.map((scan) => ({
         ...scan,
-        expected: bomMap.get(scan.feederNumber) ?? null,
+        expected: bomMap.get(normalizeFeederNumber(scan.feederNumber)) ?? null,
       }));
 
       // Part C2: splice verification summary for the QA UI.
@@ -2060,7 +2064,7 @@ router.post(
         .where(
           and(
             eq(bomItemsTable.bomId, session.bomId),
-            eq(bomItemsTable.feederNumber, feederNumber),
+            eq(sqlFeederExpr(bomItemsTable.feederNumber), normalizeFeederNumber(feederNumber)),
           ),
         );
 
@@ -2148,7 +2152,7 @@ router.post(
           .where(
             and(
               eq(scanRecordsTable.sessionId, numericId),
-              eq(scanRecordsTable.feederNumber, feederNumber),
+              eq(sqlFeederExpr(scanRecordsTable.feederNumber), normalizeFeederNumber(feederNumber)),
             ),
           )
           .returning();
@@ -2165,7 +2169,7 @@ router.post(
           .where(
             and(
               eq(feederScansTable.sessionId, sessionId),
-              eq(feederScansTable.feederNumber, feederNumber),
+              eq(sqlFeederExpr(feederScansTable.feederNumber), normalizeFeederNumber(feederNumber)),
             ),
           )
           .returning();
@@ -2511,9 +2515,9 @@ router.get(
             )
         : [];
 
-      const bomMap = new Map(bomItems.map((b) => [b.feederNumber, b]));
+      const bomMap = new Map(bomItems.map((b) => [normalizeFeederNumber(b.feederNumber), b]));
       const discrepancyItems = failedScans.map((scan) => {
-        const bom = bomMap.get(scan.feederNumber);
+        const bom = bomMap.get(normalizeFeederNumber(scan.feederNumber));
         return {
           feederNumber: scan.feederNumber,
           expectedMpn: bom?.mpn1 ?? "",
@@ -2771,8 +2775,15 @@ router.get(
           initiatedAt: changeoverOperatorsTable.addedAt,
           status: changeoverOperatorsTable.status,
           notes: changeoverOperatorsTable.notes,
+          // What the outgoing operator's shift produced. The incoming operator is being asked to
+          // continue a changeover — this is the context they need to accept it knowingly.
+          productionQty: changeoverOperatorsTable.productionQty,
           fromOperatorName: usersTable.name,
           sessionStatus: sessionsTable.status,
+          // Spec 4.4 asks the login popup to name the line and the changeover, so the operator
+          // being asked to take it on can tell WHICH job this is without opening it.
+          lineName: sessionsTable.lineName,
+          panelName: sessionsTable.panelName,
         })
         .from(changeoverOperatorsTable)
         .leftJoin(usersTable, eq(changeoverOperatorsTable.fromOperatorId, usersTable.id))
@@ -2819,6 +2830,22 @@ router.post(
         return;
       }
 
+      // Spec 4.5: continuing a changeover means naming the supervisor and QA you are
+      // continuing UNDER. Both required, validated before the lookup so a half-filled form is
+      // refused without touching the database.
+      //
+      // These are the CONTINUATION record and are stored on the handover row, not written over
+      // sessions.supervisor_name / qa_name — those stay the creation-time record every existing
+      // report reads, and overwriting them at each handover would lose who started it.
+      const supervisorName = String(req.body?.supervisorName ?? "").trim();
+      const qaName = String(req.body?.qaName ?? "").trim();
+      if (!supervisorName || !qaName) {
+        res.status(400).json({
+          error: "supervisorName and qaName are both required to accept a handover.",
+        });
+        return;
+      }
+
       // Keyed on (sessionId, actor) — only the designated incoming operator has
       // a pending row, so this lookup is also the authorization check.
       const [pending] = await db
@@ -2841,7 +2868,7 @@ router.post(
       await db.transaction(async (tx) => {
         await tx
           .update(changeoverOperatorsTable)
-          .set({ status: "accepted", acceptedAt: now })
+          .set({ status: "accepted", acceptedAt: now, supervisorName, qaName })
           .where(eq(changeoverOperatorsTable.id, pending.id));
 
         // Accepting is the moment the handover takes effect, so it is also the moment the

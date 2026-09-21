@@ -150,6 +150,9 @@ export function HandoverModal({
   const [toOperatorId, setToOperatorId] = useState("");
   const [toSupervisorId, setToSupervisorId] = useState("");
   const [notes, setNotes] = useState("");
+  // What THIS shift produced. Required, and kept as a string so an empty box stays empty rather
+  // than becoming 0 the moment it is touched.
+  const [productionQty, setProductionQty] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [fetching, setFetching] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -203,6 +206,14 @@ export function HandoverModal({
       setError("Session ID is missing");
       return;
     }
+    // Same rule the server enforces, said before the round-trip. Whole numbers only, and 0 is a
+    // real answer (a shift that produced nothing) — but a BLANK is not, since a skipped question
+    // and a genuine zero must not look alike in the report.
+    const qty = productionQty.trim();
+    if (!/^\d+$/.test(qty)) {
+      setError("Enter the quantity this shift produced (a whole number — 0 if none).");
+      return;
+    }
 
     setSubmitting(true);
     setError(null);
@@ -218,6 +229,7 @@ export function HandoverModal({
             toOperatorId,
             toSupervisorId: toSupervisorId || undefined,
             notes: notes.trim() || undefined,
+            productionQty: Number(productionQty.trim()),
           }),
         },
       );
@@ -278,6 +290,26 @@ export function HandoverModal({
               />
 
               <div className="space-y-2">
+                <Label htmlFor="handover-production">Production this shift *</Label>
+                <Input
+                  id="handover-production"
+                  type="number"
+                  min={0}
+                  step={1}
+                  inputMode="numeric"
+                  value={productionQty}
+                  onChange={(e) => setProductionQty(e.target.value)}
+                  placeholder="e.g. 1200"
+                  disabled={submitting}
+                  autoComplete="off"
+                />
+                <p className="text-xs text-muted-foreground">
+                  What YOUR shift produced — not the running total. The next shift records its own
+                  and the changeover total is the sum.
+                </p>
+              </div>
+
+              <div className="space-y-2">
                 <Label htmlFor="handover-notes">Notes</Label>
                 <Input
                   id="handover-notes"
@@ -308,7 +340,7 @@ export function HandoverModal({
           </Button>
           <Button
             onClick={handleSubmit}
-            disabled={submitting || !toOperatorId || fetching}
+            disabled={submitting || !toOperatorId || !productionQty.trim() || fetching}
           >
             {submitting && (
               <Loader2 className="mr-2 h-4 w-4 animate-spin" />

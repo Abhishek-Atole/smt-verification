@@ -6,6 +6,7 @@ import {
 } from "@workspace/db/schema";
 import { eq, and } from "drizzle-orm";
 import { logger } from "../lib/logger";
+import { normalizeFeederNumber, sqlFeederExpr } from "../lib/feederNumber";
 
 /**
  * Scan validation status enumeration
@@ -184,7 +185,7 @@ export class ScanValidationPipeline {
       .where(
         and(
           eq(bomItemsTable.bomId, bomId),
-          eq(bomItemsTable.feederNumber, feederNumber)
+          eq(sqlFeederExpr(bomItemsTable.feederNumber), normalizeFeederNumber(feederNumber))
         )
       );
 

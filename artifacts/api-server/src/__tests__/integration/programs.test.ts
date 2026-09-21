@@ -190,6 +190,24 @@ describe.runIf(runIntegration)("machine programs — filtering and enforcement",
     expect(res.body.programs).toEqual([]);
   });
 
+  test("a malformed filter is refused instead of silently returning everything", async () => {
+    // `?machineId=abc` used to coerce to NaN, fail the Number.isInteger guard, and drop BOTH
+    // filters — returning every machine's programs, which is exactly the cross-line leak the
+    // test above exists to prevent. A present-but-invalid filter has to fail loud.
+    const badMachine = await request(app).get("/api/programs?machineId=abc").set("Cookie", supervisorCookie);
+    expect(badMachine.status).toBe(400);
+    expect(String(badMachine.body.error)).toMatch(/machineId must be a positive integer/i);
+
+    const badLine = await request(app).get("/api/programs?lineId=0").set("Cookie", supervisorCookie);
+    expect(badLine.status).toBe(400);
+    expect(String(badLine.body.error)).toMatch(/lineId must be a positive integer/i);
+
+    // An OMITTED filter is still no filter, not an error.
+    const unfiltered = await request(app).get("/api/programs").set("Cookie", supervisorCookie);
+    expect(unfiltered.status).toBe(200);
+    expect(unfiltered.body.programs.map((p: { id: string }) => p.id)).toContain(programA);
+  });
+
   test("a program from another machine is refused", async () => {
     const res = await startChangeover(await newSupervisor("PG Sup Blocked"), programB);
     expect(res.status).toBe(409);

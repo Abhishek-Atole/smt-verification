@@ -1,7 +1,7 @@
 import { Router, type IRouter, type Response } from "express";
 import { db } from "@workspace/db";
-import { approversTable, masterListsTable, lineMachinesTable } from "@workspace/db/schema";
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { approversTable, bomsTable, masterListsTable, lineMachinesTable } from "@workspace/db/schema";
+import { and, asc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { attachActor, requireRole, type AuthRequest } from "../middleware/auth";
 import { auditLog } from "../lib/auditLogger";
 
@@ -76,7 +76,17 @@ router.put(
       res.status(400).json({ error: "machineIds must be an array" });
       return;
     }
-    const machineIds = Array.from(new Set(raw.map(Number).filter((n) => Number.isInteger(n) && n > 0)));
+    // Reject a bad entry rather than dropping it. These used to be filtered out silently, so a
+    // malformed id quietly shrank the line's roster — and a body of nothing but garbage emptied
+    // it, which now blocks every changeover on that line. An empty array is still a valid
+    // "clear the roster"; only a value that could never be an id is an error.
+    const parsed = raw.map(Number);
+    const bad = raw.filter((_, i) => !Number.isInteger(parsed[i]) || parsed[i] <= 0);
+    if (bad.length > 0) {
+      res.status(400).json({ error: `machineIds must be positive integers; got: ${bad.map(String).join(", ")}` });
+      return;
+    }
+    const machineIds = Array.from(new Set(parsed));
 
     const [line] = await db
       .select({ id: approversTable.id, name: approversTable.name })
@@ -105,6 +115,7 @@ router.put(
       .from(lineMachinesTable)
       .where(eq(lineMachinesTable.lineId, lineId));
 
+    let clearedBomIds: number[] = [];
     await db.transaction(async (tx) => {
       // Clear this line, then claim the requested machines from wherever they were — the
       // delete here and the one below together are what make it a move, not a duplicate.
@@ -113,6 +124,35 @@ router.put(
         await tx.delete(lineMachinesTable).where(eq(lineMachinesTable.machineId, machineId));
         await tx.insert(lineMachinesTable).values({ lineId, machineId });
       }
+
+      // The move can strand BOMs: one tagged with this line and the machine that just left
+      // now names a pairing the roster no longer contains, and validateLineMachine refuses
+      // to re-create it — so the BOM sits in a state the API calls invalid. Untag every BOM
+      // whose line+machine is not backed by a live roster row. Both columns go together,
+      // because the API treats line and machine as all-or-nothing.
+      //
+      // Unconditional, including locked/held and soft-deleted BOMs. This is referential
+      // cleanup, not a content edit: assertBomEditable guards what parts go on a board, and
+      // an assignment is planning data — the same distinction the /assignment route
+      // documents. A BOM left holding an unreproducible pairing is the worse outcome.
+      //
+      // In the same transaction on purpose: outside it, a concurrent POST /sessions could
+      // read a roster that agrees with a BOM tag the move is about to invalidate.
+      const cleared = await tx
+        .update(bomsTable)
+        .set({ lineId: null, machineId: null })
+        .where(
+          and(
+            isNotNull(bomsTable.lineId),
+            sql`NOT EXISTS (
+              SELECT 1 FROM ${lineMachinesTable} lm
+              WHERE lm.line_id = ${bomsTable.lineId}
+                AND lm.machine_id = ${bomsTable.machineId}
+            )`,
+          ),
+        )
+        .returning({ id: bomsTable.id });
+      clearedBomIds = cleared.map((c) => c.id);
     });
 
     // Same chained-audit helper the other configuration changes use
@@ -121,7 +161,9 @@ router.put(
     await auditLog({
       event: "LINE_MACHINES_UPDATED",
       operatorId: req.actor!.id,
-      detail: `line=${line.name} machines=[${before.map((b) => b.machineId).join(",")}] -> [${machineIds.join(",")}]`,
+      detail: `line=${line.name} machines=[${before.map((b) => b.machineId).join(",")}] -> [${machineIds.join(",")}]${
+        clearedBomIds.length > 0 ? ` cleared BOM line/machine on boms=[${clearedBomIds.join(",")}]` : ""
+      }`,
       ip: req.ip,
     });
 

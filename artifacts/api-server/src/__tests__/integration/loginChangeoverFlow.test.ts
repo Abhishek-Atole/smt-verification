@@ -24,7 +24,7 @@ describe.runIf(runIntegration)("login + changeover integration", () => {
 
       const { default: app } = await import('./src/app.ts');
       const { db } = await import('@workspace/db');
-      const { usersTable, bomsTable, changeoverSessionsTable } = await import('@workspace/db/schema');
+      const { usersTable, bomsTable, changeoverSessionsTable, loginEventsTable } = await import('@workspace/db/schema');
 
       const employeeId = 'EMP' + Date.now();
       const password = 'testpass';
@@ -82,6 +82,12 @@ describe.runIf(runIntegration)("login + changeover integration", () => {
       } finally {
         await db.delete(changeoverSessionsTable).where(eq(changeoverSessionsTable.bomId, bom.id));
         await db.delete(bomsTable).where(eq(bomsTable.id, bom.id));
+        // The operator logged in above, so they have login_events rows. Those must go first:
+        // the FK is RESTRICT by design — DELETE /api/admin/users/:id catches the violation and
+        // answers 409 "disable instead" — so a user with login history cannot simply be removed.
+        // (This cleanup used to rely on the constraint being SET NULL, which was the schema
+        // disagreeing with every deployed database.)
+        await db.delete(loginEventsTable).where(eq(loginEventsTable.userId, operator.id));
         await db.delete(usersTable).where(eq(usersTable.id, operator.id));
       }
     `;

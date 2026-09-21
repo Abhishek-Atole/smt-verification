@@ -27,6 +27,7 @@ import { SessionProvider } from "@/context/session-context";
 import { ThemeProvider } from "@/components/theme-provider";
 import { NotificationProvider } from "@/components/NotificationSystem";
 import { NotificationFeedListener } from "@/components/NotificationFeedListener";
+import { HandoverLoginPrompt } from "@/components/HandoverLoginPrompt";
 import { IndicationLight } from "@/components/IndicationLight";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { appConfig } from "@/lib/appConfig";
@@ -150,6 +151,7 @@ function Router() {
         {loading ? null : user ? (
           <AppShell>
             <NotificationFeedListener />
+            <HandoverLoginPrompt />
             <IndicationLight />
             <Layout>
               <Switch>

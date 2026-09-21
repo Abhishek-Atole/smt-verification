@@ -183,7 +183,11 @@ describe.runIf(runIntegration)("deviation components — raise, approve, and the
       .set("Cookie", qaCookie)
       .set("X-Requested-With", csrf)
       .send({ status: "completed" });
-    expect(String(closed.body.error ?? "")).not.toMatch(/deviation/i);
+    // The gate is clear now — the changeover closes. Asserted as the response CONTRACT rather
+    // than by the absence of an error string: `not.toMatch(/deviation/i)` passed on any body
+    // that happened not to mention deviations, including a 500 or an unrelated failure.
+    expect(closed.status).toBe(200);
+    expect(closed.body.status).toBe("completed");
 
     // A fresh rejection still blocks.
     const other = await makeSession();
@@ -201,8 +205,9 @@ describe.runIf(runIntegration)("deviation components — raise, approve, and the
       .set("X-Requested-With", csrf)
       .send({ status: "completed" });
     // Rejected is no longer "pending", so it does not block closure — but the record and
-    // its reasoning survive for the report.
-    expect(String(stillBlocked.body.error ?? "")).not.toMatch(/awaiting QA approval/i);
+    // its reasoning survive for the report. Same reasoning as above: assert the contract.
+    expect(stillBlocked.status).toBe(200);
+    expect(stillBlocked.body.status).toBe("completed");
   });
 
   test("an operator cannot approve a deviation", async () => {
@@ -234,5 +239,50 @@ describe.runIf(runIntegration)("deviation components — raise, approve, and the
       .set("X-Requested-With", csrf)
       .send({});
     expect(again.status).toBe(409);
+  });
+
+  test("two simultaneous decisions cannot both land", async () => {
+    // decide() reads the row, checks qaStatus, then updates — a check-then-act. The WHERE now
+    // carries qaStatus='pending' so the update is its own compare-and-set, and a losing request
+    // returns before the audit entry and the notification.
+    //
+    // This pins the INVARIANT (exactly one decision wins, and the stored record is the winner's)
+    // rather than the mechanism: with two concurrent requests the interleaving is not guaranteed,
+    // so it cannot reliably fail against the old code. What it does catch is any regression where
+    // both requests succeed and the second overwrites the first.
+    const sessionId = await makeSession();
+    const raised = await raise(sessionId, operatorCookie);
+    const deviationId = raised.body.deviation.id;
+
+    const [approve, reject] = await Promise.all([
+      request(app)
+        .post(`/api/deviations/${deviationId}/approve`)
+        .set("Cookie", qaCookie)
+        .set("X-Requested-With", csrf)
+        .send({ remarks: "race approve" }),
+      request(app)
+        .post(`/api/deviations/${deviationId}/reject`)
+        .set("Cookie", qaCookie)
+        .set("X-Requested-With", csrf)
+        .send({ remarks: "race reject" }),
+    ]);
+
+    // Exactly one wins and exactly one is refused — never two 200s.
+    expect([approve.status, reject.status].sort()).toEqual([200, 409]);
+
+    // ...and what is stored is the WINNER's decision, remarks included. If the loser had been
+    // allowed to write, these would carry the wrong pair.
+    const winner =
+      approve.status === 200
+        ? { status: "approved", remarks: "race approve" }
+        : { status: "rejected", remarks: "race reject" };
+
+    const [row] = await db
+      .select({ qaStatus: componentDeviationsTable.qaStatus, qaRemarks: componentDeviationsTable.qaRemarks })
+      .from(componentDeviationsTable)
+      .where(inArray(componentDeviationsTable.id, [deviationId]));
+
+    expect(row?.qaStatus).toBe(winner.status);
+    expect(row?.qaRemarks).toBe(winner.remarks);
   });
 });

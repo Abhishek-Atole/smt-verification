@@ -3,6 +3,7 @@ import { useListSessions, useListBoms, useGetAnalyticsOverview, getGetAnalyticsO
 import { Link } from "wouter";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { HandoverAcceptDialog, type PendingHandover } from "@/components/HandoverAcceptDialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -75,7 +76,13 @@ export default function Dashboard() {
     fromOperatorName: string | null;
     initiatedAt: string;
     notes: string | null;
+    // What the outgoing shift produced — context for the person being asked to continue it.
+    productionQty: number | null;
   }>>([]);
+  // Which handover the accept dialog is open for. The form itself lives in
+  // HandoverAcceptDialog, shared with the login popup (spec 4.4) so the supervisor/QA rule cannot
+  // drift between the two places a handover can be accepted from.
+  const [acceptTarget, setAcceptTarget] = useState<PendingHandover | null>(null);
   const [showRealTimeDashboard, setShowRealTimeDashboard] = useState(false);
   const [showAnalyticsDashboard, setShowAnalyticsDashboard] = useState(false);
   const [sessionIdForRealTime, setSessionIdForRealTime] = useState<string | null>(null);
@@ -262,22 +269,6 @@ export default function Dashboard() {
     frameId = requestAnimationFrame(updateElapsed);
     return () => cancelAnimationFrame(frameId);
   }, [deletingSessionId, deleteSessionMutation.isPending]);
-
-  const acceptHandover = async (handoverId: number, sessionId: number) => {
-    try {
-      const res = await fetch(`/api/verification/handover/${sessionId}/accept`, {
-        method: "POST",
-        credentials: "include",
-      });
-      if (res.ok) {
-        setPendingHandovers((prev) => prev.filter((h) => h.id !== handoverId));
-        // Accepting grants session access, so the scoped session lists change.
-        queryClient.invalidateQueries({ queryKey: getListSessionsQueryKey() });
-      }
-    } catch {
-      // Silently fail
-    }
-  };
 
   const rejectHandover = async (handoverId: number, sessionId: number) => {
     try {
@@ -510,6 +501,12 @@ export default function Dashboard() {
                         From: {ho.fromOperatorName ?? "Unknown"} &middot;{" "}
                         {new Date(ho.initiatedAt).toLocaleString()}
                       </p>
+                      {ho.productionQty != null && (
+                        <p className="text-xs text-muted-foreground mt-1">
+                          Production this shift:{" "}
+                          <span className="font-semibold text-foreground">{ho.productionQty}</span>
+                        </p>
+                      )}
                       {ho.notes && (
                         <p className="text-xs text-muted-foreground mt-1 italic truncate">{ho.notes}</p>
                       )}
@@ -518,7 +515,7 @@ export default function Dashboard() {
                       <Button
                         size="sm"
                         className="h-8 px-3 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white"
-                        onClick={() => acceptHandover(ho.id, ho.sessionId)}
+                        onClick={() => setAcceptTarget(ho)}
                       >
                         Accept
                       </Button>
@@ -535,6 +532,15 @@ export default function Dashboard() {
                 ))}
               </div>
             )}
+
+            {/* Spec 4.5 — the accept form, shared with the login popup (4.4). */}
+            <HandoverAcceptDialog
+              handover={acceptTarget}
+              onOpenChange={(open) => {
+                if (!open) setAcceptTarget(null);
+              }}
+              onAccepted={(h) => setPendingHandovers((prev) => prev.filter((x) => x.id !== h.id))}
+            />
 
             {activeSessions.length > 0 && (
               <div className="space-y-3 sm:space-y-4">

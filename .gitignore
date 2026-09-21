@@ -235,3 +235,11 @@ update-client-v*.sh
 
 # Stale compiled twins accidentally committed under the TS source tree
 artifacts/api-server/src/**/*.js
+
+# Local agent tooling and generated indexes (dev-only; never ship)
+graphify-out/
+.claude/
+.agents/
+
+# Local copies of client backups — kept off-repo on purpose
+backups/client-pre-upgrade-*/

@@ -1,6 +1,7 @@
 import { Router, type IRouter } from "express";
 import { db } from "@workspace/db";
 import { sessionsTable, scanRecordsTable, bomItemsTable, bomsTable } from "@workspace/db/schema";
+import { normalizeFeederNumber } from "../lib/feederNumber";
 import { eq, sql, and, gte } from "drizzle-orm";
 import { attachActor, requireRole, type AuthRequest } from "../middleware/auth";
 
@@ -81,7 +82,11 @@ router.get("/analytics/pareto", requireRole("qa", "supervisor", "admin"), async 
     >();
 
     for (const scan of rejectScans) {
-      const key = scan.feederNumber;
+      // Grouped by the NORMALISED feeder number, so one physical feeder restyled from "FL-32" to
+      // "FL32" does not appear as two separate rows across sessions. The displayed spelling is
+      // the first one seen.
+      const key = normalizeFeederNumber(scan.feederNumber);
+      if (!key) continue;
       if (!counts.has(key)) {
         counts.set(key, {
           feederNumber: scan.feederNumber,

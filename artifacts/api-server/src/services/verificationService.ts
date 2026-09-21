@@ -1,6 +1,7 @@
 import { db } from "@workspace/db";
 import { bomItemsTable, changeoverSessionsTable, feederScansTable } from "@workspace/db/schema";
 import { and, eq, isNull, sql } from "drizzle-orm";
+import { normalizeFeederNumber, sqlFeederExpr } from "../lib/feederNumber";
 
 export type VerifyMatchedField = "internalPartNumber" | "mpn1" | "mpn2" | "mpn3" | "mpn4" | "mpn5" | "mpn6" | "mpn7" | "mpn8";
 export type VerifyErrorCode = "FEEDER_NOT_FOUND" | "COMPONENT_MISMATCH" | "ALREADY_SCANNED";
@@ -227,7 +228,7 @@ export async function verifyFeederScan(
     .where(
       and(
         eq(bomItemsTable.bomId, session.bomId),
-        eq(bomItemsTable.feederNumber, normalizedFeederNumber),
+        eq(sqlFeederExpr(bomItemsTable.feederNumber), normalizeFeederNumber(normalizedFeederNumber)),
       ),
     );
 
@@ -252,7 +253,7 @@ export async function verifyFeederScan(
     .where(
       and(
         eq(feederScansTable.sessionId, sessionId),
-        eq(feederScansTable.feederNumber, normalizedFeederNumber),
+        eq(sqlFeederExpr(feederScansTable.feederNumber), normalizeFeederNumber(normalizedFeederNumber)),
         eq(feederScansTable.status, "verified"),
       ),
     )
