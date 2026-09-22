@@ -52,6 +52,7 @@ export function Layout({ children }: { children: ReactNode }) {
     { href: "/feeder/sessions/new", label: "New Session", icon: PlusSquare, roles: ["supervisor", "operator", "qa", "admin"] },
     { href: "/feeder/sessions/active", label: "Active Sessions", icon: Play, roles: ["supervisor", "operator", "qa", "admin"] },
     { href: "/feeder/qa-queue", label: "QA Queue", icon: ShieldCheck, roles: ["qa", "supervisor"] },
+    { href: "/feeder/deviations", label: "Deviations", icon: MessageSquareWarning, roles: ["qa", "supervisor", "admin"] },
     { href: "/feeder/qa-rejections", label: "QA Rejections", icon: ShieldAlert, roles: ["qa", "supervisor", "admin"] },
     { href: "/feeder/bypass-tracking", label: "Bypass Tracking", icon: GitBranch, roles: ["qa", "supervisor", "admin"] },
     { href: "/feeder/monitoring", label: "Monitoring & Audit", icon: Activity, roles: ["admin"] },

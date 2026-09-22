@@ -44,7 +44,7 @@ import type { FeederScan, SplicingRecord } from "@/types";
 import { AppLogo } from "@/components/AppLogo";
 import { buildCandidates, normalizeMpn } from "@/utils/mpnUtils";
 import { compareBomOrder, pickNextLegacyFeeder } from "@/utils/bomOrder";
-import { sameFeederNumber } from "@/utils/feederNumber";
+import { normalizeFeederNumber, sameFeederNumber } from "@/utils/feederNumber";
 import { logger } from "@/lib/logger";
 import { ACCEPT_TOKEN, isAcceptToken } from "@/lib/accept-token";
 import { registerScanResult, resetStrikes, signalError, signalSuccess } from "@/utils/indication";
@@ -317,6 +317,70 @@ export default function SessionActive() {
     enabled: isValidSessionId,
   });
 
+  // Deviations raised on this changeover. The session detail response does not carry them, so
+  // this is its own fetch. It drives the "deviation raised" marking on the feeder rows, and the
+  // modal invalidates it on success so the marking appears without a reload.
+  const { data: deviationList, refetch: refetchDeviations } = useQuery({
+    queryKey: ["session-deviations", sessionId],
+    queryFn: async () => {
+      const response = await fetch(`/api/sessions/${sessionId}/deviations`, {
+        credentials: "include",
+      });
+      if (!response.ok) throw new Error("Failed to load deviations");
+      return (await response.json()) as {
+        deviations: Array<{
+          id: string;
+          feederNumber: string;
+          standardComponent: string | null;
+          deviationComponent: string;
+          reason: string;
+          remarks: string | null;
+          referenceNumber: string | null;
+          qaStatus: string;
+          raisedByName: string | null;
+        }>;
+      };
+    },
+    enabled: isValidSessionId,
+    // QA approves in their own browser. Without this the feeder rows kept saying "pending" after
+    // the decision had landed, and the operator had no way to tell short of a reload. 15s is the
+    // interval the notification bell already uses on every screen — same cost, one small query.
+    refetchInterval: 15_000,
+  });
+
+  // Keyed the same way every other feeder comparison is, so a deviation raised against
+  // "ysmf-135" still marks the row the BOM writes as "YSMF135".
+  const deviationsByFeeder = useMemo(() => {
+    const byFeeder = new Map<string, NonNullable<typeof deviationList>["deviations"][number]>();
+    for (const d of deviationList?.deviations ?? []) {
+      byFeeder.set(normalizeFeederNumber(d.feederNumber), d);
+    }
+    return byFeeder;
+  }, [deviationList]);
+
+  // QA decides in their own browser, so the cached list can be minutes stale by the time the
+  // operator scans the part again. Refetched at the moment of a mismatch — the only moment the
+  // answer matters — rather than polled, which would keep the scanner waiting on every scan.
+  //
+  // APPROVED only. A pending deviation must not carry a part (the changeover's closure gate
+  // depends on it still being undecided), and a rejected one must not either — that is the
+  // whole point of the decision.
+  const findApprovedDeviationFor = useCallback(
+    async (scanned: string, feeder: string) => {
+      const fresh = await refetchDeviations();
+      const feederKey = normalizeFeederNumber(feeder);
+      return (
+        (fresh.data?.deviations ?? []).find(
+          (d) =>
+            d.qaStatus === "approved" &&
+            normalizeFeederNumber(d.feederNumber) === feederKey &&
+            normalizeMpn(d.deviationComponent) === normalizeMpn(scanned),
+        ) ?? null
+      );
+    },
+    [refetchDeviations],
+  );
+
   const scanFeeder = useScanFeeder();
   const updateSession = useUpdateSession();
 
@@ -454,6 +518,15 @@ export default function SessionActive() {
   const [showHandoverModal, setShowHandoverModal] = useState(false);
   // Set when a scan does not match the BOM; drives the deviation dialog.
   const [deviationDraft, setDeviationDraft] = useState<{
+    feederNumber: string;
+    standardComponent: string;
+    deviationComponent: string;
+  } | null>(null);
+  // The last scan that did not match the BOM. RECORDED, not acted on: a mismatch is not
+  // automatically a substitution — the operator may simply have the wrong reel — and this
+  // used to open the deviation form on every wrong scan. The "Raise Deviation" button
+  // pre-fills from it if the operator decides a substitution is what is actually happening.
+  const [lastMismatch, setLastMismatch] = useState<{
     feederNumber: string;
     standardComponent: string;
     deviationComponent: string;
@@ -854,6 +927,31 @@ export default function SessionActive() {
         const match = candidates.find((candidate) => candidate.value === normalizedScanned);
 
         if (!match) {
+          // Before refusing it: is this the component QA approved a deviation for, on this
+          // changeover and this feeder? Then it is the expected part here, and refusing it would
+          // make the approval decorative — the operator would have to scan the BOM part anyway.
+          const approved = await findApprovedDeviationFor(
+            normalizedScanned,
+            lockedFeeder?.feederNumber ?? pendingFeeder,
+          );
+          if (approved) {
+            setInternalIdType("mpn");
+            showWarningAlert(
+              `⚠ Accepted under approved deviation — ${approved.deviationComponent} on feeder ${approved.feederNumber} (${approved.reason})`,
+              "medium",
+            );
+            resetStrikes(normalizedScanned);
+            setInternalIdInput(normalizedScanned);
+            setCaseConverted(caseConverted || rawScanned !== normalizedScanned);
+            clearScanInput();
+            const devDuration = feederScanTime ? Date.now() - feederScanTime : undefined;
+            setPendingMpnScan(normalizedScanned);
+            setPendingScanDuration(devDuration);
+            setScanStep("lot");
+            focusNextFrame(inputRef);
+            return;
+          }
+
           const expectedDisplay = candidates.map((candidate) => candidate.value).join(" | ");
           showErrorAlert(
             `MPN Mismatch for Feeder ${lockedFeeder?.feederNumber ?? pendingFeeder}. Expected: ${expectedDisplay}`,
@@ -864,10 +962,12 @@ export default function SessionActive() {
             false,
             `Component "${normalizedScanned}" rejected 3 times on feeder ${lockedFeeder?.feederNumber ?? pendingFeeder}. Verify the part or call a supervisor.`,
           );
-          // Offer the controlled alternative to a bare rejection: the operator is stood at
-          // the feeder with the part in hand, which is the only moment the reason for a
-          // substitution is worth capturing. Sending it to QA blocks closure until decided.
-          setDeviationDraft({
+          // Offer the controlled alternative to a bare rejection, but do NOT open the form:
+          // the operator is stood at the feeder with the part in hand, which is the only
+          // moment the reason for a substitution is worth capturing — and also the moment
+          // they can tell a substitution from a plain wrong reel. Record what was seen so
+          // "Raise Deviation" can pre-fill from it, and leave the decision to them.
+          setLastMismatch({
             feederNumber: lockedFeeder?.feederNumber ?? pendingFeeder,
             standardComponent: expectedDisplay,
             deviationComponent: normalizedScanned,
@@ -2121,6 +2221,29 @@ export default function SessionActive() {
                         Skip
                       </Button>
                     )}
+
+                    {/* Declaring a substitution is the operator's call, not the scanner's — a
+                        mismatch no longer opens this form on its own. Appears once a feeder is in
+                        hand (scanned, or the one a mismatch was refused on) so it pre-fills from
+                        something real and does not crowd the scan input the rest of the time. */}
+                    {(pendingFeeder || lastMismatch) && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        title="Declare a component substitution for the current feeder"
+                        className="shrink-0 h-10 sm:h-12 lg:h-14 px-3 sm:px-4 font-bold border-amber-500 text-amber-700 hover:bg-amber-50 dark:text-amber-300 dark:hover:bg-amber-950/30"
+                        disabled={!!handoverGivenAway}
+                        onClick={() =>
+                          setDeviationDraft({
+                            feederNumber: lastMismatch?.feederNumber || pendingFeeder || "",
+                            standardComponent: lastMismatch?.standardComponent || "",
+                            deviationComponent: lastMismatch?.deviationComponent || scanInput.trim(),
+                          })
+                        }
+                      >
+                        Raise Deviation
+                      </Button>
+                    )}
                   </div>
                   {scanStep === "spool" && !needsAlternateSelection && !pendingVerification && (
                     <div className="w-full space-y-1 sm:space-y-2">
@@ -2355,6 +2478,10 @@ export default function SessionActive() {
                   const status = feederStatusMap[feederNum];
                   const hasSplice = splicingRecords.some((sp) => sp.feederId === feederNum);
                   const canRescan = session.status === "active" && (status === "reject" || status === "pending");
+                  // A component on this feeder was substituted under a raised deviation. Shown on
+                  // the row because that is where the operator looks when a scan is refused, and
+                  // it is the only place a substitution is visible without opening the QA list.
+                  const deviation = deviationsByFeeder.get(normalizeFeederNumber(feederNum));
 
                   return (
                     <div key={`feeder-${feederNum}`} className="space-y-1 w-full overflow-hidden">
@@ -2374,6 +2501,29 @@ export default function SessionActive() {
                               </span>
                             )}
                             {!primary?.isAlternate && <span className="text-xs font-bold text-success px-1.5 py-0.5 bg-success/10 rounded-full shrink-0 whitespace-nowrap">PRIMARY</span>}
+                            {/* Marked as a deviation-raised component, with the full record on
+                                hover: what replaced what, why, the reference, and QA's decision. */}
+                            {deviation && (
+                              <span
+                                title={
+                                  `Deviation raised — ${deviation.deviationComponent} replacing ${deviation.standardComponent ?? "the BOM part"}` +
+                                  `\nReason: ${deviation.reason}` +
+                                  (deviation.referenceNumber ? `\nReference: ${deviation.referenceNumber}` : "") +
+                                  (deviation.remarks ? `\nRemarks: ${deviation.remarks}` : "") +
+                                  (deviation.raisedByName ? `\nRaised by: ${deviation.raisedByName}` : "") +
+                                  `\nQA: ${deviation.qaStatus}`
+                                }
+                                className={`text-xs font-bold px-1.5 py-0.5 rounded-full shrink-0 whitespace-nowrap border ${
+                                  deviation.qaStatus === "approved"
+                                    ? "bg-emerald-100 text-emerald-800 border-emerald-400 dark:bg-emerald-950/40 dark:text-emerald-300"
+                                    : deviation.qaStatus === "rejected"
+                                      ? "bg-destructive/10 text-destructive border-destructive/40"
+                                      : "bg-amber-100 text-amber-800 border-amber-400 dark:bg-amber-950/40 dark:text-amber-300"
+                                }`}
+                              >
+                                DEVIATION
+                              </span>
+                            )}
                           </div>
 
                           {/* Row 2: Part Number */}
@@ -2626,6 +2776,9 @@ export default function SessionActive() {
         deviationComponent={deviationDraft?.deviationComponent ?? ""}
         onSuccess={() => {
           queryClient.invalidateQueries({ queryKey: getGetSessionQueryKey(sessionId) });
+          // Refetch the deviation list too, so the feeder row is marked as soon as it is raised
+          // rather than on the next reload.
+          queryClient.invalidateQueries({ queryKey: ["session-deviations", sessionId] });
           showSuccessAlert("Deviation sent to QA — the changeover cannot close until they approve it.");
         }}
       />

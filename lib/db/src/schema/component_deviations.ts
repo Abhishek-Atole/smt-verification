@@ -1,4 +1,4 @@
-import { pgTable, uuid, integer, text, timestamp, index } from "drizzle-orm/pg-core";
+import { pgTable, uuid, integer, text, timestamp, index, boolean, customType } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod/v4";
 import { sessionsTable } from "./sessions";
@@ -44,6 +44,13 @@ export const componentDeviationsTable = pgTable(
     qaApproverName: text("qa_approver_name"),
     qaApprovedAt: timestamp("qa_approved_at"),
     qaRemarks: text("qa_remarks"),
+    // QA's full write-up: the nature of the deviation and what actually changed. Separate from
+    // qa_remarks, which is the short note that rides along with the approve/reject decision.
+    qaDetail: text("qa_detail"),
+    // Whether this deviation is printed in the changeover report. FALSE keeps it on the server
+    // only — the record survives, it simply does not appear in the PDF or the XLSX. Defaults
+    // TRUE so nothing existing silently disappears from a report.
+    includeInReport: boolean("include_in_report").notNull().default(true),
   },
   (table) => ({
     sessionIdx: index("component_deviations_session_idx").on(table.sessionId),
@@ -58,3 +65,46 @@ export const insertComponentDeviationSchema = createInsertSchema(componentDeviat
 
 export type ComponentDeviation = typeof componentDeviationsTable.$inferSelect;
 export type InsertComponentDeviation = z.infer<typeof insertComponentDeviationSchema>;
+
+// Postgres `bytea`. Drizzle has no first-class bytea; `pg` returns a Buffer for the column with
+// no conversion either way, so the driver type is Buffer too.
+const bytea = customType<{ data: Buffer; driverData: Buffer }>({
+  dataType() {
+    return "bytea";
+  },
+});
+
+// The deviation paperwork: a scan or photo of the signed deviation, stored with the record it
+// belongs to. Kept in the database rather than on disk on purpose — the client's tree is locked
+// to root:smt-app and a photo directory would need a permission carve-out, and anything on disk
+// is left behind by a database restore. Here it travels with the record and the backup.
+//
+// Images are re-encoded to WebP on upload (see routes/deviations.ts) so a phone photo costs a
+// fraction of its original bytes. `originalMimeType`/`originalSizeBytes` are kept so it is
+// visible what was uploaded before conversion.
+export const deviationAttachmentsTable = pgTable(
+  "deviation_attachments",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    deviationId: uuid("deviation_id")
+      .notNull()
+      .references(() => componentDeviationsTable.id, { onDelete: "cascade" }),
+
+    filename: text("filename").notNull(),
+    mimeType: text("mime_type").notNull(),
+    sizeBytes: integer("size_bytes").notNull(),
+    data: bytea("data").notNull(),
+
+    originalMimeType: text("original_mime_type"),
+    originalSizeBytes: integer("original_size_bytes"),
+
+    uploadedBy: uuid("uploaded_by").references(() => usersTable.id),
+    uploadedByName: text("uploaded_by_name"),
+    uploadedAt: timestamp("uploaded_at").defaultNow().notNull(),
+  },
+  (table) => ({
+    deviationIdx: index("deviation_attachments_deviation_idx").on(table.deviationId),
+  })
+);
+
+export type DeviationAttachment = typeof deviationAttachmentsTable.$inferSelect;

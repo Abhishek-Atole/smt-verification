@@ -1,12 +1,13 @@
-import { Router, type IRouter, type Response } from "express";
+import express, { Router, type IRouter, type Response } from "express";
 import { db } from "@workspace/db";
-import { componentDeviationsTable, sessionsTable, bomItemsTable } from "@workspace/db/schema";
+import { componentDeviationsTable, deviationAttachmentsTable, sessionsTable, bomItemsTable } from "@workspace/db/schema";
 import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { normalizeFeederNumber, sqlFeederExpr } from "../lib/feederNumber";
 import { z } from "zod";
 import { attachActor, requireRole, type AuthRequest } from "../middleware/auth";
 import { auditLog } from "../lib/auditLogger";
 import { pushNotification } from "../lib/notify";
+import { logger } from "../lib/logger";
 
 const router: IRouter = Router();
 
@@ -24,13 +25,24 @@ const raiseInput = z.object({
   feederNumber: z.string().trim().min(1, "feederNumber is required").max(50),
   deviationComponent: z.string().trim().min(1, "deviationComponent is required").max(200),
   reason: z.string().trim().min(1, "A reason is required for a deviation").max(500),
-  standardComponent: z.string().trim().max(200).optional(),
+  // 500, not 200: the client sends the feeder's whole candidate list ("MPN1 | MPN2 | ..."),
+  // which is what QA needs to see, and a real BOM row in this shop already produces 215
+  // characters. At 200 the raise was refused outright — on the longest rows only, so it read
+  // as an intermittent fault. Nothing here has a 200 limit of its own; bom_items columns are
+  // uncapped, so this is a guard against a runaway string, not a business rule.
+  standardComponent: z.string().trim().max(500).optional(),
   remarks: z.string().trim().max(1000).optional(),
   referenceNumber: z.string().trim().max(100).optional(),
 });
 
 const decisionInput = z.object({
   remarks: z.string().trim().max(1000).optional(),
+  // The write-up and the report toggle ride WITH the decision. QA forms its judgement once, and
+  // a detail that had to be saved by a separate request would be lost on the way to Approve —
+  // which is the one moment it is actually being written. PATCH /deviations/:id stays as the
+  // correction path for after the decision.
+  qaDetail: z.string().trim().max(4000).optional(),
+  includeInReport: z.boolean().optional(),
 });
 
 const statuses = ["pending", "approved", "rejected"] as const;
@@ -205,6 +217,8 @@ async function decide(req: AuthRequest, res: Response, next: "approved" | "rejec
       qaApproverName: req.actor?.name ?? null,
       qaApprovedAt: new Date(),
       qaRemarks: parsed.data.remarks ?? null,
+      ...(parsed.data.qaDetail !== undefined ? { qaDetail: parsed.data.qaDetail || null } : {}),
+      ...(parsed.data.includeInReport !== undefined ? { includeInReport: parsed.data.includeInReport } : {}),
     })
     // The pending check is IN the update, not just above it: the read at the top is a separate
     // query, so two decisions arriving together — a double-click, or two QA logins on the same
@@ -272,4 +286,210 @@ router.get("/deviations/:id", async (req: AuthRequest, res: Response) => {
 });
 
 export const DEVIATION_STATUSES = statuses;
+
+// ─── The deviation copy (the uploaded paperwork) ────────────────────────────────
+// Stored in the database, not on disk: see migration 0014 for why. Images are re-encoded to
+// WebP on upload so a phone photo costs a fraction of its bytes; nothing else the browser
+// sends (a PDF, say) is touched.
+const MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
+
+// The global JSON parser caps at 10kb, which any photo exceeds immediately, so this route
+// takes the file as a raw body instead. Scoped to the upload route only.
+const rawAttachment = express.raw({
+  type: ["image/*", "application/pdf", "application/octet-stream"],
+  limit: "8mb",
+});
+
+/** QA, supervisor or admin — the same people who may decide the deviation. */
+const mayManage = requireRole("qa", "supervisor", "admin");
+
+router.post(
+  "/deviations/:id/attachments",
+  mayManage,
+  rawAttachment,
+  async (req: AuthRequest, res: Response) => {
+    const id = String(req.params.id);
+    const body = req.body as unknown;
+
+    if (!Buffer.isBuffer(body) || body.length === 0) {
+      res.status(400).json({ error: "No file received. Send the file as the request body." });
+      return;
+    }
+    if (body.length > MAX_UPLOAD_BYTES) {
+      res.status(413).json({ error: "File is larger than 8 MB." });
+      return;
+    }
+
+    const [deviation] = await db
+      .select({ id: componentDeviationsTable.id })
+      .from(componentDeviationsTable)
+      .where(eq(componentDeviationsTable.id, id));
+    if (!deviation) {
+      res.status(404).json({ error: "Deviation not found" });
+      return;
+    }
+
+    const originalMimeType = String(req.get("content-type") ?? "application/octet-stream").split(";")[0].trim();
+    const originalSizeBytes = body.length;
+    const safeName = String(req.get("x-filename") ?? "deviation-copy").replace(/[^\w.\- ]/g, "_").slice(0, 120);
+
+    let data = body;
+    let mimeType = originalMimeType;
+    let filename = safeName;
+    let converted = false;
+
+    if (originalMimeType.startsWith("image/")) {
+      try {
+        // sharp is a NATIVE dependency, so it is imported lazily: on a machine where it failed
+        // to build, the rest of the API must keep working and the upload must still be stored.
+        // Losing the compression is a size problem; losing the API is an outage.
+        const { default: sharp } = await import("sharp");
+        data = await sharp(body)
+          .rotate() // honour EXIF orientation — phone photos are usually sideways otherwise
+          .webp({ quality: 90, effort: 4 }) // visually indistinguishable from the original
+          .toBuffer();
+        mimeType = "image/webp";
+        filename = safeName.replace(/\.[^.]+$/, "") + ".webp";
+        converted = true;
+      } catch (err) {
+        logger.warn({ err }, "WebP conversion unavailable — storing the uploaded file as-is");
+      }
+    }
+
+    const [row] = await db
+      .insert(deviationAttachmentsTable)
+      .values({
+        deviationId: id,
+        filename,
+        mimeType,
+        sizeBytes: data.length,
+        data,
+        originalMimeType,
+        originalSizeBytes,
+        uploadedBy: req.actor?.id ?? null,
+        uploadedByName: req.actor?.name ?? null,
+      })
+      .returning({
+        id: deviationAttachmentsTable.id,
+        filename: deviationAttachmentsTable.filename,
+        mimeType: deviationAttachmentsTable.mimeType,
+        sizeBytes: deviationAttachmentsTable.sizeBytes,
+        originalSizeBytes: deviationAttachmentsTable.originalSizeBytes,
+        uploadedByName: deviationAttachmentsTable.uploadedByName,
+        uploadedAt: deviationAttachmentsTable.uploadedAt,
+      });
+
+    await auditLog({
+      event: "DEVIATION_ATTACHMENT_ADDED",
+      operatorId: req.actor?.id,
+      detail:
+        `deviation=${id} file=${filename} ${originalSizeBytes}B -> ${data.length}B` +
+        (converted ? " (webp)" : " (stored as uploaded)"),
+      ip: req.ip,
+    });
+
+    res.status(201).json({ attachment: row, converted });
+  }
+);
+
+// Metadata only — the bytes are large and a list never needs them.
+router.get("/deviations/:id/attachments", async (req: AuthRequest, res: Response) => {
+  const id = String(req.params.id);
+  const rows = await db
+    .select({
+      id: deviationAttachmentsTable.id,
+      filename: deviationAttachmentsTable.filename,
+      mimeType: deviationAttachmentsTable.mimeType,
+      sizeBytes: deviationAttachmentsTable.sizeBytes,
+      originalSizeBytes: deviationAttachmentsTable.originalSizeBytes,
+      uploadedByName: deviationAttachmentsTable.uploadedByName,
+      uploadedAt: deviationAttachmentsTable.uploadedAt,
+    })
+    .from(deviationAttachmentsTable)
+    .where(eq(deviationAttachmentsTable.deviationId, id))
+    .orderBy(asc(deviationAttachmentsTable.uploadedAt));
+  res.json({ attachments: rows });
+});
+
+router.get("/deviations/:id/attachments/:attachmentId", async (req: AuthRequest, res: Response) => {
+  const id = String(req.params.id);
+  const attachmentId = String(req.params.attachmentId);
+  const [row] = await db
+    .select({ filename: deviationAttachmentsTable.filename, mimeType: deviationAttachmentsTable.mimeType, data: deviationAttachmentsTable.data })
+    .from(deviationAttachmentsTable)
+    .where(and(eq(deviationAttachmentsTable.id, attachmentId), eq(deviationAttachmentsTable.deviationId, id)));
+  if (!row) {
+    res.status(404).json({ error: "Attachment not found" });
+    return;
+  }
+  res.setHeader("Content-Type", row.mimeType);
+  res.setHeader("Content-Disposition", `inline; filename="${row.filename.replace(/"/g, "")}"`);
+  res.send(row.data);
+});
+
+router.delete("/deviations/:id/attachments/:attachmentId", mayManage, async (req: AuthRequest, res: Response) => {
+  const id = String(req.params.id);
+  const attachmentId = String(req.params.attachmentId);
+  const removed = await db
+    .delete(deviationAttachmentsTable)
+    .where(and(eq(deviationAttachmentsTable.id, attachmentId), eq(deviationAttachmentsTable.deviationId, id)))
+    .returning({ id: deviationAttachmentsTable.id });
+  if (removed.length === 0) {
+    res.status(404).json({ error: "Attachment not found" });
+    return;
+  }
+  await auditLog({
+    event: "DEVIATION_ATTACHMENT_REMOVED",
+    operatorId: req.actor?.id,
+    detail: `deviation=${id} attachment=${attachmentId}`,
+    ip: req.ip,
+  });
+  res.json({ id: attachmentId });
+});
+
+// ─── QA detail + the report toggle ──────────────────────────────────────────────
+// QA's write-up of the deviation, and whether it is printed in the changeover report. Kept
+// separate from approve/reject: a detail can be corrected after the decision, and the toggle is
+// about the REPORT, not about the deviation being valid.
+const detailInput = z.object({
+  qaDetail: z.string().trim().max(4000).optional(),
+  includeInReport: z.boolean().optional(),
+});
+
+router.patch("/deviations/:id", mayManage, async (req: AuthRequest, res: Response) => {
+  const id = String(req.params.id);
+  const parsed = detailInput.safeParse(req.body);
+  if (!parsed.success || (parsed.data.qaDetail === undefined && parsed.data.includeInReport === undefined)) {
+    res.status(400).json({ error: "Provide qaDetail, includeInReport, or both" });
+    return;
+  }
+
+  const patch: { qaDetail?: string | null; includeInReport?: boolean } = {};
+  if (parsed.data.qaDetail !== undefined) patch.qaDetail = parsed.data.qaDetail || null;
+  if (parsed.data.includeInReport !== undefined) patch.includeInReport = parsed.data.includeInReport;
+
+  const [updated] = await db
+    .update(componentDeviationsTable)
+    .set(patch)
+    .where(eq(componentDeviationsTable.id, id))
+    .returning({ id: componentDeviationsTable.id, qaDetail: componentDeviationsTable.qaDetail, includeInReport: componentDeviationsTable.includeInReport });
+
+  if (!updated) {
+    res.status(404).json({ error: "Deviation not found" });
+    return;
+  }
+
+  await auditLog({
+    event: "DEVIATION_UPDATED",
+    operatorId: req.actor?.id,
+    detail:
+      `deviation=${id}` +
+      (parsed.data.includeInReport !== undefined ? ` includeInReport=${parsed.data.includeInReport}` : "") +
+      (parsed.data.qaDetail !== undefined ? " qaDetail updated" : ""),
+    ip: req.ip,
+  });
+
+  res.json({ deviation: updated });
+});
+
 export default router;

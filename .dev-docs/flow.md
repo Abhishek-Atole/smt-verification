@@ -241,6 +241,7 @@ Other endpoints: `GET /verification/handover/operators` (the picker list), `GET 
 | QA queue / confirmation | `feeder/pages/QaQueue*.tsx` | `routes/verification.ts:1091+` |
 | Splicing | `feeder/pages/Splicing.tsx` | `routes/sessions.ts:2178+`, `:2386+` |
 | BOM CRUD / revisions | `pages/Bom*.tsx` | `routes/bom.ts`, `routes/bom-comprehensive.ts` |
+| Component deviations (raise → decide → report) | `feeder/DeviationModal.tsx`, `feeder/pages/Deviations.tsx` | `routes/deviations.ts`, report section in `routes/sessions.ts` |
 | Reports | `pages/Reports*.tsx` | `routes/reports.ts`, `services/report-service.ts` |
 
 ## 12. Not yet traced (extend this file, don't guess)
@@ -250,3 +251,5 @@ Other endpoints: `GET /verification/handover/operators` (the picker list), `GET 
 - Closure edge cases.
 - Reports, dashboards, analytics, admin portal, document control, trash/soft-delete.
 - Offline/connection-loss behaviour in the scanner client.
+- The deviation workflow end to end: raise from the scan-mismatch and splicing screens, the QA decision with
+  its write-up and attachments, and the report section. Mapped by route only — see §11.

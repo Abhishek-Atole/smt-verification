@@ -5142,3 +5142,417 @@ checkout would take that with it. Restore that one by hand if it is ever wanted 
 clean; integration **14 files / 94 passed / 5 skipped / 0 failed**. New Changeover still renders all
 four steps (Line → Machine → BOM → Supervisor & Approvers), and no client code references
 `/api/programs` any more.
+
+## v2.6.0 deployed to the client — and the update script was missing its re-lock
+
+**Deployed 2026-09-22.** Tag `v2.6.0` (commit `42ec150`, 50 files). Client
+`ucalelectronics98@192.168.10.114`, app at `/home/ucalelectronics98/smt-verification`.
+
+### The client was eight migrations behind
+
+It ran migrations **0003-0005 only**, with code from early September — while the release carries
+**0006-0013**. The previous update script's glob was `000[78]_*.sql`, which would have applied two of
+those and **silently skipped the other six** (`[ -f ] || continue` makes a missing migration a no-op).
+The shipped API queries columns those migrations add, so that would have produced a client whose API
+starts fine and fails per-request. **The glob was widened to `000[6-9]_*.sql 001[0-3]_*.sql` before
+shipping.**
+
+Pre-flight on the client's data came back clean: `programs.machine_id` was `text` with 0 rows (so
+0007's cast could not abort), `users.employee_id` already `text` (0008 was a no-op), and the three
+tables 0007 creates did not exist yet.
+
+### Backup first
+
+DB dump (2.2 MB, completion marker present, **row counts matching exactly**: 75 sessions / 452 scans
+/ 17 BOMs / 17 users) plus an app tarball (22 MB, source + `.env` + migrations). Copied **off-box** to
+`backups/client-pre-upgrade-20260922/` — a backup on the machine being upgraded is not a backup. Not
+restore-tested: the client's DB role lacks `CREATEDB`, so no scratch database could be made there.
+
+### The deploy FAILED, and the cause was a latent bug in the update script
+
+The overlay, rebuild and all eight migrations succeeded. The **service then failed to start**, in a
+restart loop:
+
+```
+Changing to the requested working directory failed: Permission denied
+Failed at step CHDIR spawning /usr/bin/node
+```
+
+The script's post-overlay step is `chown -R "$BUILD_USER":"$BUILD_USER" "$APP_DIR"` — the whole tree
+is handed to the build user so the rebuild can write — and it then **never re-locks it**.
+`lock-app-dir.sh`'s own header states the required order for an in-place upgrade — *unlock → rebuild
+→ lock* — and this script had no lock step at all. The extracted tree landed at `750`, so `smt-app`
+is "other" and is denied its own working directory.
+
+**Why it surfaced now and not before:** the failure is **umask-dependent**. This machine's root umask
+is 027, so directories extract at 750. A machine with umask 022 would produce 755, `smt-app` would
+traverse fine, and the bug would stay hidden. It also only bites on a release that actually changes
+the tree's contents.
+
+**Fixed** in `update-client-v2.6.0.sh`: a step **5d** runs `lock-app-dir.sh lock` after the migrations
+and **before the service start**, and dies loudly if the script is absent rather than leaving the
+service unable to start. (The script is gitignored by design — `.gitignore:231` — so this lives
+locally and is copied to the client out of band.)
+
+**Recovery:** the script's own trap restarted the previous build, and the canonical permissions were
+restored with `lock-app-dir.sh lock`. The service came up immediately. No data was lost — the schema
+changes are additive and the old code ignores the new columns.
+
+### Backfill
+
+The script died before its backfill step, so it was run by hand:
+`./node_modules/.bin/tsx scripts/backfill-bom-snapshots.ts --apply` from
+`artifacts/api-server`, as root with `DATABASE_URL` passed explicitly.
+
+Two things blocked it first, both worth knowing:
+
+- Running it as **`smt-app`** fails on `EACCES mkdir /home/smt-app/.cache/node/corepack/v1` — that
+  account is a system user with no home, so pnpm/corepack has nowhere to write.
+- The **root** `node_modules/.bin/tsx` does not exist; tsx lives at
+  `artifacts/api-server/node_modules/.bin/tsx`.
+
+**Result: 67 sessions snapshotted, 68 of 68 with a BOM now frozen.**
+
+### Verified after deployment
+
+| | |
+|---|---|
+| Service | active, **0 restarts**, stable |
+| App on its LAN address | `http://192.168.10.114:4000/` → 200 |
+| `/api/health` | 200 |
+| CSS / JS assets | 200 `text/css`, 200 `text/javascript` — no CORS/blank-page trap |
+| Migrations | 11 present and applied |
+| Tree | LOCKED (canonical root:smt-app) |
+| Data | intact and **growing during the deploy** — 77 sessions / 458 scans, i.e. operators were working |
+
+One incidental confirmation the new code is live in production: a session created after the deploy
+**already carried a `bom_snapshot`** before the backfill ran — the snapshot-at-creation path working
+on the shop floor.
+
+## Deviations: QA's write-up, the signed copy, and a place in the report
+
+**Built 2026-09-23.** This completes the "deviation QA detail and attachments" work. Migration `0014`, the
+schema and the routes had landed earlier in the same session; nothing consumed any of them, so the feature
+was unreachable from the screen QA actually works on. What was built here is the half that reaches the user,
+plus the report section the third column was named for.
+
+### What was dangling, precisely
+
+Three things existed with no consumer anywhere in the codebase:
+
+| Added by 0014 | Written by nothing | Read by nothing |
+|---|---|---|
+| `qa_detail` | — | — |
+| `include_in_report` | — | — |
+| `deviation_attachments` | routes only, no screen | routes only |
+
+The comment on `include_in_report` describes what it controls — *"whether the deviation is printed in the
+changeover report"* — and the report did not print deviations **at all**. `routes/sessions.ts` referenced
+`component_deviations` in exactly one place, `countPendingDeviations`, the closure gate. So the column was
+correct about a report that did not yet exist.
+
+### Decisions
+
+**1. The write-up and the toggle ride WITH the verdict.** `decisionInput` gains `qaDetail` and
+`includeInReport`, so one Approve click persists all three of the token's fields together. The alternative —
+a separate save before deciding — puts the record one forgotten click away from being lost, at the exact
+moment QA is forming the judgement it describes. The update stays a single compare-and-set on
+`qaStatus='pending'` (see "Review chunk E"), so carrying two more columns does not reopen that race.
+
+**2. `PATCH /deviations/:id` is kept, and currently has no UI caller.** Its own comment scopes it to
+corrections *after* the decision, which is a real need — the queue only ever shows pending rows, so there is
+no screen for it yet. Recorded rather than deleted: it is a deliberate API and a plausible next slice.
+
+**3. A REJECTED deviation is still printed.** The report is the record of what the changeover actually ran,
+and a substitution that was raised and refused is part of that history — dropping it would leave the one case
+a reviewer most wants to see as the only one with no trace. The QA column is the one cell rendered in colour,
+precisely so a rejection is findable on the page.
+
+**4. The section is omitted entirely when there is nothing to print** — no deviations raised, or QA ticked
+every one out. A clean changeover's PDF and XLSX are byte-for-byte what they were before this change. Same
+for the XLSX sheet: `Deviations` is added to the workbook only when it has rows, so the two-sheet workbook
+stays the default.
+
+**5. Attachments are stored as `bytea`, and images are re-encoded to WebP on upload.** The reasoning is in
+the migration header and is not repeated here. One implementation note: `sharp` is imported **lazily** inside
+the route, so a machine where the native build failed loses the compression and not the API — the upload
+still stores the original bytes. The client shows the original size alongside the stored one, so what the
+conversion saved is visible rather than assumed.
+
+### Verification
+
+| | |
+|---|---|
+| api-server typecheck | clean |
+| feeder-scanner typecheck | clean |
+| integration | **14 files / 97 passed / 5 skipped / 0 failed** (was 94 — 3 new) |
+| api-server unit | 34 files / **350 passed** / 9 skipped |
+| feeder-scanner unit | 7 files / **64 passed** |
+
+Schema applied to `smtverify_scratch` via `push-force` + `seed:users`; migration 0014 was already applied to the
+dev database `smtverification` before this work — confirmed against `information_schema` (`qa_detail`,
+`include_in_report` both present) and `to_regclass('deviation_attachments')`.
+
+**Not browser-verified.** The QA card's file picker, the WebP round trip through a real phone photo, and the
+new PDF section are the pieces that need eyes — the same gap the handover UI has.
+
+### The next update script must widen its glob
+
+`update-client-v2.6.0.sh` applies `000[6-9]_*.sql 001[0-3]_*.sql`. **`0014` is outside that pattern**, and
+`[ -f ] || continue` makes a skipped migration a silent no-op — the failure mode recorded above, where the
+client runs an API against a schema it does not have. The glob for the next release needs `001[0-9]_*.sql`.
+
+## The dev API was two days stale, and the deviation form could not be submitted
+
+**Found while testing 2026-09-23.** Two errors in the browser console, two unrelated causes. Recording both
+because the first will happen again on every dev session, and the second cost real failed submissions.
+
+### The running API was a build from 2026-09-21
+
+`systemctl status smtverify-api` showed the process started at **01:10**, `dist/index.mjs` written at
+**10:42 on 09-21** — two days and one whole feature behind the source. The systemd unit runs the **prebuilt**
+`dist`, and a `systemctl restart` does **not** rebuild it, so every route added since 09-21 was simply
+absent. The console showed it plainly:
+
+```
+GET /api/deviations/<id>/attachments -> 404
+```
+
+while the same request against source returned 200. Proven by grep rather than inference: the old bundle
+matched `sessions/:sessionId/deviations` (a pre-existing route, which is why the queue *looked* half-wired)
+and contained **zero** occurrences of `attachments`.
+
+**Fixed:** `pnpm --filter @workspace/api-server run build` then `systemctl restart smtverify-api`. Verified
+after the restart: attachments list `200 {"attachments":[]}`, upload `201` with `"converted":true` (WebP from
+a PNG probe — so `sharp` is installed and working), delete `200`, `/sessions/98/report` carrying the
+deviation, and `/report/pdf` rendering **101,941 bytes** of `application/pdf`.
+
+This is the same trap `flow.md` §1 records. The new part is that it is **silent**: nothing warns, the old
+code serves happily, and the symptom is a 404 on a route that exists in the tree.
+
+### "Using instead" was read-only, so a blank one dead-ended the form
+
+The two `400`s in the journal were **POST**s (`"method": "POST", "url": "/api/sessions/98/deviations"`), not
+the list fetch the console URL made them look like. Reproduced deliberately — the raise route refuses three
+things, all correctly:
+
+| Body | Response |
+|---|---|
+| `deviationComponent: ""` | 400 `deviationComponent is required` |
+| `feederNumber: ""` | 400 `feederNumber is required` |
+| `standardComponent` of 250 chars | 400 `String must contain at most 200 character(s)` |
+
+The operator hit the **first**. `Raise Deviation` renders when a feeder is in hand — which includes a feeder
+that has merely been *scanned*, with no mismatch — and the draft then falls back to
+`scanInput.trim()`, empty because the input is cleared after the feeder scan. The form opened with
+"Using instead" **blank and read-only** (a display `row()`), and Send was gated only on the reason. So the
+form was submittable and could never succeed. The journal tells the whole story: two 400s at 03:57:45 and
+03:57:53, then a success at 03:58:51 — the moment the operator scanned `Z009C-706CS001A0Y`, caused a real
+mismatch, and reopened the form pre-filled.
+
+**Decision: make the field editable, and gate Send on it.** The alternative — hiding the button unless a
+mismatch exists — would forbid declaring a substitution the operator already knows about, and would leave
+the same dead button in a different place. The two fields above it stay read-only: the feeder and the BOM
+part are what was *scanned* and cannot be typed; the substitute is not always a scan.
+
+Test: `artifacts/feeder-scanner/src/feeder/__tests__/DeviationModal.test.tsx`, 3 cases. The first fails
+against the old markup outright — there was no field to find, only a styled `div`.
+
+### Verification
+
+api-server rebuilt and restarted; feeder-scanner typecheck clean; client suite **8 files / 67 passed**.
+Every probe artifact removed afterwards (the uploaded PNG was deleted through the route).
+
+### A third 400 the console had not shown yet: the 200-character cap on `standardComponent`
+
+Checking the three validated fields turned up a fourth failure mode that had not fired yet. The client sends
+the feeder's **whole candidate list** as `standardComponent` ("MPN1 | MPN2 | ..."), because that is what QA
+needs to see on the card. The cap was **200**. Measured against the live BOM rather than guessed:
+
+```
+select max(length(concat_ws(' | ', mpn_1 … mpn_8, internal_part_number))) from bom_items …
+  longest: 215 | rows over 200: 1 | rows: 69
+```
+
+**One BOM row in this shop already exceeds it** — and that count is a floor, because the real string comes
+from `buildCandidates().map(value)` and carries more entries than the query reconstructs. Raising a
+deviation on that feeder would have been refused with `String must contain at most 200 character(s)`, on that
+row only, which reads as an intermittent fault rather than a rule.
+
+**Decision: raise the cap to 500** rather than stop sending the field. The list is what QA approves against;
+truncating it would hide alternatives, and dropping it would make the server store `mpn1` alone — a single
+part where the record currently holds every accepted alternative, including in the deviation already raised
+on session 98. 500 fits eight 45-character MPNs with separators, and remains a guard against a runaway
+string: `bom_items` columns are themselves uncapped, so this was never a business rule.
+
+Verified live: a **389-character** candidate list now returns 201 and stores intact (probe row deleted
+afterwards). Pinned by an integration case asserting a list longer than the 215 actually observed.
+
+**Final state after these fixes:** integration **14 files / 98 passed / 5 skipped / 0 failed**; client suite
+**8 files / 67 passed**; both typechecks clean; API rebuilt (04:10:42) and restarted (04:10:49).
+
+## The approved deviation now actually carries the part — and only an approved one does
+
+**Built 2026-09-23, after the operator tested the flow end to end.** Three holes, found by asking what
+happens *after* QA says yes. They point in opposite directions, which is why neither showed up as an error:
+the loading screen was too strict and the splicing screen was far too loose.
+
+### 1. Approval changed nothing on the loading screen
+
+`POST /sessions/:id/scans` never read `component_deviations`. Its only use of the table was
+`countPendingDeviations`, the closure gate. So a deviation could be raised, approved, and signed off — and
+the operator **still had to scan the BOM part anyway**, because the substituted part was refused as an MPN
+mismatch on every attempt. The approval gate was decorative on the very screen it was raised from.
+
+The client never even reached the server: `ActiveSession` refuses a mismatch locally
+(`if (!match) { showErrorAlert(...) }`) and only POSTs scans that already matched. So both ends needed the
+rule, and both now have it.
+
+- **Server**, one choke point before `// === STEP 4: SAVE TO DATABASE ===`: when `scanStatus === "reject"`,
+  look for an **approved** deviation on this session whose feeder matches (`sameFeederNumber`, the same
+  comparison the BOM rows use) and whose `deviationComponent` equals the scanned value. Found → `ok`. Placed
+  after the mode branches so **one rule covers every reject path instead of four**. It cannot fire on the
+  bypass path or the alternate-row path — those already accepted the scan.
+- **Client**: the same lookup at the moment of a mismatch.
+
+**Recorded as `matchingAlgorithm: "deviation"`.** Without it the scan row is indistinguishable from a clean
+BOM match, and the report would quietly present a substituted part as the BOM part.
+
+### 2. Splicing accepted REJECTED deviations
+
+`findDeviationForSpool` matched a deviation on feeder + component and **never looked at `qaStatus`**. So a
+deviation QA had explicitly refused still let the spool through on the splicing screen. Its own comment
+claimed "It does not approve anything: QA still decides" — by then QA already had, and the answer was no.
+**Fixed**: approved only.
+
+Together these two are the rule the shop asked for: **check the BOM first; if it does not match, check the
+approved deviation — and the component has to match.**
+
+### 3. "It still says pending" — the operator never learned QA had decided
+
+QA works in a different browser. The operator's list was fetched once and invalidated only when *they* raised
+another deviation, so the badge sat amber until a reload. The lookup above now **refetches at the moment of a
+mismatch** — the only moment the answer matters — rather than polling, which would put a request in front of
+every scan on a handheld scanner. React Query's default refetch-on-focus still covers the idle case; a live
+push would mean a new transport, which the notification architecture deliberately avoids.
+
+### Boundaries, asserted rather than assumed
+
+The tests pin the three ways this could have been too generous, because each would be a real escape:
+
+| Probe | Expected |
+|---|---|
+| substituted part, deviation not yet raised | `reject` |
+| substituted part, deviation raised but **pending** | `reject` |
+| substituted part, deviation **rejected** | `reject` |
+| substituted part, deviation approved | `ok`, `matchingAlgorithm: "deviation"` |
+| a **different** non-BOM part on the same approved feeder | `reject` |
+| the same component on **another changeover** | `reject` |
+
+One session per probe: a feeder with an `ok` scan is refused as a duplicate, so a session cannot be scanned
+twice — which is also the real flow, since the operator's first attempt is *rejected*, and that is why the
+second is allowed at all.
+
+**Verification:** integration **14 files / 101 passed / 0 failed** (was 98), client **8 files / 67 passed**,
+both typechecks clean. API rebuilt and restarted 04:22:50.
+
+### Decision: approving a deviation does NOT mark the feeder verified — the reel is still scanned
+
+**Asked 2026-09-23, after session 103 looked like the approval had failed.** It had not.
+
+The deviation on 103 was raised for **FL-34** declaring **`Z009C-706CS001A0Y`** — which is FL-34's *own*
+`internal_part_number` (bom_items 88), so it declared no substitution at all. FL-34 had also never been
+scanned: the only two scans on that session recorded `FL33` and `FL35`. The row was pending because nothing
+had been scanned for it, not because anything was refused. The journal is unambiguous — after the approve at
+04:44:10 there is **no scan POST at all**, only the 15s polls.
+
+**The question put:** should approval alone flip the feeder to verified?
+
+**Decision: no.** The operator scans the reel, and the approved deviation is what makes that scan pass. Three
+reasons, and the third is the one that decided it:
+
+1. The deviation says what *will* be used. The scan says what *was* loaded. They are different facts and the
+   changeover record needs both.
+2. A feeder marked verified with no scan row is a verified feeder with no evidence — the report would show a
+   component nobody ever checked.
+3. **The scan is what captures the LOT CODE.** A deviation records a component and a reason; the lot/spool
+   label is captured at the scan's lot step. Completing a feeder from the approval alone would leave that
+   component with no lot traceability in the changeover report — quietly, and only for substituted
+   components, which are exactly the ones a customer audit will ask about.
+
+**How to complete FL-34 on 103:** scan the reel (`Z009C-706CS001A0Y`). It matches the BOM directly through
+the internal part number, so it passes with no deviation involved.
+
+**Recorded because the opposite change is superficially attractive** — "QA approved it, why scan again?" — and
+would delete scan rows and lot codes for substituted components without anything failing loudly.
+
+### Splicing had the same rule at step 3 but not step 2 — the operator never got there
+
+**Found 2026-09-23**, one question after the loading fix: *"ok it accept it in the loading but what about the splicing"*.
+
+Splicing walks six steps: feeder → **old spool** → new spool → lot → …. The deviation fallback had been added to the **new spool** step only. The **old spool** step — one step earlier — still refused anything that was not the BOM part
+(`OLD_SPOOL_BOM_MISMATCH`), with `bomBypass` as its only escape.
+
+That is the step a substituted reel fails hardest. The operator loaded the substitution during the *loading*
+phase; the spool sitting on the feeder when splicing starts **is** that reel, so the old-spool scan presents
+exactly the component the BOM rejects. The new-spool rule was unreachable — fixed behind a door that was
+already locked.
+
+**Fixed as one rule, not two copies.** `acceptUnderDeviation(parsed)` resolves a spool against this session's
+approved deviations and returns a `MatchResult`, and **both** spool steps call it before recording a failure.
+The three near-identical tails in the new-spool branch (deviation accepted / bypassed / matched) collapse into
+one shared tail, so the two steps can no longer drift apart — which is exactly how this happened.
+
+**CORRECTION (same day, found by testing).** The claim that first stood here — that `POST /sessions/:id/splices`
+does not validate the spool at all, and that the client is the only gate — is **wrong**. It was inferred from
+`verifyMPN` appearing only in the scan route, and the splice route uses a different helper,
+`verifySpliceMpn`, plus an allocation check that returns `WRONG_FEEDER_ALLOCATION` / `OLD_SPOOL_BOM_MISMATCH`.
+Grepping for one symbol is not a search for the behaviour. The server validates **both** spools, and the
+consequences of the mistake are below.
+
+**Not covered by a test.** The client suite tests `utils/` and one component; there is no page-level harness
+for `Splicing.tsx`, so this is browser-verified only — the same gap the handover UI has. The rule itself is
+the one the loading screen already pins in the integration suite.
+
+## Splicing, second pass: the server refuses what the client accepts
+
+**2026-09-23, from a 400 on `POST /api/sessions/103/splices`.** One bug of my own, and one design hole the
+first splice fix had not reached.
+
+### My bug: the barcode came out empty
+
+`acceptUnderDeviation` synthesised the match with `field: "internalId"`, hardcoded. That field is not
+decoration — the splice payload takes the barcode from it (`spoolFieldValue(spool, match.field)`), so when the
+part sat in `mpn1` and `internalId` was blank, `newSpoolBarcode` was `""` and the route refused with
+`feederNumber, operatorId, and newSpool.barcode are required`. The whole workflow scanned, then lost at the
+save. Confirmed by replaying the body before touching anything:
+
+| Body | Response |
+|---|---|
+| `newSpoolBarcode: ""` | 400 `feederNumber, operatorId, and newSpool.barcode are required` |
+| `newSpoolBarcode: "Z009C"` | 400 `WRONG_FEEDER_ALLOCATION` — the one below |
+
+**Two fixes, both at the root:** `findDeviationForSpool` now returns **which field** carried the part and
+`acceptUnderDeviation` uses it; and `spoolFieldValue` falls back to the raw barcode when the chosen field is
+empty. The second is a no-op on every existing path — a BOM match only ever names a field that has a value —
+so it guards the class, not just this instance.
+
+### The hole: the splice route re-validates, and knew nothing about deviations
+
+`WRONG_FEEDER_ALLOCATION` is the route's **own** spool check (`verifySpliceMpn` + the allocation guard),
+not the client's. So fixing the barcode alone just moves the failure one step later: the operator saves a
+spool the loading screen accepted, and the server refuses it. **The scan route's rule was added to the scan
+route only.**
+
+**Fixed by mirroring it here**: `approvedDeviationFor(barcode)` looks up an approved deviation on this session
+naming exactly that spool, and both spool steps consult it before refusing. The synthesised match mirrors the
+bypass shape exactly (`matchedField: "internalPartNumber"`, `status: "alternate"`) so everything downstream
+treats it as an accepted alternate, with `matchedAs` naming the deviation so the record says why.
+
+**Pinned by an integration test** — the client cannot be trusted to be the only gate, so the assertion lives
+where the refusal does: not-approved → 400, raised-but-pending → 400, approved → **201**, and a *different*
+non-BOM spool on the same approved feeder still 400.
+
+**Verification:** integration **14 files / 102 passed / 0 failed**, client **67 passed**, both typechecks
+clean. Not written to session 103 — that save would add rows to the append-only audit chain, which cannot be
+undone — so this was verified in the scratch database.

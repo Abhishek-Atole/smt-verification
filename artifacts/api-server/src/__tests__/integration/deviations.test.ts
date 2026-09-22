@@ -28,9 +28,13 @@ const csrf = "XMLHttpRequest";
 let app: import("express").Express;
 let db: typeof import("@workspace/db")["db"];
 let inArray: typeof import("drizzle-orm")["inArray"];
+let eq: typeof import("drizzle-orm")["eq"];
 let componentDeviationsTable: typeof import("@workspace/db/schema")["componentDeviationsTable"];
 let bomsTable: typeof import("@workspace/db/schema")["bomsTable"];
+let bomItemsTable: typeof import("@workspace/db/schema")["bomItemsTable"];
 let sessionsTable: typeof import("@workspace/db/schema")["sessionsTable"];
+let scanRecordsTable: typeof import("@workspace/db/schema")["scanRecordsTable"];
+let spliceRecordsTable: typeof import("@workspace/db/schema")["spliceRecordsTable"];
 let usersTable: typeof import("@workspace/db/schema")["usersTable"];
 let signAccessToken: typeof import("../../lib/authTokens")["signAccessToken"];
 
@@ -95,13 +99,16 @@ describe.runIf(runIntegration)("deviation components — raise, approve, and the
   beforeAll(async () => {
     app = (await import("../../app")).default;
     ({ db } = await import("@workspace/db"));
-    ({ inArray } = await import("drizzle-orm"));
+    ({ inArray, eq } = await import("drizzle-orm"));
     ({ signAccessToken } = await import("../../lib/authTokens"));
 
     const schema = await import("@workspace/db/schema");
     componentDeviationsTable = schema.componentDeviationsTable;
     bomsTable = schema.bomsTable;
+    bomItemsTable = schema.bomItemsTable;
     sessionsTable = schema.sessionsTable;
+    scanRecordsTable = schema.scanRecordsTable;
+    spliceRecordsTable = schema.spliceRecordsTable;
     usersTable = schema.usersTable;
 
     app.set("trust proxy", 1);
@@ -112,11 +119,27 @@ describe.runIf(runIntegration)("deviation components — raise, approve, and the
     const [bom] = await db.insert(bomsTable).values({ name: `dv-bom-${stamp}` }).returning({ id: bomsTable.id });
     bomId = bom.id;
     bomIds.push(bom.id);
+
+    // A real feeder to scan against, so the MPN mismatch path is actually reached.
+    await db.insert(bomItemsTable).values({
+      bomId,
+      srNo: "1",
+      feederNumber: "F01",
+      mpn1: "BOM-PART-1",
+      make1: "BOSCH",
+      internalPartNumber: `BOM-IPN-${stamp}`,
+      quantity: 1,
+    });
   });
 
   afterAll(async () => {
     if (!db) return;
     if (sessionIds.length > 0) {
+      // splice_records has no session_id — it keys on a text `changeover_id` derived from the
+      // session's start time, which these tests leave null, so the derived id is not reproducible
+      // here. Deleted by the feeder this file owns instead; nothing else in the suite scans F01.
+      await db.delete(spliceRecordsTable).where(eq(spliceRecordsTable.feederNumber, "F01"));
+      await db.delete(scanRecordsTable).where(inArray(scanRecordsTable.sessionId, sessionIds));
       await db.delete(componentDeviationsTable).where(inArray(componentDeviationsTable.sessionId, sessionIds));
       await db.delete(sessionsTable).where(inArray(sessionsTable.id, sessionIds));
     }
@@ -284,5 +307,281 @@ describe.runIf(runIntegration)("deviation components — raise, approve, and the
 
     expect(row?.qaStatus).toBe(winner.status);
     expect(row?.qaRemarks).toBe(winner.remarks);
+  });
+
+  test("the QA write-up and the report toggle land with the verdict", async () => {
+    const sessionId = await makeSession();
+    const raised = await raise(sessionId, operatorCookie);
+
+    const decided = await request(app)
+      .post(`/api/deviations/${raised.body.deviation.id}/approve`)
+      .set("Cookie", qaCookie)
+      .set("X-Requested-With", csrf)
+      .send({
+        remarks: "checked against the sheet",
+        qaDetail: "Reel of XYZ456 substituted after the BOM part went short; footprint and value match.",
+        includeInReport: false,
+      });
+
+    expect(decided.status).toBe(200);
+    expect(decided.body.deviation.qaDetail).toMatch(/footprint and value match/);
+    expect(decided.body.deviation.includeInReport).toBe(false);
+
+    // A decision that says nothing about the report must not flip it — the column defaults to
+    // TRUE so an excluded deviation is always something QA chose.
+    const other = await makeSession();
+    const raised2 = await raise(other, operatorCookie);
+    const plain = await request(app)
+      .post(`/api/deviations/${raised2.body.deviation.id}/approve`)
+      .set("Cookie", qaCookie)
+      .set("X-Requested-With", csrf)
+      .send({});
+    expect(plain.status).toBe(200);
+    expect(plain.body.deviation.includeInReport).toBe(true);
+  });
+
+  test("the signed copy is stored, listed, served back and removable", async () => {
+    const sessionId = await makeSession();
+    const raised = await raise(sessionId, operatorCookie);
+    const id = raised.body.deviation.id;
+
+    // A real 1x1 PNG — the bytes are not the point, surviving the round trip is.
+    const png = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+      "base64",
+    );
+
+    const uploaded = await request(app)
+      .post(`/api/deviations/${id}/attachments`)
+      .set("Cookie", qaCookie)
+      .set("X-Requested-With", csrf)
+      .set("Content-Type", "image/png")
+      .set("X-Filename", "deviation sheet.png")
+      .send(png);
+
+    expect(uploaded.status).toBe(201);
+    // What was uploaded is recorded whatever happens next: the WebP re-encode is best-effort by
+    // design (the route stores the original when sharp is unavailable), so only the size the
+    // caller sent is asserted here.
+    expect(uploaded.body.attachment.originalSizeBytes).toBe(png.length);
+    expect(uploaded.body.attachment.sizeBytes).toBeGreaterThan(0);
+    expect(uploaded.body.attachment.filename).toMatch(/deviation sheet/);
+
+    const listed = await request(app).get(`/api/deviations/${id}/attachments`).set("Cookie", qaCookie);
+    expect(listed.status).toBe(200);
+    expect(listed.body.attachments).toHaveLength(1);
+
+    const fetched = await request(app)
+      .get(`/api/deviations/${id}/attachments/${uploaded.body.attachment.id}`)
+      .set("Cookie", qaCookie);
+    expect(fetched.status).toBe(200);
+    expect(fetched.body.length).toBeGreaterThan(0);
+
+    await request(app)
+      .delete(`/api/deviations/${id}/attachments/${uploaded.body.attachment.id}`)
+      .set("Cookie", qaCookie)
+      .set("X-Requested-With", csrf)
+      .expect(200);
+
+    const after = await request(app).get(`/api/deviations/${id}/attachments`).set("Cookie", qaCookie);
+    expect(after.body.attachments).toEqual([]);
+  });
+
+  test("the report prints the deviations QA did not exclude", async () => {
+    const sessionId = await makeSession();
+    const kept = await raise(sessionId, operatorCookie, { feederNumber: "F02", deviationComponent: "KEEP123" });
+    const dropped = await raise(sessionId, operatorCookie, { feederNumber: "F03", deviationComponent: "DROP456" });
+
+    await request(app)
+      .post(`/api/deviations/${kept.body.deviation.id}/approve`)
+      .set("Cookie", qaCookie)
+      .set("X-Requested-With", csrf)
+      .send({ qaDetail: "printed" })
+      .expect(200);
+    await request(app)
+      .post(`/api/deviations/${dropped.body.deviation.id}/approve`)
+      .set("Cookie", qaCookie)
+      .set("X-Requested-With", csrf)
+      .send({ qaDetail: "not printed", includeInReport: false })
+      .expect(200);
+
+    const report = await request(app).get(`/api/sessions/${sessionId}/report`).set("Cookie", qaCookie);
+    expect(report.status).toBe(200);
+
+    const printed = (report.body.deviations as Array<{ deviationComponent: string; qaDetail: string | null }>);
+    expect(printed.map((d) => d.deviationComponent)).toEqual(["KEEP123"]);
+    // ...and the write-up travels with it, which is the reason for printing it at all.
+    expect(printed[0].qaDetail).toBe("printed");
+
+    // The section is drawn, not just queried: a render fault here is a 500 for whoever downloads
+    // the report, which is exactly the kind of failure this test exists to catch.
+    const pdf = await request(app).get(`/api/sessions/${sessionId}/report/pdf`).set("Cookie", qaCookie);
+    expect(pdf.status).toBe(200);
+    expect(String(pdf.headers["content-type"])).toMatch(/application\/pdf/);
+    expect(pdf.body.length).toBeGreaterThan(1000);
+  });
+
+  test("a long candidate list is recorded, not refused", async () => {
+    // The client sends the feeder's whole candidate list as `standardComponent`, because that
+    // is what QA needs to see. The cap was 200; one BOM row in the shop produces **215**
+    // characters, so the raise was refused on that row alone and read as an intermittent
+    // fault. This pins the length at least as long as the longest real row, with headroom.
+    const sessionId = await makeSession();
+    const longList = Array.from({ length: 8 }, (_, i) => `MPN-${i}-${"X".repeat(40)}`).join(" | ");
+    expect(longList.length).toBeGreaterThan(215);
+
+    const res = await raise(sessionId, operatorCookie, { standardComponent: longList });
+    expect(res.status).toBe(201);
+    expect(res.body.deviation.standardComponent).toBe(longList);
+  });
+
+  test("only an APPROVED deviation lets the substituted part through", async () => {
+    // The whole point of the approval: after QA says yes, the operator must be able to load the
+    // part they declared, without scanning the BOM part anyway. Before the approval — and after a
+    // rejection — the BOM still rules. Without this the decision is decorative.
+    //
+    // One session per probe: a feeder with an `ok` scan is refused as a duplicate, so a session
+    // cannot be scanned twice. That is the real flow too — the operator's first attempt is
+    // REJECTED, which is why the second one is allowed at all.
+    const sessionId = await makeSession();
+
+    const scan = (on: number, mpn: string) =>
+      request(app)
+        .post(`/api/sessions/${on}/scans`)
+        .set("Cookie", qaCookie)
+        .set("X-Requested-With", csrf)
+        .send({ feederNumber: "F01", mpnOrInternalId: mpn, verificationMode: "AUTO" });
+
+    // Nothing approved yet: the substituted part is refused as any wrong part would be.
+    const beforeApproval = await scan(sessionId, "SUBSTITUTE-9");
+    expect(beforeApproval.status).toBe(200);
+    expect(beforeApproval.body.scan?.status).toBe("reject");
+
+    const raised = await raise(sessionId, operatorCookie, {
+      feederNumber: "F01",
+      deviationComponent: "SUBSTITUTE-9",
+    });
+    const deviationId = raised.body.deviation.id;
+
+    // Still refused: raised is not approved.
+    const whilePending = await scan(sessionId, "SUBSTITUTE-9");
+    expect(whilePending.body.scan?.status).toBe("reject");
+
+    await request(app)
+      .post(`/api/deviations/${deviationId}/approve`)
+      .set("Cookie", qaCookie)
+      .set("X-Requested-With", csrf)
+      .send({})
+      .expect(200);
+
+    // Now it passes, and the record says WHY — otherwise the row is indistinguishable from a
+    // clean BOM match, and the report would quietly present a substituted part as the BOM part.
+    const afterApproval = await scan(sessionId, "SUBSTITUTE-9");
+    expect(afterApproval.status).toBe(200);
+    expect(afterApproval.body.scan?.status).toBe("ok");
+    expect(afterApproval.body.scan?.matchingAlgorithm).toBe("deviation");
+  });
+
+  test("the approval is for that component only, on that changeover only", async () => {
+    // The approval names ONE component and belongs to ONE changeover. Both halves matter: a
+    // session-scoped lookup that ignored the component would wave through any wrong reel on that
+    // feeder, which is the failure this whole feature exists to catch.
+    const approvedHere = await makeSession();
+    const raised = await raise(approvedHere, operatorCookie, {
+      feederNumber: "F01",
+      deviationComponent: "SUBSTITUTE-9",
+    });
+    await request(app)
+      .post(`/api/deviations/${raised.body.deviation.id}/approve`)
+      .set("Cookie", qaCookie)
+      .set("X-Requested-With", csrf)
+      .send({})
+      .expect(200);
+
+    const scan = (on: number, mpn: string) =>
+      request(app)
+        .post(`/api/sessions/${on}/scans`)
+        .set("Cookie", qaCookie)
+        .set("X-Requested-With", csrf)
+        .send({ feederNumber: "F01", mpnOrInternalId: mpn, verificationMode: "AUTO" });
+
+    // A different non-BOM part on the SAME feeder, under the same approval: refused.
+    const otherPart = await scan(approvedHere, "NOT-DECLARED-1");
+    expect(otherPart.body.scan?.status).toBe("reject");
+
+    // The same component on ANOTHER changeover, which approved nothing: refused.
+    const elsewhere = await makeSession();
+    const otherSession = await scan(elsewhere, "SUBSTITUTE-9");
+    expect(otherSession.body.scan?.status).toBe("reject");
+  });
+
+  test("splicing accepts a spool the deviation covers — and only an approved one", async () => {
+    // Splicing validates the spool on the SERVER too, which is easy to miss: the client refuses
+    // first, so a spool the client waves through still has to survive this. Without the deviation
+    // rule here the operator scans the whole workflow and is refused at the save.
+    const splice = (on: number, mpn: string) =>
+      request(app)
+        .post(`/api/sessions/${on}/splices`)
+        .set("Cookie", qaCookie)
+        .set("X-Requested-With", csrf)
+        .send({
+          feederNumber: "F01",
+          operatorId: "0",
+          oldSpoolBarcode: mpn,
+          newSpoolBarcode: mpn,
+          scannedValue: mpn,
+          matchedAs: "test",
+          durationSeconds: 5,
+        });
+
+    const sessionId = await makeSession();
+
+    // Not the BOM part and nothing approved: refused, as it always was.
+    expect((await splice(sessionId, "SUB-SPOOL-1")).status).toBe(400);
+
+    const raised = await raise(sessionId, operatorCookie, {
+      feederNumber: "F01",
+      deviationComponent: "SUB-SPOOL-1",
+    });
+
+    // Raised is not approved — splicing still refuses.
+    expect((await splice(sessionId, "SUB-SPOOL-1")).status).toBe(400);
+
+    await request(app)
+      .post(`/api/deviations/${raised.body.deviation.id}/approve`)
+      .set("Cookie", qaCookie)
+      .set("X-Requested-With", csrf)
+      .send({})
+      .expect(200);
+
+    // 201: the route CREATES the splice record.
+    const accepted = await splice(sessionId, "SUB-SPOOL-1");
+    expect(accepted.status).toBe(201);
+
+    // The approval names ONE component: another non-BOM spool on the same feeder is still refused.
+    expect((await splice(sessionId, "OTHER-SPOOL-9")).status).toBe(400);
+  });
+
+  test("a REJECTED deviation does not let the part through", async () => {
+    const sessionId = await makeSession();
+    const raised = await raise(sessionId, operatorCookie, {
+      feederNumber: "F01",
+      deviationComponent: "REJECTED-PART-1",
+    });
+
+    await request(app)
+      .post(`/api/deviations/${raised.body.deviation.id}/reject`)
+      .set("Cookie", qaCookie)
+      .set("X-Requested-With", csrf)
+      .send({})
+      .expect(200);
+
+    const res = await request(app)
+      .post(`/api/sessions/${sessionId}/scans`)
+      .set("Cookie", qaCookie)
+      .set("X-Requested-With", csrf)
+      .send({ feederNumber: "F01", mpnOrInternalId: "REJECTED-PART-1", verificationMode: "AUTO" });
+
+    expect(res.body.scan?.status).toBe("reject");
   });
 });

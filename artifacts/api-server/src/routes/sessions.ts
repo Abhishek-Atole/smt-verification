@@ -1,8 +1,8 @@
 
 import { Router, type IRouter, type Response, type NextFunction } from "express";
 import { db } from "@workspace/db";
-import { sessionsTable, scanRecordsTable, spliceRecordsTable, bomItemsTable, bomsTable, auditLogsTable, usersTable, changeoverOperatorsTable, splicingLockStateTable, approversTable, masterListsTable, lineMachinesTable, programsTable, type BomItem } from "@workspace/db/schema";
-import { eq, and, or, sql, desc, isNull, isNotNull, count, inArray } from "drizzle-orm";
+import { sessionsTable, scanRecordsTable, spliceRecordsTable, bomItemsTable, bomsTable, auditLogsTable, usersTable, changeoverOperatorsTable, splicingLockStateTable, approversTable, masterListsTable, lineMachinesTable, programsTable, componentDeviationsTable, type BomItem } from "@workspace/db/schema";
+import { eq, and, or, sql, desc, asc, isNull, isNotNull, count, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { attachActor, requireRole, requireAuth, type AuthRequest } from "../middleware/auth";
 import { scanLimiter } from "../middleware/rateLimiters";
@@ -490,6 +490,44 @@ async function loadHandoverSegments(sessionId: number): Promise<HandoverSegment[
   return rows as HandoverSegment[];
 }
 
+// The deviations that belong in the printed record: everything raised on this changeover that QA
+// has not excluded. A REJECTED deviation is included — the report is the record of what ran, and
+// a substitution that was refused is part of that history, not a gap in it.
+type ReportDeviation = {
+  feederNumber: string;
+  standardComponent: string | null;
+  deviationComponent: string;
+  reason: string;
+  referenceNumber: string | null;
+  qaStatus: string;
+  qaApproverName: string | null;
+  qaDetail: string | null;
+  raisedByName: string | null;
+};
+
+async function loadReportDeviations(sessionId: number): Promise<ReportDeviation[]> {
+  return db
+    .select({
+      feederNumber: componentDeviationsTable.feederNumber,
+      standardComponent: componentDeviationsTable.standardComponent,
+      deviationComponent: componentDeviationsTable.deviationComponent,
+      reason: componentDeviationsTable.reason,
+      referenceNumber: componentDeviationsTable.referenceNumber,
+      qaStatus: componentDeviationsTable.qaStatus,
+      qaApproverName: componentDeviationsTable.qaApproverName,
+      qaDetail: componentDeviationsTable.qaDetail,
+      raisedByName: componentDeviationsTable.raisedByName,
+    })
+    .from(componentDeviationsTable)
+    .where(
+      and(
+        eq(componentDeviationsTable.sessionId, sessionId),
+        eq(componentDeviationsTable.includeInReport, true),
+      ),
+    )
+    .orderBy(asc(componentDeviationsTable.raisedAt));
+}
+
 type SessionReportPayload = {
   session: {
     id: number;
@@ -527,6 +565,8 @@ type SessionReportPayload = {
   reportRows: any[];
   // Spec 4.7. Empty for a changeover that never changed hands, which is the common case.
   handovers: HandoverSegment[];
+  // Non-BOM components used under a deviation, minus any QA has excluded from the report.
+  deviations: ReportDeviation[];
 };
 
 // The BOM items a changeover ran against.
@@ -677,6 +717,7 @@ async function buildSessionReportPayload(sessionId: number): Promise<SessionRepo
       },
       reportRows: scansOnly,
       handovers: await loadHandoverSegments(sessionId),
+      deviations: await loadReportDeviations(sessionId),
     };
 
     // Enrich with machine/line from sessions table if missing
@@ -930,6 +971,7 @@ async function buildSessionReportPayload(sessionId: number): Promise<SessionRepo
     reportRows,
     // Spec 4.7 — shift segments. Empty when the changeover never changed hands.
     handovers: await loadHandoverSegments(sessionId),
+    deviations: await loadReportDeviations(sessionId),
   };
 }
 
@@ -2462,6 +2504,47 @@ router.post("/sessions/:sessionId/scans", scanLimiter, requireRole("operator", "
       }
     }
 
+    // An APPROVED deviation for this feeder naming exactly this component stands in for the BOM
+    // match: QA has already accepted this substitution, on THIS changeover only. PENDING and
+    // REJECTED ones deliberately do not — that is what the approval gate is for, and a rejected
+    // deviation that still let the part through would make the decision decorative.
+    //
+    // Placed here, after the mode branches, so one rule covers every MPN-reject path instead of
+    // four. It never touches the bypass (bomVerificationSkipped) or the alternate-row logic
+    // above: those already accepted the scan, so scanStatus is not "reject" and this is skipped.
+    let matchedByDeviation: string | null = null;
+    if (scanStatus === "reject" && normalizedMpnId) {
+      const approvedHere = await db
+        .select({
+          id: componentDeviationsTable.id,
+          feederNumber: componentDeviationsTable.feederNumber,
+          deviationComponent: componentDeviationsTable.deviationComponent,
+          qaApproverName: componentDeviationsTable.qaApproverName,
+        })
+        .from(componentDeviationsTable)
+        .where(
+          and(
+            eq(componentDeviationsTable.sessionId, sessionId),
+            eq(componentDeviationsTable.qaStatus, "approved"),
+          ),
+        );
+
+      // Matched in JS with the same feeder comparison the BOM rows use, so "FL-33" and "FL33" are
+      // one feeder here as they are everywhere else. A changeover carries a handful of these.
+      const standing = approvedHere.find(
+        (d) =>
+          sameFeederNumber(d.feederNumber, normalizedFeeder) &&
+          normalizeInput(d.deviationComponent) === normalizedMpnId,
+      );
+
+      if (standing) {
+        matchedByDeviation = standing.id;
+        scanStatus = "ok";
+        mpnMatched = false;
+        message = `✅ ACCEPTED UNDER DEVIATION — feeder ${normalizedFeeder}, ${normalizedMpnId} approved by ${standing.qaApproverName ?? "QA"}`;
+      }
+    }
+
     // === STEP 4: SAVE TO DATABASE ===
     let scan: any;
     let idempotentRetry = false;
@@ -2481,7 +2564,9 @@ router.post("/sessions/:sessionId/scans", scanLimiter, requireRole("operator", "
           location: selectedItem?.location ?? null,
           verificationMode,
           matchScore: verificationMatch ? 100 : null,
-          matchingAlgorithm: verificationMatch ? "exact" : null,
+          // "deviation" is recorded so the scan itself says why a non-BOM part was accepted;
+          // without it the row is indistinguishable from a clean BOM match.
+          matchingAlgorithm: verificationMatch ? "exact" : matchedByDeviation ? "deviation" : null,
           expectedValue: expectedMpnValues.length > 0 ? expectedMpnValues.join(" | ") : null,
           suggestions: null,
           scannedAt: TimestampService.createScanTimestamp(),
@@ -2902,16 +2987,63 @@ router.post("/sessions/:sessionId/splices", requireRole("operator", "qa", "super
       make8: bomItem.make8,
     } : null;
 
+    // An APPROVED deviation for this feeder naming exactly this spool stands in for the BOM
+    // match, on this changeover only — the same rule the scan route applies. Without it the
+    // operator reaches this save with a spool the loading screen already accepted, and is refused
+    // here: the client is not the only gate on splicing, and the two must agree.
+    const approvedDeviationFor = async (barcode: string) => {
+      const needle = normalizeInput(barcode);
+      if (!needle) return null;
+      const rows = await db
+        .select({
+          feederNumber: componentDeviationsTable.feederNumber,
+          deviationComponent: componentDeviationsTable.deviationComponent,
+          qaApproverName: componentDeviationsTable.qaApproverName,
+        })
+        .from(componentDeviationsTable)
+        .where(
+          and(
+            eq(componentDeviationsTable.sessionId, sessionId),
+            eq(componentDeviationsTable.qaStatus, "approved"),
+          ),
+        );
+      return (
+        rows.find(
+          (d) =>
+            sameFeederNumber(d.feederNumber, normalizedFeeder) &&
+            normalizeInput(d.deviationComponent) === needle,
+        ) ?? null
+      );
+    };
+
+    // Mirrors the bypass shape exactly, so everything downstream treats it as an accepted
+    // alternate; `matchedAs` names the deviation so the record says WHY it was accepted.
+    const deviationMatchFor = (deviation: {
+      deviationComponent: string;
+      qaApproverName: string | null;
+    }): SpliceMatch => ({
+      matchedField: "internalPartNumber",
+      matchedAs: `Deviation — ${deviation.deviationComponent}${deviation.qaApproverName ? ` (${deviation.qaApproverName})` : ""}`,
+      matchedMake: "",
+      status: "alternate",
+    });
+
     // === STEP 3: Old spool - check it matches the BOM (allocated to feeder) ===
     let oldMatch: SpliceMatch | null = null;
     if (oldSpoolObj && oldSpoolObj.barcode && bomRowForMatch) {
       oldMatch = verifySpliceMpn(oldSpoolObj.barcode, bomRowForMatch);
       if (!oldMatch && !bypassBom) {
-        return res.status(400).json({
-          error: `Old spool does not match BOM for feeder ${normalizedFeeder}.`,
-          code: "OLD_SPOOL_BOM_MISMATCH",
-          status: "failed",
-        });
+        // The substituted reel was loaded during the loading phase, so it is exactly what the
+        // OLD spool scan presents — this is the spool a deviation is most likely to cover.
+        const oldDeviation = await approvedDeviationFor(oldSpoolObj.barcode);
+        if (!oldDeviation) {
+          return res.status(400).json({
+            error: `Old spool does not match BOM for feeder ${normalizedFeeder}.`,
+            code: "OLD_SPOOL_BOM_MISMATCH",
+            status: "failed",
+          });
+        }
+        oldMatch = deviationMatchFor(oldDeviation);
       }
     }
 
@@ -2920,14 +3052,19 @@ router.post("/sessions/:sessionId/splices", requireRole("operator", "qa", "super
 
     if (!newMatch) {
       if (!bypassBom) {
-        return res.status(400).json({
-          error: `New spool is not allocated to feeder ${normalizedFeeder}. Expected: ${[bomItem?.mpn1, bomItem?.mpn2, bomItem?.mpn3, bomItem?.mpn4, bomItem?.mpn5, bomItem?.mpn6, bomItem?.mpn7, bomItem?.mpn8].filter(Boolean).join(" / ") || bomItem?.internalPartNumber || "No part configured"}`,
-          code: "WRONG_FEEDER_ALLOCATION",
-          status: "failed",
-          expectedMpns: [bomItem?.mpn1, bomItem?.mpn2, bomItem?.mpn3, bomItem?.mpn4, bomItem?.mpn5, bomItem?.mpn6, bomItem?.mpn7, bomItem?.mpn8].filter(Boolean),
-          expectedInternalPartNumber: bomItem?.internalPartNumber ?? null,
-          expectedFeeder: normalizedFeeder,
-        });
+        const newDeviation = await approvedDeviationFor(newSpoolObj.barcode);
+        if (newDeviation) {
+          newMatch = deviationMatchFor(newDeviation);
+        } else {
+          return res.status(400).json({
+            error: `New spool is not allocated to feeder ${normalizedFeeder}. Expected: ${[bomItem?.mpn1, bomItem?.mpn2, bomItem?.mpn3, bomItem?.mpn4, bomItem?.mpn5, bomItem?.mpn6, bomItem?.mpn7, bomItem?.mpn8].filter(Boolean).join(" / ") || bomItem?.internalPartNumber || "No part configured"}`,
+            code: "WRONG_FEEDER_ALLOCATION",
+            status: "failed",
+            expectedMpns: [bomItem?.mpn1, bomItem?.mpn2, bomItem?.mpn3, bomItem?.mpn4, bomItem?.mpn5, bomItem?.mpn6, bomItem?.mpn7, bomItem?.mpn8].filter(Boolean),
+            expectedInternalPartNumber: bomItem?.internalPartNumber ?? null,
+            expectedFeeder: normalizedFeeder,
+          });
+        }
       }
       // Bypass: no BOM match required — record the scanned new spool as-is.
       newMatch = {
@@ -3153,7 +3290,7 @@ router.get("/sessions/:sessionId/report/pdf", requireRole("qa", "supervisor", "a
       return;
     }
 
-    const { session: reportSession, summary, reportRows } = reportPayload;
+    const { session: reportSession, summary, reportRows, deviations } = reportPayload;
 
     const [baseSession] = await db.select().from(sessionsTable).where(eq(sessionsTable.id, sessionId));
     const [bom] = baseSession?.bomId
@@ -3786,6 +3923,92 @@ router.get("/sessions/:sessionId/report/pdf", requireRole("qa", "supervisor", "a
       y += 10;
     };
 
+    // Non-BOM components used under a deviation. Omitted entirely when there are none, and when
+    // QA has ticked every one out of the report — a clean changeover looks exactly as it did
+    // before this section existed.
+    const drawDeviationTable = () => {
+      if (deviations.length === 0) return;
+
+      drawSectionHeader("Component Deviations", `${deviations.length} substituted component(s) recorded against this changeover`);
+
+      const dCols = [
+        { label: "Feeder", width: usable * 0.08 },
+        { label: "BOM Requires", width: usable * 0.16 },
+        { label: "Using Instead", width: usable * 0.16 },
+        { label: "Reason", width: usable * 0.17 },
+        { label: "Reference", width: usable * 0.10 },
+        { label: "Raised By", width: usable * 0.10 },
+        { label: "QA", width: usable * 0.08 },
+        { label: "QA Detail", width: usable * 0.15 },
+      ];
+
+      const dHeaderH = 18;
+      const drawDeviationHeader = () => {
+        let xh = left;
+        dCols.forEach((col) => {
+          doc.fillColor(C.SLATE_800).rect(xh, y, col.width, dHeaderH).fill();
+          doc.strokeColor(C.SLATE_800).lineWidth(0.4).rect(xh, y, col.width, dHeaderH).stroke();
+          doc.fillColor(C.WHITE).font("Helvetica-Bold").fontSize(6.5).text(col.label.toUpperCase(), xh + 2, y + 5, {
+            width: col.width - 4, align: "center",
+          });
+          xh += col.width;
+        });
+        doc.fillColor(C.AMBER_700).rect(left, y + dHeaderH, usable, 1).fill();
+        y += dHeaderH + 1;
+      };
+
+      drawDeviationHeader();
+
+      deviations.forEach((d) => {
+        const values = [
+          d.feederNumber,
+          d.standardComponent ?? "—",
+          d.deviationComponent,
+          d.reason,
+          d.referenceNumber ?? "—",
+          d.raisedByName ?? "—",
+          d.qaStatus,
+          d.qaDetail ?? "—",
+        ];
+
+        const rowHeights = values.map((value, index) =>
+          measureCellHeight(String(value ?? "—"), dCols[index].width, 6.5, index === 2),
+        );
+        const rowH = Math.max(16, Math.ceil(Math.max(...rowHeights) + 6));
+
+        if (y + rowH > pageH - 30) {
+          doc.addPage({ size: "A4", layout: "landscape", margins: { top: 20, bottom: 20, left: 20, right: 20 } });
+          y = 20;
+          _pageNum += 1;
+          drawSimpleHeader();
+          drawDeviationHeader();
+        }
+
+        let xc = left;
+        values.forEach((value, colIdx) => {
+          const text = String(value ?? "—");
+          if (colIdx === 6) {
+            // The QA verdict is the one cell worth colour: a rejected substitution on the
+            // printed record is what a reviewer is looking for.
+            const rejected = text.toLowerCase() === "rejected";
+            doc.fillColor(rejected ? C.RED_BG : C.GREEN_BG).rect(xc, y, dCols[colIdx].width, rowH).fill();
+            doc.fillColor(rejected ? C.RED : C.GREEN).font("Helvetica-Bold").fontSize(6.5)
+              .text(text.toUpperCase(), xc + 2, y + 4, { width: dCols[colIdx].width - 4, align: "center" });
+          } else {
+            doc.fillColor(C.WHITE).rect(xc, y, dCols[colIdx].width, rowH).fill();
+            doc.fillColor(C.SLATE_900).font(colIdx === 2 ? "Helvetica-Bold" : "Helvetica").fontSize(6.5)
+              .text(text, xc + 2, y + 4, { width: dCols[colIdx].width - 4 });
+          }
+          doc.strokeColor(C.SLATE_300).lineWidth(0.4).rect(xc, y, dCols[colIdx].width, rowH).stroke();
+          xc += dCols[colIdx].width;
+        });
+
+        y += rowH;
+      });
+
+      y += 10;
+    };
+
     const drawApprovals = () => {
       drawSectionHeader("Approvals & Sign-off", "Acknowledged by the listed roles under standard changeover protocol");
 
@@ -3830,6 +4053,7 @@ router.get("/sessions/:sessionId/report/pdf", requireRole("qa", "supervisor", "a
     drawInfoGrid();
     drawTable();
     drawSpliceTable();
+    drawDeviationTable();
     drawApprovals();
 
     doc.end();
@@ -3855,7 +4079,7 @@ router.get("/sessions/:sessionId/report/xlsx", requireRole("operator", "qa", "su
       res.status(404).json({ error: "Session not found" });
       return;
     }
-    const { session: s, summary, reportRows } = payload;
+    const { session: s, summary, reportRows, deviations } = payload;
     const reportId = formatSmtSessionId(s.startedAt ? new Date(s.startedAt) : new Date(), s.id);
 
     const wb = new ExcelJS.Workbook();
@@ -3935,6 +4159,39 @@ router.get("/sessions/:sessionId/report/xlsx", requireRole("operator", "qa", "su
       });
     });
     comp.getRow(1).font = { bold: true };
+
+    // Only when there is something to show — a changeover with no deviations keeps the two-sheet
+    // workbook it has always had.
+    if (deviations.length > 0) {
+      const dev = wb.addWorksheet("Deviations");
+      dev.columns = [
+        { header: "#", key: "idx", width: 5 },
+        { header: "Feeder", key: "feeder", width: 12 },
+        { header: "BOM Requires", key: "standard", width: 24 },
+        { header: "Using Instead", key: "used", width: 24 },
+        { header: "Reason", key: "reason", width: 32 },
+        { header: "Reference", key: "ref", width: 16 },
+        { header: "Raised By", key: "raisedBy", width: 18 },
+        { header: "QA", key: "qa", width: 12 },
+        { header: "QA Approver", key: "approver", width: 18 },
+        { header: "QA Detail", key: "detail", width: 50 },
+      ];
+      deviations.forEach((d, i: number) => {
+        dev.addRow({
+          idx: i + 1,
+          feeder: fmt(d.feederNumber),
+          standard: fmt(d.standardComponent),
+          used: fmt(d.deviationComponent),
+          reason: fmt(d.reason),
+          ref: fmt(d.referenceNumber),
+          raisedBy: fmt(d.raisedByName),
+          qa: fmt(d.qaStatus),
+          approver: fmt(d.qaApproverName),
+          detail: fmt(d.qaDetail),
+        });
+      });
+      dev.getRow(1).font = { bold: true };
+    }
 
     res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
     res.setHeader("Content-Disposition", `attachment; filename="SMT_Report_${reportId}.xlsx"`);
