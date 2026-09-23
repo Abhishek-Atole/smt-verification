@@ -181,6 +181,13 @@ app.use((req, res, next) => {
   next();
 });
 
+// A whole BOM sheet is POSTed as one JSON array (or a `csv` string). A 300-row
+// program is ~150 KB, so the 10 KB cap below rejected it before the import
+// route ever ran. These are mounted AHEAD of the global parser and scoped to
+// that one path: body-parser leaves an already-parsed body alone, so every
+// other route keeps the tight limit.
+app.use("/api/bom/:bomId/import", express.json({ limit: "5mb" }));
+app.use("/api/bom/:bomId/import", express.urlencoded({ extended: true, limit: "5mb" }));
 app.use(express.json({ limit: "10kb" }));
 app.use(express.urlencoded({ extended: true, limit: "10kb" }));
 
@@ -293,8 +300,25 @@ app.use(
     next: express.NextFunction,
   ) => {
     res.setHeader("Content-Security-Policy", cspDirectives);
-    logger.error({ err }, "Unhandled error");
-    res.status(500).json({ error: "Internal Server Error" });
+    // body-parser reports its own rejections with a real status (413 when the
+    // body is over the limit, 400 for malformed JSON). Answering a flat 500 to
+    // those turned "your import is too big" into "Internal Server Error" —
+    // which is exactly what a >30-row BOM import looked like. Honour it.
+    const raw = Number(err?.status ?? err?.statusCode);
+    const status = raw >= 400 && raw <= 599 ? raw : 500;
+    if (status === 500) {
+      logger.error({ err }, "Unhandled error");
+      res.status(500).json({ error: "Internal Server Error" });
+      return;
+    }
+    const message =
+      err?.type === "entity.too.large"
+        ? "Request body is too large"
+        : err?.type === "entity.parse.failed"
+          ? "Malformed JSON in request body"
+          : "Request rejected";
+    logger.warn({ err, path: req.path, status }, "Request rejected before reaching a route");
+    res.status(status).json({ error: message });
   },
 );
 

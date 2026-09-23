@@ -144,6 +144,9 @@ export function ManualEntryForm({ onSuccess }: { onSuccess: () => void }) {
     }
 
     setIsSaving(true);
+    // Same two-request shape as the CSV wizard: remember the header id so a
+    // failed item import can clean up instead of leaving an empty BOM.
+    let createdBomId: number | null = null;
     try {
       // Create BOM
       const bomResponse = await fetch("/api/bom", {
@@ -160,6 +163,7 @@ export function ManualEntryForm({ onSuccess }: { onSuccess: () => void }) {
 
       if (!bomResponse.ok) throw new Error("Failed to create BOM");
       const createdBom = await bomResponse.json();
+      createdBomId = createdBom.id;
 
       // Add items with correct field names
       const bomItems = items.map(item => ({
@@ -196,12 +200,30 @@ export function ManualEntryForm({ onSuccess }: { onSuccess: () => void }) {
         body: JSON.stringify(bomItems),
       });
 
-      if (!itemsResponse.ok) throw new Error("Failed to add items");
+      if (!itemsResponse.ok) {
+        let message = "Failed to add items";
+        try {
+          const body = await itemsResponse.json();
+          message = body?.message || body?.error || message;
+        } catch {
+          // Ignore JSON parse errors and keep the fallback message.
+        }
+        throw new Error(message);
+      }
 
       toast({ title: "Success", description: `BOM "${bomForm.name}" saved successfully` });
       onSuccess();
     } catch (error: any) {
-      toast({ title: "Error", description: `Failed to save: ${error.message}`, variant: "destructive" });
+      let orphanNote = "";
+      if (createdBomId !== null) {
+        const cleaned = await fetch(`/api/bom/${createdBomId}`, { method: "DELETE" })
+          .then((r) => r.ok)
+          .catch(() => false);
+        orphanNote = cleaned
+          ? " The empty BOM it created was moved to Trash."
+          : ` An empty BOM was created — delete BOM #${createdBomId} from the list.`;
+      }
+      toast({ title: "Error", description: `Failed to save: ${error.message}${orphanNote}`, variant: "destructive" });
     } finally {
       setIsSaving(false);
     }

@@ -227,6 +227,9 @@ export function BomImportWizard({ onSuccess }: { onSuccess: (bomId?: number) => 
     }
 
     setIsImporting(true);
+    // The header and the items go up in two requests; remember the id so a
+    // failed item import can clean up the header it already created.
+    let createdBomId: number | null = null;
     try {
       // Create BOM
       const bomResponse = await fetch("/api/bom", {
@@ -246,6 +249,7 @@ export function BomImportWizard({ onSuccess }: { onSuccess: (bomId?: number) => 
 
       if (!bomResponse.ok) throw new Error("Failed to create BOM");
       const createdBom = await bomResponse.json();
+      createdBomId = createdBom.id;
 
       // Map CSV rows to API format for import
       const items = csvData.map((row: Record<string, unknown>) => ({
@@ -286,7 +290,9 @@ export function BomImportWizard({ onSuccess }: { onSuccess: (bomId?: number) => 
         let message = "Failed to import items";
         try {
           const body = await itemsResponse.json();
-          message = body?.error || message;
+          // `message` carries the specific reason ("Request body is too large");
+          // `error` is the short code.
+          message = body?.message || body?.error || message;
         } catch {
           // Ignore JSON parse errors and keep fallback message.
         }
@@ -297,8 +303,20 @@ export function BomImportWizard({ onSuccess }: { onSuccess: (bomId?: number) => 
       toast({ title: "Success", description: `BOM "${bomData.name}" imported with ${importResult.imported} items${importResult.errors.length > 0 ? ` (${importResult.errors.length} skipped)` : ""}` });
       onSuccess(createdBom.id);
     } catch (error) {
+      // The header is created before the items, so a failed item import used to
+      // leave an empty BOM behind. Move it to Trash; if that fails too, name it
+      // so it can be removed by hand.
+      let orphanNote = "";
+      if (createdBomId !== null) {
+        const cleaned = await fetch(`/api/bom/${createdBomId}`, { method: "DELETE" })
+          .then((r) => r.ok)
+          .catch(() => false);
+        orphanNote = cleaned
+          ? " The empty BOM it created was moved to Trash."
+          : ` An empty BOM was created — delete BOM #${createdBomId} from the list.`;
+      }
       const message = error instanceof Error ? error.message : "Unknown error";
-      toast({ title: "Error", description: `Import failed: ${message}`, variant: "destructive" });
+      toast({ title: "Error", description: `Import failed: ${message}${orphanNote}`, variant: "destructive" });
     } finally {
       setIsImporting(false);
     }

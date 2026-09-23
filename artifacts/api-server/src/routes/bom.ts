@@ -86,6 +86,11 @@ function hasMeaningfulBomValue(value: string): boolean {
   return normalized !== "N/A" && normalized !== "NA" && normalized !== "NULL" && normalized !== "NONE" && normalized !== "-";
 }
 
+// bom_items.quantity is numeric(12,2) — 10 integer digits. Anything above this
+// overflows the column and (before the per-row savepoint) took the whole
+// import down with it.
+const MAX_BOM_QUANTITY = 9_999_999_999;
+
 const HEADER_ALIASES: Record<string, string[]> = {
   feederNumber: ["Feeder Number", "Feeder", "Feeder No", "Feeder No."],
   internalPartNumber: [
@@ -716,6 +721,16 @@ router.post("/bom/:bomId/import", requireRole("qa", "supervisor", "admin"), requ
           continue;
         }
 
+        // Validate the quantity BEFORE the insert. An unparseable value used to
+        // be silently stored as 1, and an oversized one overflowed numeric(12,2)
+        // and killed the batch. Neither is acceptable silently.
+        const rawQty = String(item.requiredQty ?? "").trim();
+        const qty = rawQty === "" ? 1 : Number.parseInt(rawQty, 10);
+        if (!Number.isInteger(qty) || qty < 1 || qty > MAX_BOM_QUANTITY) {
+          errors.push(`Row ${i + 1}: feeder "${feederNumber}" has an invalid quantity "${rawQty}"`);
+          continue;
+        }
+
         // Check for duplicates: same feederNumber + any matching MPN (BUG-17 fix)
         const existingItem = await tx
           .select()
@@ -740,40 +755,49 @@ router.post("/bom/:bomId/import", requireRole("qa", "supervisor", "admin"), requ
         }
 
         const fallbackPart = internalPartNumber || item.mpn1 || item.mpn2 || item.mpn3 || item.description || feederNumber;
-        const parsedQuantity = parseInt(item.requiredQty) || 1;
 
+        // Savepoint per row. A bare try/catch was not enough: once any statement
+        // in a Postgres transaction fails the transaction is aborted, so the
+        // NEXT row's duplicate SELECT above threw 25P02 straight out of this
+        // callback and the whole import came back 500 with imported: 0. A nested
+        // tx.transaction() emits SAVEPOINT / ROLLBACK TO (drizzle node-postgres),
+        // so a bad row rolls back only itself and the rest still commit.
+        // ponytail: one savepoint round-trip per row — fine at 300, batch the
+        // rows into a single multi-VALUES insert if programs get much bigger.
         try {
-          await tx.insert(bomItemsTable).values({
-            bomId,
-            feederNumber,
-            partNumber: fallbackPart,
-            itemName: fallbackPart,
-            srNo: item.srNo,
-            internalPartNumber,
-            requiredQty: item.requiredQty,
-            referenceLocation: item.referenceLocation,
-            description: item.description,
-            values: item.values,
-            packageDescription: item.packageDescription,
-            make1: item.make1,
-            mpn1: item.mpn1,
-            make2: item.make2,
-            mpn2: item.mpn2,
-            make3: item.make3,
-            mpn3: item.mpn3,
-            make4: item.make4,
-            mpn4: item.mpn4,
-            make5: item.make5,
-            mpn5: item.mpn5,
-            make6: item.make6,
-            mpn6: item.mpn6,
-            make7: item.make7,
-            mpn7: item.mpn7,
-            make8: item.make8,
-            mpn8: item.mpn8,
-            remarks: item.remarks,
-            quantity: parsedQuantity > 0 ? parsedQuantity : 1,
-            location: item.referenceLocation,
+          await tx.transaction(async (row) => {
+            await row.insert(bomItemsTable).values({
+              bomId,
+              feederNumber,
+              partNumber: fallbackPart,
+              itemName: fallbackPart,
+              srNo: item.srNo,
+              internalPartNumber,
+              requiredQty: item.requiredQty,
+              referenceLocation: item.referenceLocation,
+              description: item.description,
+              values: item.values,
+              packageDescription: item.packageDescription,
+              make1: item.make1,
+              mpn1: item.mpn1,
+              make2: item.make2,
+              mpn2: item.mpn2,
+              make3: item.make3,
+              mpn3: item.mpn3,
+              make4: item.make4,
+              mpn4: item.mpn4,
+              make5: item.make5,
+              mpn5: item.mpn5,
+              make6: item.make6,
+              mpn6: item.mpn6,
+              make7: item.make7,
+              mpn7: item.mpn7,
+              make8: item.make8,
+              mpn8: item.mpn8,
+              remarks: item.remarks,
+              quantity: qty,
+              location: item.referenceLocation,
+            });
           });
           imported++;
         } catch (error) {
