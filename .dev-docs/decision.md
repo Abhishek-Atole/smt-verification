@@ -5622,3 +5622,175 @@ curl -s -o /dev/null -w '%{http_code}\n' \
 
 The second is the discriminator: **401 means the v2.7.0 route is being served, 404 means the old build is
 still running.** It is how the stale dev build was caught earlier today.
+
+## The splicing page reloaded itself every 10 seconds — a poll that claimed the session was unknown
+
+**Reported 2026-09-23:** *"the page has reload animate after each 5 to 8 sec"* on splicing.
+
+**Cause.** `SessionProvider` polls `/api/verification/sessions/active` every 10 seconds, and
+`loadActiveSession()` called **`setLoading(true)` on every invocation — including the poll.** Two consumers
+gate their entire view on that flag:
+
+| Consumer | What it renders while `loading` |
+|---|---|
+| `components/AppShell.tsx:204` | the shell's own loading state |
+| `feeder/pages/Splicing.tsx:1105` | `"Loading splice workflow..."` — **in place of the whole workflow** |
+
+So every 10 seconds the workflow was torn off the screen, the fetch resolved, and it came back. The 5–8s
+figure is the interval plus how long the fetch takes to return and settle. Mid-splice, with a spool in hand,
+that is indistinguishable from the page reloading itself.
+
+**Fixed at the source, not in the consumers.** The periodic refresh is now **silent**:
+`loadActiveSession({ silent: true })` skips `setLoading(true)`; the poll still updates `activeSession`
+exactly as before. Nothing else about the flag changed, so the first load still shows the loader, and every
+other consumer is fixed by the same line. A `silent` parameter on the loader rather than a guard in
+`Splicing.tsx` is deliberate — the second consumer is the app shell, and a per-consumer guard would have left
+it flashing.
+
+**Checked at the same time, and NOT the cause:** `AppShell`'s own `displayLoading` is only ever set to
+`false`, never back to true. `ActiveSession` uses React Query's `isLoading`, which in v5 is true only for the
+first load — `isFetching` is what a refetch sets — so its polling cannot reproduce this. The pattern to avoid
+is a **plain `useState` loading flag toggled by a timer-driven function**.
+
+**No automated test, and this one is worth one.** A test was written against `SessionProvider` with fake
+timers and removed after three attempts: `advanceTimersByTimeAsync` loops against React's own scheduling
+under fake timers and never returns, and a synchronous `advanceTimersByTime` deadlocks the same way. The file
+was deleted rather than left hanging in the suite. **The behaviour is therefore verified by reading, not by a
+run** — if it recurs, the fix to look for is a `setLoading(true)` reachable from an interval.
+
+## The report was missing every remark, and every operator but the last
+
+**Reported 2026-09-23:** *"i cant see the remark of the deviation component on the report ... and also the handover
+session has only the last operator data but i want all the name of the supervisor and operator and qa persons."*
+
+Three separate gaps, and the middle one was mine.
+
+### 1. `remarks` was never in the report payload
+
+`loadReportDeviations` selected `reason` and `qaDetail` but **not `remarks` or `qaRemarks`** — so the printed
+record carried why a substitution was raised and never what the operator (or QA) wrote about it, which is the
+one free-text field a reviewer actually reads. The earlier deviations section was built from this same query,
+so the omission was baked in from the start.
+
+**Added both**, and they now travel to all three outputs:
+
+| Output | Where the remark appears |
+|---|---|
+| on-screen report | a REMARKS column, with QA's note beneath the operator's |
+| PDF | a Remarks column (`QA: …` appended under the operator's remark) |
+| XLSX | separate `Remarks` and `QA Remarks` columns |
+
+### 2. The on-screen report rendered no deviations at all
+
+Only the PDF and XLSX had a deviations section. The report page — the thing with the Customize panel — showed
+nothing. **Added a COMPONENT DEVIATIONS section** and a **Deviations checkbox in the Customize panel, ON by
+default**, matching the existing PASS / FAIL / Spool / Splices / Alts / Latest pattern.
+
+**The toggle filters the SCREEN view only**, like every other checkbox in that panel — the PDF and XLSX are not
+generated from this page's state. What is printed is controlled per deviation by QA's "print in report" toggle
+(`include_in_report`). Two switches, deliberately: QA decides per deviation what belongs in the signed record;
+the operator decides what to look at on screen.
+
+### 3. Every handover was in the payload and nothing rendered it
+
+`handovers` has been in the report payload since Spec 4.7 — one entry per shift segment, each with the operator
+pair and the supervisor/QA **named at accept**. **Neither report read it.** Both showed only the session row's
+names, and `sessions.operator_name` is *rewritten on every handover accept*, so a changeover that ran across
+three shifts printed one operator and silently lost the other two. Confirmed live on session 105: **2 handover
+segments**, session row naming **1** operator.
+
+**Added a SHIFT HANDOVERS section** to the on-screen report, a **Shift Handovers table** to the PDF before the
+Approvals block, and a **Handovers sheet** to the XLSX — all three listing every segment: from/to operator,
+shift output, remark, the supervisor and QA recorded at that accept, and the timestamps.
+
+The Approvals block still shows the session-level pair, unchanged — it is the creation-time record, and the new
+section is what makes the continuation names visible rather than replacing them.
+
+**Verification:** integration **14 files / 102 passed / 0 failed** (the report test now asserts both remarks),
+api-server unit **350 passed**, client **67 passed**, both typechecks clean. PDF renders on a real handover
+session (93,873 bytes). **Not browser-verified** — the two new on-screen sections have never been rendered.
+
+**Not yet on the client:** this is source only. v2.7.0 is already deployed and does not contain any of it.
+
+### The new sections printed ten blank pages
+
+**Found 2026-09-23 by opening the generated PDF rather than trusting it.** The demo changeover produced an
+**11-page** report: page 1 correct, page 2 carrying nothing but the subtitle *"2 handover(s) recorded during
+this changeover"*, pages 3–11 empty frames.
+
+**Cause.** The Shift Handovers header was drawn at the very bottom of page 1. PDFKit flows `text()` onto a
+fresh page on its own when it does not fit, so the title and subtitle landed on page 2 while the caller kept
+drawing rows at the old `y` — and kept paginating.
+
+**Fixed with one guard, `ensureRoom(needed)`, called before a section header and before the Approvals block**:
+if there is not enough room, break the page first. Break **before** the header rather than letting the header
+break itself — the caller's `y` has to move too. That is the whole bug; the header helpers were never wrong
+in isolation, they were given no room check.
+
+**Result: 11 pages → 2.** Checked the existing reports at the same time — sessions 98 and 103 render 2 pages,
+105 renders 1, none with a stray blank run.
+
+**Worth remembering:** this class of fault is invisible to the tests. Every assertion passed while the PDF had
+ten blank pages in it, because a PDF "renders" whether or not what it renders makes sense. It took converting
+the output to images and looking at it.
+
+## BOM import: a 12 KB file came back "500 Internal Server Error"
+
+**Reported:** importing a BOM with more than ~30 component rows failed with `500 Internal Server Error`. The
+wizard's own file was 12 KB. Wanted: up to **300 component rows in one program**.
+
+It was not one bug. It was four, stacked, and the first one is the only one the user could see.
+
+**1. The body never reached the route.** `app.ts` mounted `express.json({ limit: "10kb" })` **globally**. The
+CSV wizard posts the whole parsed sheet as one JSON array, so a 300-row program (~91 KB measured, ~150 KB with
+all eight make/MPN pairs filled) died in the parser. Because `express.json` is registered at line 184 and the
+BOM router is mounted at line 242, `next(err)` skipped every route and jumped straight to the 4-arg error
+handler. Measured on a scratch app replicating both: **30 rows = 8,981 B → 200; 40 rows = 11,991 B → 500, and
+the route handler's invocation count proved it never ran.** That is the ~30-row wall, exactly.
+
+**Fixed** by mounting a larger parser on that one path, ahead of the global one:
+`app.use("/api/bom/:bomId/import", express.json({ limit: "5mb" }))`. body-parser leaves an already-parsed body
+alone (`req._body`), so the global 10 KB parser steps aside for that path only. Verified, not assumed — the
+same scratch app shows 300 rows → **200, 300 rows**, while `/api/bom/:bomId/other` with a 20 KB body is still
+rejected at 10 KB with **0 handler invocations**. The param path in `app.use` does compile and match under
+Express 5's path-to-regexp v8; if it ever stops matching, the fallback is the `/api/bom` prefix, which *would*
+widen every BOM write and should not be taken quietly.
+
+**2. The error handler lied about the status.** The handler always answered `res.status(500).json({ error:
+"Internal Server Error" })`, discarding `err.status`. body-parser's rejection is a **413**. So "your upload is
+too big" was reported as a server crash. **Fixed** by honouring `err.status`/`err.statusCode`: 413 →
+"Request body is too large", `entity.parse.failed` → "Malformed JSON in request body", everything else keeps
+the 500. Checked first that nothing in the codebase throws an error carrying a `status` — only body-parser
+does — so the blast radius is exactly those two cases.
+
+**3. One bad row lost the whole batch.** The per-row `try/catch` sat *inside* a single `db.transaction`, and it
+covered **only the INSERT**. Postgres has no per-statement rollback: the first failure aborts the transaction,
+and the **duplicate-check SELECT at `bom.ts:720` — which is outside the try** — then throws `25P02` straight
+out of the transaction callback. drizzle rolled back and the route's outer catch returned 500 with
+`imported: 0`, discarding the rows that had already inserted. Measured: 5 rows with one poisoned
+`requiredQty: "99999999999999999999"` → **0 of 5 imported, errors: ["Internal server error"]**.
+
+**Fixed** by wrapping only the insert in a nested `tx.transaction(...)`, which drizzle's node-postgres driver
+emits as `SAVEPOINT` / `ROLLBACK TO` (`drizzle-orm@0.45.2/pg-core/node-postgres/session.js:205`), so a bad row
+rolls back itself and the rest still commit. The quantity is also **validated before the insert** now: empty →
+1, otherwise it must parse to an integer in `1…9_999_999_999` (`quantity` is `numeric(12,2)` — 10 integer
+digits). Previously an unparseable quantity was silently stored as `1` and an oversized one overflowed the
+column.
+
+**4. A failed import left an empty BOM.** The client creates the header (`POST /api/bom`) and the items
+(`POST /api/bom/:id/import`) in two requests, so when the second died the header stayed — which is why the user
+saw "the empty bom is generated". **Fixed** in both callers (`BomImportWizard.tsx`, `ManualEntryForm.tsx` — the
+latter is live on the BOM manager page and had the identical defect): on failure, `DELETE /api/bom/:id` moves
+the orphan to Trash, and if even that fails the toast names the BOM to remove by hand. Cost: this fires the
+route's normal `BOM_DELETED` audit + QA notification.
+
+**Verification.** New `__tests__/integration/bom-import.test.ts` pins all three server behaviours — 300 rows
+imported, one bad row costs only itself (299 imported, one named error), and an oversized body reports **413
+not 500**. The 300-row case asserts the payload is **> 10 KB**, so the test fails loudly rather than going green
+if the payload ever shrinks under the old cap. Integration suite **15 files / 105 passed** (was 14/102), API
+unit **350 passed**, client **67 passed**, both typechecks clean. Against the **rebuilt and restarted** dev API:
+`POST /api/bom/1/import` with 10,871 B and no session → **401** (it parses now; the old build answered a fake
+500 before auth), and `POST /api/bom/1/items` with 20 KB → **413 "Request body is too large"**.
+
+**Not verified end-to-end in the browser**, and **not on the client** — v2.7.0 is deployed and predates all of
+this. No migration is involved.
