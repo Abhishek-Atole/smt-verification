@@ -5556,3 +5556,69 @@ non-BOM spool on the same approved feeder still 400.
 **Verification:** integration **14 files / 102 passed / 0 failed**, client **67 passed**, both typechecks
 clean. Not written to session 103 — that save would add rows to the append-only audit chain, which cannot be
 undone — so this was verified in the scratch database.
+
+## v2.7.0 to the client — the deploy succeeded, and the script's last two steps could not run
+
+**Deployed 2026-09-23.** Tag `v2.7.0` (commit `6acd999`). Client `ucalelectronics98@192.168.10.114`.
+
+### The two traps were both real, and both avoided
+
+1. **Nothing was committed.** Everything from this session was uncommitted, and
+   `package-release.sh` ships `git archive <TAG>` — packaging as asked would have produced a tarball
+   identical to v2.6.0 and changed nothing on the client. **Committed and tagged first.**
+2. **`0014` was outside the update glob.** The v2.6.0 script applied
+   `000[6-9]_*.sql 001[0-3]_*.sql`; `0014_deviation_qa_detail_and_attachments.sql` matched neither, and
+   `[ -f ] || continue` makes a miss silent. **Widened to `001[0-9]_*.sql`** and verified by expanding the
+   glob before shipping — nine migrations listed, 0014 among them. The client had been three migrations
+   behind before this release and would have been one behind after it, with an API querying columns the
+   database did not have.
+
+### What the deploy did
+
+Backup **3.1 MB** first, then overlay → build → migrations (**all nine applied, 0014 confirmed in the log**)
+→ re-lock → service start → smoke test. The service came up healthy on **4000**, and the asset check
+returned `200 text/css` and `200 text/javascript` — no CORS/blank-page trap.
+
+**The re-lock fix from v2.6.0 held.** The tree was handed back to `root:smt-app` before the service started,
+so the "Permission denied / CHDIR" failure that took v2.6.0 down did not recur.
+
+### The script's LAST TWO STEPS CANNOT RUN, and this is why
+
+Step 5d locks the tree to `root:smt-app` at 750/640. **Both steps that follow run as `$BUILD_USER`**, which
+after the lock cannot even `cd` into it:
+
+```
+== Backfilling BOM snapshots ==
+sh: 1: cd: can't cd to /home/ucalelectronics98/smt-verification
+== Generating license activation string ==
+Update did not finish.
+```
+
+The backfill warns and continues. The license step is fatal — `die "license generation failed"` — so the
+script reported failure **with the app already up and healthy**. This is the SAME failure v2.6.0 hit: there
+the backfill was run by hand, and the ordering bug was never noticed because the deploy had already died
+earlier for a different reason.
+
+**Fixed in the v2.7.0 script: both steps now run as root**, which reads a locked tree. The backfill also
+invokes `artifacts/api-server/node_modules/.bin/tsx` directly rather than through `pnpm`, which needs
+corepack and a writable cache — the recipe recorded when v2.6.0's backfill ran by hand.
+
+**Still to run on the client** (the deploy could not): the backfill, and the license line for new devices.
+Both are in the script's own warning text. The app itself does not depend on either — it is serving.
+
+### Verification not completed, and why
+
+Mid-verification this machine **lost its route to the client**: it is now on `192.168.3.189` (Wi-Fi) with no
+route to `192.168.10.0/24` at all, so `ping`, SSH and `curl` all fail. Earlier in the same session SSH to
+`192.168.10.114` worked repeatedly. **This is a network change on the development machine, not a client
+failure** — and it is the reason the last checks below come from the script's own output rather than a fresh
+probe. Confirm the client from a machine on that subnet:
+
+```
+curl -s -o /dev/null -w '%{http_code}\n' http://192.168.10.114:4000/api/health          # expect 200
+curl -s -o /dev/null -w '%{http_code}\n' \
+  http://192.168.10.114:4000/api/deviations/00000000-0000-0000-0000-000000000000/attachments
+```
+
+The second is the discriminator: **401 means the v2.7.0 route is being served, 404 means the old build is
+still running.** It is how the stale dev build was caught earlier today.
