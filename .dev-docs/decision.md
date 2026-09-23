@@ -5794,3 +5794,38 @@ unit **350 passed**, client **67 passed**, both typechecks clean. Against the **
 
 **Not verified end-to-end in the browser**, and **not on the client** — v2.7.0 is deployed and predates all of
 this. No migration is involved.
+
+## v2.8.0 to the client — and the deploy script's root fix is confirmed
+
+**Deployed 2026-09-24**, commit `b3bc66b`, tag `v2.8.0`. Ran clean end to end on the first attempt.
+
+Four commits, cut as one release: the splicing 10-second poll fix (`3747ce4`), report remarks + every handover
+name + a deviation that carries the part + the PDF pagination fix (`f82e5df`), the BOM import (`cd1faf3`), and
+docs. Dependencies were unchanged since v2.7.0, so no `pnpm install` was needed on the client, and the release
+adds **no migration** — the client was already at `0014`.
+
+**Both v2.7.0 failures are fixed.** The two steps that had silently failed after the re-lock —
+`ok: BOM snapshots backfilled` and `ok: Generating license activation string` — both reported success this time,
+which is the root-user change in the script proving itself. The migration step re-applies the whole 0006–0014
+set by design; the log is a wall of "already exists, skipping" and that is a clean no-op.
+
+**The `sed` trap.** The new script was made by copying v2.7.0 and replacing `2.7.0` → `2.8.0`. That also rewrote
+a comment describing *older* releases — it turned "this step silently did nothing on v2.6.0 AND on v2.7.0" into a
+false claim about v2.8.0. Caught by diffing the new script against the old one and reading every changed line.
+Version strings are only some of the matches; always read the diff.
+
+**Verified from outside this time** — the check that v2.7.0 never got, because the dev machine had lost its
+route. It is on `192.168.10.193/24` again. All four probes are credential-free and side-effect-free, because
+`express.json` runs *before* auth: health **200**; the attachments route **401** (not 404, so a current build is
+running); `POST /api/bom/1/import` with an **over-10 KB** body → **401**, where the old build answered a fake
+500; and `POST /api/bom/1/items` with 20 KB → **413 "Request body is too large"**, which proves both that the
+rest of the API is still capped at 10 KB and that the honest error handler is live.
+
+**A near-miss worth recording:** the first run of that import probe used a 8,781-byte payload and returned 401,
+which looked like a pass — but it was *under* the old 10 KB cap, so it proved nothing at all. Re-ran at 16 KB
+and 123 KB. When a test is meant to cross a threshold, assert the input actually crossed it.
+
+**Still unverified:** the four UI paths this release carries were never opened in a browser — the report's
+COMPONENT DEVIATIONS section and its `Customize` toggle, the SHIFT HANDOVERS section, the splicing save with a
+deviation-accepted spool, and the QA deviation card. They are API-tested only. If something looks wrong on the
+shop floor, that is where to look first.
