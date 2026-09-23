@@ -498,6 +498,10 @@ type ReportDeviation = {
   standardComponent: string | null;
   deviationComponent: string;
   reason: string;
+  // The operator's remark and QA's decision note. Both were missing from the report entirely —
+  // the printed record showed the reason but not what anybody wrote about it.
+  remarks: string | null;
+  qaRemarks: string | null;
   referenceNumber: string | null;
   qaStatus: string;
   qaApproverName: string | null;
@@ -512,6 +516,8 @@ async function loadReportDeviations(sessionId: number): Promise<ReportDeviation[
       standardComponent: componentDeviationsTable.standardComponent,
       deviationComponent: componentDeviationsTable.deviationComponent,
       reason: componentDeviationsTable.reason,
+      remarks: componentDeviationsTable.remarks,
+      qaRemarks: componentDeviationsTable.qaRemarks,
       referenceNumber: componentDeviationsTable.referenceNumber,
       qaStatus: componentDeviationsTable.qaStatus,
       qaApproverName: componentDeviationsTable.qaApproverName,
@@ -3290,7 +3296,7 @@ router.get("/sessions/:sessionId/report/pdf", requireRole("qa", "supervisor", "a
       return;
     }
 
-    const { session: reportSession, summary, reportRows, deviations } = reportPayload;
+    const { session: reportSession, summary, reportRows, deviations, handovers } = reportPayload;
 
     const [baseSession] = await db.select().from(sessionsTable).where(eq(sessionsTable.id, sessionId));
     const [bom] = baseSession?.bomId
@@ -3926,20 +3932,36 @@ router.get("/sessions/:sessionId/report/pdf", requireRole("qa", "supervisor", "a
     // Non-BOM components used under a deviation. Omitted entirely when there are none, and when
     // QA has ticked every one out of the report — a clean changeover looks exactly as it did
     // before this section existed.
+    // A section header drawn too close to the bottom makes PDFKit flow its own text onto a fresh
+    // page by itself, while the caller keeps drawing at the old `y` — the result was a run of
+    // near-empty pages carrying nothing but the subtitle. Break BEFORE the header, not during it.
+    const ensureRoom = (needed: number) => {
+      if (y + needed > pageH - 30) {
+        doc.addPage({ size: "A4", layout: "landscape", margins: { top: 20, bottom: 20, left: 20, right: 20 } });
+        y = 20;
+        _pageNum += 1;
+        drawSimpleHeader();
+        return true;
+      }
+      return false;
+    };
+
     const drawDeviationTable = () => {
       if (deviations.length === 0) return;
 
+      ensureRoom(70);
       drawSectionHeader("Component Deviations", `${deviations.length} substituted component(s) recorded against this changeover`);
 
       const dCols = [
-        { label: "Feeder", width: usable * 0.08 },
-        { label: "BOM Requires", width: usable * 0.16 },
-        { label: "Using Instead", width: usable * 0.16 },
-        { label: "Reason", width: usable * 0.17 },
-        { label: "Reference", width: usable * 0.10 },
-        { label: "Raised By", width: usable * 0.10 },
-        { label: "QA", width: usable * 0.08 },
-        { label: "QA Detail", width: usable * 0.15 },
+        { label: "Feeder", width: usable * 0.07 },
+        { label: "BOM Requires", width: usable * 0.14 },
+        { label: "Using Instead", width: usable * 0.14 },
+        { label: "Reason", width: usable * 0.14 },
+        { label: "Remarks", width: usable * 0.15 },
+        { label: "Reference", width: usable * 0.08 },
+        { label: "Raised By", width: usable * 0.08 },
+        { label: "QA", width: usable * 0.07 },
+        { label: "QA Detail", width: usable * 0.14 },
       ];
 
       const dHeaderH = 18;
@@ -3960,11 +3982,18 @@ router.get("/sessions/:sessionId/report/pdf", requireRole("qa", "supervisor", "a
       drawDeviationHeader();
 
       deviations.forEach((d) => {
+        // QA's decision note rides with the operator's remark: the printed record should carry
+        // what was written about the substitution, not only why it was raised.
+        const remarksText = [d.remarks, d.qaRemarks ? `QA: ${d.qaRemarks}` : null]
+          .filter(Boolean)
+          .join("\n") || "—";
+
         const values = [
           d.feederNumber,
           d.standardComponent ?? "—",
           d.deviationComponent,
           d.reason,
+          remarksText,
           d.referenceNumber ?? "—",
           d.raisedByName ?? "—",
           d.qaStatus,
@@ -3987,7 +4016,7 @@ router.get("/sessions/:sessionId/report/pdf", requireRole("qa", "supervisor", "a
         let xc = left;
         values.forEach((value, colIdx) => {
           const text = String(value ?? "—");
-          if (colIdx === 6) {
+          if (colIdx === 7) {
             // The QA verdict is the one cell worth colour: a rejected substitution on the
             // printed record is what a reviewer is looking for.
             const rejected = text.toLowerCase() === "rejected";
@@ -4009,7 +4038,96 @@ router.get("/sessions/:sessionId/report/pdf", requireRole("qa", "supervisor", "a
       y += 10;
     };
 
+    // Every operator, supervisor and QA who touched this changeover — not just the ones the
+    // session row happens to name at the end. `sessions.operator_name` is rewritten on each
+    // handover accept, so the Approvals block below shows the LAST pair; without this section a
+    // changeover that ran across three shifts printed one operator and lost the other two.
+    const drawHandoverTable = () => {
+      if (handovers.length === 0) return;
+
+      ensureRoom(70);
+      drawSectionHeader("Shift Handovers", `${handovers.length} handover(s) recorded during this changeover`);
+
+      const hCols = [
+        { label: "Initiated", width: usable * 0.10 },
+        { label: "From Operator", width: usable * 0.16 },
+        { label: "To Operator", width: usable * 0.16 },
+        { label: "Shift Output", width: usable * 0.09 },
+        { label: "Remark", width: usable * 0.19 },
+        { label: "Supervisor", width: usable * 0.13 },
+        { label: "QA", width: usable * 0.13 },
+        { label: "Status", width: usable * 0.04 },
+      ];
+
+      const hHeaderH = 18;
+      const drawHandoverHeader = () => {
+        let xh = left;
+        hCols.forEach((col) => {
+          doc.fillColor(C.SLATE_800).rect(xh, y, col.width, hHeaderH).fill();
+          doc.strokeColor(C.SLATE_800).lineWidth(0.4).rect(xh, y, col.width, hHeaderH).stroke();
+          doc.fillColor(C.WHITE).font("Helvetica-Bold").fontSize(6.5).text(col.label.toUpperCase(), xh + 2, y + 5, {
+            width: col.width - 4, align: "center",
+          });
+          xh += col.width;
+        });
+        doc.fillColor(C.AMBER_700).rect(left, y + hHeaderH, usable, 1).fill();
+        y += hHeaderH + 1;
+      };
+
+      drawHandoverHeader();
+
+      const fmtWhen = (value: string | Date | null) => {
+        if (!value) return "—";
+        const d = new Date(value);
+        return Number.isNaN(d.getTime()) ? "—" : d.toLocaleString();
+      };
+
+      handovers.forEach((h) => {
+        const values = [
+          fmtWhen(h.initiatedAt),
+          h.fromOperatorName ?? "—",
+          h.toOperatorName ?? "—",
+          h.productionQty != null ? String(h.productionQty) : "—",
+          h.remarks ?? "—",
+          // Named by the INCOMING operator at accept — the continuation pair, which is the point
+          // of recording it per segment rather than once on the session.
+          h.supervisorName ?? "—",
+          h.qaName ?? "—",
+          h.status,
+        ];
+
+        const rowHeights = values.map((value, index) =>
+          measureCellHeight(String(value ?? "—"), hCols[index].width, 6.5, index === 1 || index === 2),
+        );
+        const rowH = Math.max(16, Math.ceil(Math.max(...rowHeights) + 6));
+
+        if (y + rowH > pageH - 30) {
+          doc.addPage({ size: "A4", layout: "landscape", margins: { top: 20, bottom: 20, left: 20, right: 20 } });
+          y = 20;
+          _pageNum += 1;
+          drawSimpleHeader();
+          drawHandoverHeader();
+        }
+
+        let xc = left;
+        values.forEach((value, colIdx) => {
+          const text = String(value ?? "—");
+          doc.fillColor(C.WHITE).rect(xc, y, hCols[colIdx].width, rowH).fill();
+          const bold = colIdx === 1 || colIdx === 2;
+          doc.fillColor(C.SLATE_900).font(bold ? "Helvetica-Bold" : "Helvetica").fontSize(6.5)
+            .text(text, xc + 2, y + 4, { width: hCols[colIdx].width - 4 });
+          doc.strokeColor(C.SLATE_300).lineWidth(0.4).rect(xc, y, hCols[colIdx].width, rowH).stroke();
+          xc += hCols[colIdx].width;
+        });
+
+        y += rowH;
+      });
+
+      y += 10;
+    };
+
     const drawApprovals = () => {
+      ensureRoom(90);
       drawSectionHeader("Approvals & Sign-off", "Acknowledged by the listed roles under standard changeover protocol");
 
       const roles = ["SUPERVISOR", "OPERATOR", "QA ENGINEER", "PRODUCTION MANAGER"];
@@ -4054,6 +4172,7 @@ router.get("/sessions/:sessionId/report/pdf", requireRole("qa", "supervisor", "a
     drawTable();
     drawSpliceTable();
     drawDeviationTable();
+    drawHandoverTable();
     drawApprovals();
 
     doc.end();
@@ -4079,7 +4198,7 @@ router.get("/sessions/:sessionId/report/xlsx", requireRole("operator", "qa", "su
       res.status(404).json({ error: "Session not found" });
       return;
     }
-    const { session: s, summary, reportRows, deviations } = payload;
+    const { session: s, summary, reportRows, deviations, handovers } = payload;
     const reportId = formatSmtSessionId(s.startedAt ? new Date(s.startedAt) : new Date(), s.id);
 
     const wb = new ExcelJS.Workbook();
@@ -4170,6 +4289,8 @@ router.get("/sessions/:sessionId/report/xlsx", requireRole("operator", "qa", "su
         { header: "BOM Requires", key: "standard", width: 24 },
         { header: "Using Instead", key: "used", width: 24 },
         { header: "Reason", key: "reason", width: 32 },
+        { header: "Remarks", key: "remarks", width: 32 },
+        { header: "QA Remarks", key: "qaRemarks", width: 32 },
         { header: "Reference", key: "ref", width: 16 },
         { header: "Raised By", key: "raisedBy", width: 18 },
         { header: "QA", key: "qa", width: 12 },
@@ -4183,6 +4304,8 @@ router.get("/sessions/:sessionId/report/xlsx", requireRole("operator", "qa", "su
           standard: fmt(d.standardComponent),
           used: fmt(d.deviationComponent),
           reason: fmt(d.reason),
+          remarks: fmt(d.remarks),
+          qaRemarks: fmt(d.qaRemarks),
           ref: fmt(d.referenceNumber),
           raisedBy: fmt(d.raisedByName),
           qa: fmt(d.qaStatus),
@@ -4191,6 +4314,41 @@ router.get("/sessions/:sessionId/report/xlsx", requireRole("operator", "qa", "su
         });
       });
       dev.getRow(1).font = { bold: true };
+    }
+
+    // The session row names one operator/supervisor/QA — the LAST pair, because each handover
+    // accept rewrites it. The shifts that ran before that are only in this list.
+    if (handovers.length > 0) {
+      const ho = wb.addWorksheet("Handovers");
+      ho.columns = [
+        { header: "#", key: "idx", width: 5 },
+        { header: "Initiated", key: "initiated", width: 22 },
+        { header: "From Operator", key: "from", width: 20 },
+        { header: "To Operator", key: "to", width: 20 },
+        { header: "Shift Output", key: "qty", width: 12 },
+        { header: "Remark", key: "remarks", width: 32 },
+        { header: "Supervisor (at accept)", key: "supervisor", width: 22 },
+        { header: "QA (at accept)", key: "qa", width: 22 },
+        { header: "Accepted", key: "accepted", width: 22 },
+        { header: "Status", key: "status", width: 12 },
+      ];
+      const when = (value: string | Date | null) =>
+        value && !Number.isNaN(new Date(value).getTime()) ? new Date(value).toLocaleString() : "—";
+      handovers.forEach((h, i: number) => {
+        ho.addRow({
+          idx: i + 1,
+          initiated: when(h.initiatedAt),
+          from: fmt(h.fromOperatorName),
+          to: fmt(h.toOperatorName),
+          qty: fmt(h.productionQty),
+          remarks: fmt(h.remarks),
+          supervisor: fmt(h.supervisorName),
+          qa: fmt(h.qaName),
+          accepted: when(h.acceptedAt),
+          status: fmt(h.status),
+        });
+      });
+      ho.getRow(1).font = { bold: true };
     }
 
     res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");

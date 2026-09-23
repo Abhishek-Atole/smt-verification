@@ -6,7 +6,7 @@ import {
 } from "@workspace/api-client-react";
 import {
   Loader2, Download, FileText, CheckCircle2, AlertCircle,
-  Clock, Scissors, Settings2,
+  Clock, Scissors, Settings2, AlertTriangle, Users,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -72,6 +72,10 @@ export default function SessionReport() {
   const [showReject, setShowReject] = useState(true);
   const [showSpoolBarcode, setShowSpoolBarcode] = useState(true);
   const [showSplices, setShowSplices] = useState(true);
+  // The deviation record — what was substituted for what, why, and what everybody wrote about it.
+  // ON by default: a changeover that used a non-BOM part should say so unless someone deliberately
+  // takes it off the sheet.
+  const [showDeviations, setShowDeviations] = useState(true);
   const [showAlternates, setShowAlternates] = useState(true);
   const [latestOnly, setLatestOnly] = useState(false);
   const [showCustomize, setShowCustomize] = useState(false);
@@ -371,6 +375,10 @@ export default function SessionReport() {
             <div className="flex items-center gap-2">
               <Checkbox id="chk-splice" checked={showSplices} onCheckedChange={(v) => setShowSplices(Boolean(v))} />
               <Label htmlFor="chk-splice" className="cursor-pointer text-amber-600 font-bold text-xs sm:text-sm">Splices</Label>
+            </div>
+            <div className="flex items-center gap-2">
+              <Checkbox id="chk-deviations" checked={showDeviations} onCheckedChange={(v) => setShowDeviations(Boolean(v))} />
+              <Label htmlFor="chk-deviations" className="cursor-pointer text-amber-700 dark:text-amber-400 font-bold text-xs sm:text-sm">Deviations</Label>
             </div>
             <div className="flex items-center gap-2">
               <Checkbox id="chk-alternates" checked={showAlternates} onCheckedChange={(v) => setShowAlternates(Boolean(v))} />
@@ -780,6 +788,101 @@ export default function SessionReport() {
                       <TableCell className="font-mono text-amber-600 font-bold">{sp.durationSeconds != null ? `${sp.durationSeconds}s` : "-"}</TableCell>
                     </TableRow>
                   ))}
+              </TableBody>
+            </Table>
+          </div>
+        </div>
+      )}
+
+      {/* Component Deviations — every non-BOM part used on this changeover, with what was written
+          about it. Rendered from the report payload; `remarks` is the operator's, `qaRemarks` QA's. */}
+      {showDeviations && ((report as any).deviations ?? []).length > 0 && (
+        <div className="bg-card border border-amber-300 dark:border-amber-800 rounded-sm overflow-hidden">
+          <div className="bg-amber-50/70 dark:bg-amber-950/30 p-3 border-b border-amber-200 dark:border-amber-800 font-mono font-bold text-sm flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-600" />
+            <span className="text-amber-700 dark:text-amber-400">
+              COMPONENT DEVIATIONS — {((report as any).deviations ?? []).length} substituted part(s)
+            </span>
+          </div>
+          <div className="overflow-x-auto">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="font-mono">FEEDER</TableHead>
+                  <TableHead className="font-mono">BOM REQUIRES</TableHead>
+                  <TableHead className="font-mono">USING INSTEAD</TableHead>
+                  <TableHead className="font-mono">REASON</TableHead>
+                  <TableHead className="font-mono">REMARKS</TableHead>
+                  <TableHead className="font-mono">REFERENCE</TableHead>
+                  <TableHead className="font-mono">RAISED BY</TableHead>
+                  <TableHead className="font-mono">QA</TableHead>
+                  <TableHead className="font-mono">QA DETAIL</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {((report as any).deviations ?? []).map((d: any, idx: number) => (
+                  <TableRow key={d.id ?? idx} className="bg-amber-50/30 dark:bg-amber-950/10">
+                    <TableCell className="font-mono font-bold">{d.feederNumber}</TableCell>
+                    <TableCell className="font-mono text-muted-foreground text-xs">{d.standardComponent || "—"}</TableCell>
+                    <TableCell className="font-mono font-bold text-amber-700 dark:text-amber-400 text-xs">{d.deviationComponent}</TableCell>
+                    <TableCell className="font-mono text-xs">{d.reason || "—"}</TableCell>
+                    <TableCell className="font-mono text-xs whitespace-pre-wrap">
+                      {d.remarks || "—"}
+                      {d.qaRemarks && (
+                        <div className="text-muted-foreground">QA: {d.qaRemarks}</div>
+                      )}
+                    </TableCell>
+                    <TableCell className="font-mono text-muted-foreground text-xs">{d.referenceNumber || "—"}</TableCell>
+                    <TableCell className="font-mono text-muted-foreground text-xs">{d.raisedByName || "—"}</TableCell>
+                    <TableCell className={`font-mono font-bold text-xs ${
+                      d.qaStatus === "approved" ? "text-green-600" : d.qaStatus === "rejected" ? "text-red-600" : "text-amber-600"
+                    }`}>{(d.qaStatus || "").toUpperCase()}</TableCell>
+                    <TableCell className="font-mono text-muted-foreground text-xs whitespace-pre-wrap">{d.qaDetail || "—"}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        </div>
+      )}
+
+      {/* Shift Handovers — EVERY operator, supervisor and QA who ran this changeover. The session
+          row only carries the last pair, because each accept rewrites operator_name. */}
+      {((report as any).handovers ?? []).length > 0 && (
+        <div className="bg-card border border-border rounded-sm overflow-hidden">
+          <div className="bg-muted/50 p-3 border-b border-border font-mono font-bold text-sm flex items-center gap-2">
+            <Users className="w-4 h-4 text-muted-foreground" />
+            <span>SHIFT HANDOVERS — {((report as any).handovers ?? []).length} handover(s)</span>
+          </div>
+          <div className="overflow-x-auto">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="font-mono">INITIATED</TableHead>
+                  <TableHead className="font-mono">FROM OPERATOR</TableHead>
+                  <TableHead className="font-mono">TO OPERATOR</TableHead>
+                  <TableHead className="font-mono">SHIFT OUTPUT</TableHead>
+                  <TableHead className="font-mono">REMARK</TableHead>
+                  <TableHead className="font-mono">SUPERVISOR (AT ACCEPT)</TableHead>
+                  <TableHead className="font-mono">QA (AT ACCEPT)</TableHead>
+                  <TableHead className="font-mono">STATUS</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {((report as any).handovers ?? []).map((h: any, idx: number) => (
+                  <TableRow key={idx}>
+                    <TableCell className="font-mono text-muted-foreground text-xs">
+                      {h.initiatedAt ? format(new Date(h.initiatedAt), "dd MMM HH:mm") : "—"}
+                    </TableCell>
+                    <TableCell className="font-mono font-bold">{h.fromOperatorName || "—"}</TableCell>
+                    <TableCell className="font-mono font-bold">{h.toOperatorName || "—"}</TableCell>
+                    <TableCell className="font-mono">{h.productionQty ?? "—"}</TableCell>
+                    <TableCell className="font-mono text-muted-foreground text-xs">{h.remarks || "—"}</TableCell>
+                    <TableCell className="font-mono text-xs">{h.supervisorName || "—"}</TableCell>
+                    <TableCell className="font-mono text-xs">{h.qaName || "—"}</TableCell>
+                    <TableCell className="font-mono text-xs">{(h.status || "").toUpperCase()}</TableCell>
+                  </TableRow>
+                ))}
               </TableBody>
             </Table>
           </div>

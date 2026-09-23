@@ -389,14 +389,18 @@ describe.runIf(runIntegration)("deviation components — raise, approve, and the
 
   test("the report prints the deviations QA did not exclude", async () => {
     const sessionId = await makeSession();
-    const kept = await raise(sessionId, operatorCookie, { feederNumber: "F02", deviationComponent: "KEEP123" });
+    const kept = await raise(sessionId, operatorCookie, {
+      feederNumber: "F02",
+      deviationComponent: "KEEP123",
+      remarks: "operator remark",
+    });
     const dropped = await raise(sessionId, operatorCookie, { feederNumber: "F03", deviationComponent: "DROP456" });
 
     await request(app)
       .post(`/api/deviations/${kept.body.deviation.id}/approve`)
       .set("Cookie", qaCookie)
       .set("X-Requested-With", csrf)
-      .send({ qaDetail: "printed" })
+      .send({ qaDetail: "printed", remarks: "qa decision note" })
       .expect(200);
     await request(app)
       .post(`/api/deviations/${dropped.body.deviation.id}/approve`)
@@ -408,10 +412,19 @@ describe.runIf(runIntegration)("deviation components — raise, approve, and the
     const report = await request(app).get(`/api/sessions/${sessionId}/report`).set("Cookie", qaCookie);
     expect(report.status).toBe(200);
 
-    const printed = (report.body.deviations as Array<{ deviationComponent: string; qaDetail: string | null }>);
+    const printed = (report.body.deviations as Array<{
+      deviationComponent: string;
+      qaDetail: string | null;
+      remarks: string | null;
+      qaRemarks: string | null;
+    }>);
     expect(printed.map((d) => d.deviationComponent)).toEqual(["KEEP123"]);
-    // ...and the write-up travels with it, which is the reason for printing it at all.
+    // The write-up travels with it, which is the reason for printing it at all...
     expect(printed[0].qaDetail).toBe("printed");
+    // ...and so does the REMARK. The report carried the reason but not what the operator (or QA)
+    // wrote about it, so the printed record was missing the one free-text field a reviewer reads.
+    expect(printed[0].remarks).toBe("operator remark");
+    expect(printed[0].qaRemarks).toBe("qa decision note");
 
     // The section is drawn, not just queried: a render fault here is a 500 for whoever downloads
     // the report, which is exactly the kind of failure this test exists to catch.
