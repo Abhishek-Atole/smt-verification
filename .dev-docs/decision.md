@@ -5829,3 +5829,557 @@ and 123 KB. When a test is meant to cross a threshold, assert the input actually
 COMPONENT DEVIATIONS section and its `Customize` toggle, the SHIFT HANDOVERS section, the splicing save with a
 deviation-accepted spool, and the QA deviation card. They are API-tested only. If something looks wrong on the
 shop floor, that is where to look first.
+
+## Session History — tick sessions, download them as one bundle
+
+Session History could only open one report at a time. It now has a checkbox column (desktop table and mobile
+cards), a **SELECT ALL SHOWN** control, and a **DOWNLOAD SELECTED** button that fetches each ticked session's
+report and hands the operator **one ZIP** — or, for a single tick, the PDF directly.
+
+**Client-only.** No API route, no schema change, no server dependency. Every PDF still comes from the existing
+`GET /api/sessions/:id/report/pdf`, called once per ticked row, in order.
+
+**The ZIP is written by hand (`lib/sessionReportBundle.ts`) — `jszip` was deliberately not added.** The client
+update script overlays tracked source onto the `node_modules` already on the machine and **never runs
+`pnpm install`**, so a new client dependency would break the next client build on a PC that may have no network.
+The archive is STORE (no deflate), which costs nothing here: PDFs are already deflated, so it is the sum of its
+parts plus ~100 bytes per entry. Ceiling noted in the source: STORE only, no zip64 — fine to ~4 GB / 65535
+entries, switch to a real zip library if this ever bundles something that isn't already compressed.
+
+**Cap of 50.** pdfkit renders synchronously on the one Node process, so N ticked sessions is N full PDF builds
+that block every other operator's request while they run. Today's database holds 85 sessions, so an uncapped
+select-all was a realistic way to stall the API. Select-all stops at the cap; tick more by hand and the button
+disables and says why.
+
+**Selection is by id and survives filtering.** Ticking five rows and then searching for a sixth must not silently
+drop the first five, so the download reads the selection back from the *unfiltered* list — narrowing a filter
+changes the count and the button, never what gets downloaded.
+
+**Operators see no checkboxes.** The PDF route is `requireRole("qa","supervisor","admin")`; the page itself is
+open to `operator` too. The download UI is gated to the same three roles, so nobody is shown a control that can
+only return 403.
+
+**Verification.** `lib/__tests__/sessionReportBundle.test.ts`, 8 tests: the archive is parsed back (EOCD →
+central directory → local headers, names/sizes/data compared), CRC-32 is checked against the standard vector
+(`"123456789"` → `0xCBF43926`), an empty selection still yields a valid archive, and — the check that matters for
+a hand-rolled binary format — **a real `unzip -t` accepts the output** and `unzip -Z1` lists exactly the members
+written. The orchestration is covered with a stubbed `fetch`: one session saves a plain PDF rather than a zip,
+three sessions with one 500 save the other two and report the failure per session, and a 403 role reports per
+session instead of throwing. Client suite **9 files / 75 passed**, client typecheck clean, production build clean.
+
+**Against the live dev API** (`:3000`), which is the contract the loop depends on: a minted `qa` cookie on
+`GET /api/sessions/106/report/pdf` → **200, `application/pdf`, 97,108 bytes, a real 2-page PDF**; the same
+request as `operator` → **403**. That 403 is the whole reason the download UI is role-gated.
+
+**Not verified: the React wiring.** No browser ever rendered this. The playwright Chromium in
+`~/.cache/ms-playwright` hangs on `about:blank` in this environment (it prints `--version` fine, so the binary
+runs; headless init is what never returns), and Playwright itself is not installed — so the checkboxes, the
+select-all, and the click-through to a download are **typecheck- and build-verified only**. Same gap as the four
+v2.8.0 UI paths above, and the first thing to look at if the floor reports anything odd.
+
+**Also noticed, not touched:** in the mobile card view the Delete button sits *inside* the card's `<Link>`, so
+clicking it both deletes and navigates to the report. That is pre-existing and unrelated to this change; the new
+checkboxes swallow the click for exactly that reason.
+
+## Session History — a status filter, and bulk delete
+
+Two follow-ups on the same page.
+
+**Status filter.** The Session History list already narrowed to completed/cancelled, so a *status* was the
+one field you could see but not filter on. Added a **Filter by Status** select (All Statuses / Completed /
+Cancelled) beside date, shift and operator, wired into the same `filtered` predicate. The filter grid went
+`lg:grid-cols-5` → `lg:grid-cols-6` to take the fourth control; **Clear All Filters** resets it too.
+
+**Bulk delete, from the tick list.** The selection bar gained **DELETE SELECTED (n)**, next to download. It
+posts the ticked ids to a new `POST /api/sessions/bulk-delete` and then invalidates the sessions query, so the
+list refreshes in place rather than reloading the page.
+
+**Why a new endpoint rather than looping the existing `DELETE /api/sessions/:id`:** `app.ts` caps the API at
+**200 requests per minute per IP**. A loop of 85 deletes walks straight into that shared budget, spends N round
+trips, and leaves a half-applied batch with no count to report if one fails. One request, one `UPDATE ... WHERE
+id IN (...)`, and `.returning()` so the number reported is the number actually changed — not the number asked
+for. The client's 50-row tick cap is a *PDF render* constraint, so the server's own bound is separate and much
+looser (500) purely as a guard against an unbounded UPDATE from a hand-rolled request.
+
+**It is a soft delete, the same as the row-level one.** `deletedAt` + `deletedBy`, rows stay in the table, and
+they remain recoverable from Trash. The `deletedBy` name lookup was extracted to `resolveDeletedBy(req)` and the
+existing single-session route now calls it too, rather than duplicating twelve lines. **`audit_logs` is never
+touched** — that HMAC chain is append-only and a session delete has never removed rows from it.
+
+**Verified.** New `__tests__/integration/session-bulk-delete.test.ts`, **7 tests**, run against a real scratch
+database: it soft-deletes exactly the ticked rows and stamps who did it, leaves unticked rows untouched, reports
+the count it *changed* (a real id plus a nonexistent one → `{deleted: 1}`), rejects an empty list / non-array /
+zero / negative / fractional / non-numeric ids **without deleting anything**, refuses an unbounded batch, and
+403s an operator and a missing CSRF header. Integration suite **16 files / 112 passed / 5 skipped** (was 15/105),
+API and client typechecks clean, client suite 9/75, production build clean.
+
+**Against the live dev API**, after rebuilding `dist` and restarting `smtverify-api` — all four probes
+side-effect-free (nonexistent ids only): qa → `{"deleted":0}` **200**; empty list → **400**; `[1,"abc"]` →
+**400**; operator → **403**; and with no `X-Requested-With` header → **403 `csrf_header_missing`**, which
+confirms the new POST route sits behind the same CSRF middleware as every other state-changing route.
+
+**A trap worth recording:** the first probe run returned **401 on every request including the operator one**,
+which reads like a broken route. It was not — the tokens had been minted with a 10-minute TTL and had simply
+expired. Re-minted them and the route answered correctly. An "everything is 401" result against a live server
+means *check the token's `exp` before suspecting the route*.
+
+**Not verified: the browser**, same as the rest of this page's work. The playwright Chromium in
+`~/.cache/ms-playwright` hangs on `about:blank` here, and Playwright is not installed, so the status dropdown,
+the delete button and the confirm dialog are typecheck- and build-verified only.
+
+**Cap interaction worth knowing:** select-all stops at 50, so clearing out more than 50 completed sessions takes
+two rounds (select-all → delete → select-all → delete). The note beside the buttons says so rather than leaving
+"SELECT ALL SHOWN (85)" looking like a misfire.
+
+## Trash Bin — tick items, recover or delete them in one batch
+
+The Trash Bin could only act one row at a time. It now has a checkbox column with a select-all header, a bulk
+bar that appears once something is ticked, and **Recover Selected** / **Delete Selected**, both behind the
+page's existing confirmation dialog. The dialog lists every ticked item by type and name, and the permanent-
+delete variant says up front that session-linked BOMs will be skipped.
+
+**One new route, `POST /api/trash/bulk`** taking `{ action: "recover" | "delete", items: [{ type, id }] }` and
+answering `{ action, succeeded, failed: [{ type, id, reason }] }`.
+
+**Partial success is the normal case, not an error.** The per-item delete refuses a BOM that any session still
+references (409) — that guard is what stops a force-delete from mutating production history. A batch therefore
+has to be able to delete some items and refuse others in the same call, so the response carries both halves and
+the UI reports them as `${n} deleted, ${m} skipped` with a per-item reason, rather than a flat pass/fail.
+
+**The guard is shared, not duplicated.** The two per-item operations were extracted into
+`recoverTrashItem` / `permanentlyDeleteTrashItem`, and the existing single-item routes now call them too. A
+second copy of the BOM guard in the bulk path is exactly how a bulk route ends up deleting something the single
+route refuses. Their request/response shapes are unchanged.
+
+**Whole-list validation before anything is applied.** A malformed entry (unknown type, zero/negative/fractional/
+non-numeric id, non-object) rejects the entire batch with 400 and touches nothing — discovering a caller bug
+half-way through a destructive loop would leave the user unable to tell what actually happened. The per-item
+`try/catch` inside the loop is for runtime failures, not for validation.
+
+**An honesty fix the live probe forced.** The first version counted a no-op as a success: recovering a
+nonexistent id answered `{succeeded: 1}`. Both helpers now use `.returning()` and report whether a row was
+actually affected, so a stale id — another supervisor already removed that row while this list was on screen —
+comes back as `{succeeded: 0, failed: [{reason: "no longer in the trash"}]}`. Verified live, before and after.
+
+**A cascade interaction worth knowing:** deleting a BOM deletes its `bom_items` too, so a batch containing both
+a BOM and one of its own items reports that item as "no longer in the trash" — correct, but it means a batch is
+not simply "N independent rows". The integration test that caught this now uses an item under a BOM that is not
+itself in the batch.
+
+**Verified.** New `__tests__/integration/trash-bulk.test.ts`, **8 tests** against a real scratch database:
+recover clears the soft-delete stamps, delete removes the row and takes a session's scan records with it, a
+session-linked BOM is skipped while its batch-mates are deleted (and the BOM and its protecting session are both
+left intact), a stale id is reported rather than counted, one malformed entry rejects the whole batch without
+touching anything, the action and list shape are validated, an unbounded batch is refused, and a batch without
+the CSRF header is refused. Integration suite **17 files / 120 passed / 5 skipped** (was 16/112), API unit
+350 passed, client 9 files / 75 passed, both typechecks and the production build clean.
+
+**Against the live dev API**, after rebuilding `dist` and restarting — every probe side-effect-free: unknown
+action → 400, empty list → 400, invalid item → 400, 201 items → 400 `Cannot act on more than 200 items at
+once`, and both a recover and a delete of a nonexistent id → `{succeeded: 0, failed: [{"reason":"no longer in
+the trash"}]}`.
+
+**Trap hit again:** `systemctl restart smtverify-api` timed out and left the OLD process running — the dist
+mtime (16:10:19) was newer than the listening pid's start time (15:49:31). The `kill -TERM` fallback worked
+(respawned in ~12s). **Always compare the dist mtime against the listening pid's start time**; a timed-out
+restart is not a restart, and `is-active` still says `active`.
+
+**Deliberately not changed:** every trash route, old and new, is `requireAuth` only — any logged-in user can
+permanently delete — while the Trash *page* is gated to `supervisor` in `App.tsx`. The new bulk route follows
+its siblings rather than diverging. Tightening all of them was offered and declined; it remains a real gap.
+
+**Not verified: the browser**, same as the rest of this page's work — the checkboxes, the bulk bar and the
+confirm dialog are typecheck- and build-verified only.
+
+> **Superseded 2026-09-24:** the bulk bar has since been rendered in a real browser (see the P0 entry below) —
+> the tick, the "1 selected / Recover Selected / Delete Selected / Clear" bar, and the indeterminate header
+> checkbox all render as intended. This paragraph is kept because the gap it describes was real for four days.
+
+---
+
+# UI audit — the P0 pass (2026-09-24)
+
+A full UI/UX audit of all four surfaces (shadcn primitives, `pages/`, `feeder/pages/`, and the dark
+`admin/` console — 93 TSX files, ~34,870 LOC) was run against source **and the built CSS bundle**. Four
+questions were asked before any code changed: scope (**P0 only**), primary device (**shop-floor tablet/PC**),
+design direction (**unify on the token system**), and whether to install a browser (**yes** → Playwright).
+The three forks inside the P0 set were settled by a second round: define the missing token rather than rewrite
+74 call sites, converge the toast on the system that is actually mounted, and delete the dead hover classes
+rather than implement them.
+
+## What was actually broken
+
+**Seventy-four uses of a design token that did not exist.** `@theme` defined `--color-navy-50/400/600/700`
+but never bare `--color-navy`, so every `text-navy` / `border-navy` / `bg-navy` compiled to **nothing** — the
+built bundle had **0 occurrences** of all three. Tailwind drops unknown utilities silently; there is no build
+error. The same defect hid in `border-primary-border` / `border-destructive-border` (button.tsx) and
+`--badge-outline` (referenced by the Badge `outline` variant). `hover-elevate` / `active-elevate-2` were dead
+a third way: not a theme token at all, and not provided by `tw-animate-css` either.
+
+**The toast feedback in Trash Bin went nowhere.** `sonner` was imported in exactly one file, but `App.tsx`
+mounts the **shadcn** `<Toaster />`, which reads from `useToast()`. Sonner's own `<Toaster />` is never
+mounted, so every `toast.*` call in `trash-bin.tsx` was a no-op — including the partial-failure warning the
+bulk work added, which is the one message that tells the user which BOMs were skipped. Pre-existing at `HEAD`
+(confirmed with `git show`), not introduced by the bulk work — but the bulk work made it matter more.
+
+**Fix:** four token definitions (`--color-navy`, `--color-primary-border`, `--color-destructive-border`,
+`--badge-outline`), the `hover-elevate` / `active-elevate-2` strings deleted from `button.tsx` and `badge.tsx`,
+`trash-bin.tsx` repointed at `@/hooks/use-toast` (6 call sites reshaped to `toast({ title, description,
+variant })`), and the `text-black` companions on `bg-navy` corrected to `text-white` — without that last part,
+defining the token would have produced black-on-navy at ~1.9:1. `sonner` stays in `package.json` unused;
+removing a dependency is a bigger change than this pass warranted.
+
+## Two claims the browser disproved
+
+This is the first time any of this UI has been rendered, and it immediately corrected two things that had
+been asserted from reading class names.
+
+1. **"The active tab label is invisible — white on white."** Wrong. `text-white` was dead too, so the label
+   fell back to shadcn's own `data-[state=active]:text-foreground` (dark on near-white) and was perfectly
+   readable. The `bg-navy text-white` intent never rendered, but nothing was unreadable. The real lesson is
+   that the tab **still** did not render navy after the token existed: `ui/tabs.tsx`'s
+   `data-[state=active]:bg-background` is specificity **(0,2,0)** and beats `.bg-navy` at **(0,1,0)**, so
+   order and `tailwind-merge` never came into it. Fixed by matching the variant —
+   `data-[state=active]:bg-navy data-[state=active]:text-white` — which `tailwind-merge` then dedupes against
+   shadcn's. Three separate failure modes stacked on one element.
+2. **"No horizontal overflow at 375px."** An artifact of a bad assertion. `html, body { overflow-x: hidden }`
+   (index.css) clamps `documentElement.scrollWidth` to the viewport, so `scrollWidth > clientWidth` reports a
+   false all-clear while content silently clips — there is no scrollbar to warn anyone. Measured correctly,
+   `document.body.scrollWidth` is **420 on a 375px viewport**.
+
+## Verified in Chromium
+
+`playwright` added as a **workspace-root** devDependency — deliberately not inside `artifacts/feeder-scanner`,
+because the client overlay script ships that tree and never runs `pnpm install`, so a dependency placed there
+would break the next client build. Chromium 1243 / headless shell 153.
+
+Authenticating a browser session needs **two** steps, not one: the `smt_token` cookie alone lands on `/login`,
+because `auth-context.tsx` only calls `/api/auth/me` when `localStorage["feeder-scanner-auth-session"]` is
+`"true"`. Token minted HS256 from the DB (note: `users` has no `username` column — it is `employee_id`).
+
+**17/17 assertions passed, zero console errors.** Active tab `rgb(27,58,107)` with `rgb(255,255,255)` text;
+"Create Manual BOM" navy on white; "Import CSV" navy border and navy text; **71 elements now resolve navy
+where 0 did before**; the Trash bulk bar renders on tick with an indeterminate header checkbox. Page-level
+overflow is clean at **768, 1024 and 1280** (`body.scrollWidth` == viewport) — the shop-floor tablet and PC are
+unaffected.
+
+## Found by looking, not fixed — out of the agreed P0 scope
+
+- **The AppShell desktop header does not hide on mobile.** Root cause of the 45px overflow: a
+  `flex items-center gap-8` block (clock + "Latest: SMT_…" badge) measures `right=420` on a 375px viewport, so
+  the badge clips off-screen on **every** page. Phone-only, hence deferred — but it is one component.
+- BOM Manager's tab strip and its Create/Import button row also overflow at 375px; the Trash filter row gives
+  the search input almost no width (Type and Sort are fixed `w-40` siblings).
+- Unchanged by design, since they are consistency rather than correctness: `button.tsx`'s `outline` and
+  `secondary` variants are still byte-identical; 18 distinct `h1` treatments; two button systems (35 files
+  import `Button`, 102 raw `<button>`); emoji tab icons beside lucide; `useIsMobile` has zero consumers;
+  `src/admin/` is 23 files with **zero** responsive prefixes and hardcoded hex that duplicates the unused
+  `--color-admin-*` tokens.
+
+---
+
+# Accessibility pass — touch targets, reduced motion, zoom (2026-09-24)
+
+Second pass, scoped to the tier that matches the stated priority device (shop-floor tablet / PC). That
+deliberately excludes the phone-only AppShell header overflow and the responsive rework of `src/admin/`,
+both recorded above and still open.
+
+**Touch targets, keyed on pointer type rather than viewport width.** Every interactive control was under the
+44px minimum: Button `sm` 32px, Button `default`/`icon` 36px, Input 36px, SelectTrigger 36px, dropdown items
+~32px, Checkbox **16px**. The fix is `pointer-coarse:` on the primitives — `min-h-9 pointer-coarse:min-h-11`
+and so on — chosen over a `md:` breakpoint because the shop-floor tablet is about 1024px wide: a width-based
+rule would make its controls *smaller*, which is exactly backwards. Verified against Tailwind 4.2.2's own
+source that `pointer-coarse` exists before relying on it, since a silently-dropped variant is the failure mode
+this whole session kept hitting.
+
+The checkbox needed more than a size bump — 16px → 20px is still not a gloved target. Its `::after` now expands
+the *hit* area to 44px on coarse pointers without changing how dense the table row looks.
+
+**Reduced motion.** There was no `prefers-reduced-motion` handling anywhere, and four animations ran
+`infinite`: the 7s `scanSweep` over every `.scan-surface`, `ringPulse`, `dotPulse`, and `scanGradient`. All
+four are consumed by a single file (`feeder/pages/Verification.tsx`), and all four are decorative — the
+progress ring still shows progress via `stroke-dashoffset` and the scan result is on screen as text regardless.
+`flash-green` / `flash-red` are deliberately **not** disabled: they report scan pass/fail, they animate
+background-color only (no motion to suppress), so switching them off would cost real feedback to buy nothing.
+
+**Pinch-zoom.** `index.html` carried `maximum-scale=1`, which blocks pinch-zoom on a shop-floor device held at
+arm's length. Removed.
+
+## Verified in Chromium
+
+Re-minted a supervisor session and measured the same page in two contexts — `hasTouch: false` and
+`hasTouch: true` — plus `reducedMotion: "reduce"`:
+
+| Control | mouse | touch |
+|---|---|---|
+| `size="sm"` Button (Recover/Delete) | 32px | **44px** |
+| Input | 36px | **44px** |
+| SelectTrigger | 36px | **44px** |
+| Checkbox (visual) | 16px | **20px** |
+
+`matchMedia("(pointer: coarse)")` was confirmed `false` / `true` in the two contexts, so the variant is
+matching on the right thing rather than by luck. The checkbox's expanded hit area was tested **functionally**
+rather than by measuring CSS: clicking 14px to the left of a 20px box — outside it, inside the `::after` —
+toggled `aria-checked` from `false` to `true`. `.scan-surface::before` reports `animation-name: scanSweep`
+under `no-preference` and **`none`** under `reduce`.
+
+Typecheck and production build clean. `prefers-reduced-motion` and `pointer:coarse` both present in the built
+bundle, with the emitted rules inspected individually — `.pointer-coarse\:min-h-11`,
+`.pointer-coarse\:after\:-inset-3:after` and the rest.
+
+**Incidental observation, not fixed:** selecting a row makes the bulk bar appear *above* the table, shifting
+every row down. A second tap at the same screen coordinates therefore lands on a different element — which is
+how the cleanup click in the test missed. Harmless (selection is client-side state and was never submitted),
+but on a touch device a double-tap in that region will not do what it looks like it should.
+
+**Nothing was submitted.** All browser interaction was read-only or client-side selection; no trash item was
+recovered, deleted or mutated, and the scratch token was removed afterwards.
+
+---
+
+# Dashboard correctness, limited content, and the bounded UI fixes (2026-09-25)
+
+The user asked to (1) close the outstanding audit items, (2) check whether the three dashboards' APIs were
+"correctly configured or not showing proper values", and (3) make each dashboard show only limited content,
+with a "View All" that **navigates to the dedicated page** instead of loading the full thing inline.
+
+(2) turned out to be well founded. Two independent defects, both found by reading the routes rather than the
+pages:
+
+**Every dashboard API ignored the soft-delete model.** `routes/dashboard.ts` had **zero** references to
+`deletedAt`/`isNull` across all ten endpoints, and `routes/analytics.ts` selected `sessionsTable`,
+`scanRecordsTable` and `bomsTable` unfiltered. The scan case is the subtle one: `scan_records` carries no
+`deletedAt` of its own — a scan is removed with its session — so "is this scan still live?" can only be
+answered through the owning session. Nothing asked. Measured on the dev database:
+
+| | reported | truth |
+|---|---|---|
+| Total Sessions | **131** | 43 |
+| Active Sessions | **89** | 2 |
+| Total Scans | **212** | 211 |
+
+Active Sessions was overstated **44×**, because 88 trashed sessions were being counted as live. A supervisor
+looking at the dashboard saw 89 boards in progress on a line that had 2.
+
+**The active-session selector had never worked.** `GET /sessions` returns a **bare array**
+(`sessions.ts:1029`), but `pages/dashboard.tsx:235` and `pages/real-time-dashboard.tsx:34` both read
+`data.sessions`. That property is always `undefined`, so the list was always empty, `sessionId` was never set,
+and every real-time query downstream silently fell back to its **all-sessions aggregate** rather than the
+session the user had picked. Two other `.sessions` readers were checked and were correct: `AccessControl.tsx`
+uses `/admin/active-sessions`, which genuinely returns `{ sessions }`, and `ActiveSessions.tsx` uses
+`/verification/sessions/active`, which also returns an object.
+
+## What changed
+
+**API.** A shared `getLiveSessionIds()` in `lib/liveSessions.ts` — one place, because the rule had already
+drifted once and eleven call sites re-deriving it is how it drifts again. `routes/dashboard.ts` gained
+`scopedSessionIds(requested)` / `scopedScans(ids)`; a requested `?sessionId=` is intersected with the live set
+rather than trusted, so asking about a trashed session returns nothing rather than its history. `analytics.ts`
+overview, trends and pareto were filtered too.
+
+Two incidental repairs fell out of the same edit: the `alarms` and `operator` endpoints used a
+`let query = …; query = query.where(…)` chain, which left it ambiguous whether the second `.where()` replaced
+the first condition or added to it — rewritten as one explicit `and(...)`, so the mismatch filter cannot be
+silently dropped. And `GET /sessions` had a dead `bomMap` read (it selected *all* boms to map ids already in
+hand).
+
+**Deliberately NOT scoped: `splice-stats`.** `splice_records.changeoverId` is a text column holding two
+different things depending on who wrote the row — sometimes the formatted code `SMT_YYYYMMDD_NNNNNN`
+(`sessions.ts:2789`), sometimes the bare numeric id as a string (`sessions.ts:2176`). There is no single
+mapping from a live session to its splice rows, so any filter would have silently dropped real splices for
+whichever form it guessed wrong. Left unfiltered with a comment saying so; fixing it needs the write paths
+canonicalised first, not a guess at the read path.
+
+**Dashboard shape.** Both embedded dashboards — which rendered the entire chart suite inline behind a
+collapse toggle, on a 2-second refetch loop — became a headline `MetricCard` row plus a link to
+`/real-time-dashboard` and `/analytics`. The two "View All" buttons, which were local `useState` expand
+toggles (`showAllActiveSessions`), are now `wouter` `Link`s to `/feeder/sessions/active` and
+`/feeder/sessions/history`. Caps went from 4 to **5**. 320 lines of now-dead JSX and 95 lines of orphaned
+queries were removed — the orphan list was derived by diffing against `HEAD` rather than guessed, so
+pre-existing dead code (`Tabs`/`Table` imports, `Clock`, `PALETTE`, `deletedSessions`, `activeTab`,
+`handleRecoverSession`) was left alone deliberately.
+
+**Bounded UI fixes.** `AppShell` header and footer made responsive — this was the root cause of a 420px
+`body.scrollWidth` on a 375px viewport; the long non-truncating title and a fixed `gap-8` meant the "Latest:"
+badge clipped off-screen on **every** page. The `@media (max-width: 640px)` block forcing
+`table, [role="grid"] { display: block }` was dropped: `display:block` discards table layout, and
+`components/ui/table.tsx` already wraps every table in `overflow-auto`, as does every raw `<table>` in the
+codebase. Emoji tab icons in `bom-manager.tsx` became lucide icons. `button.tsx`'s `outline` and `secondary`
+variants were byte-identical and are now distinct — `secondary` takes its shadcn meaning, which visibly
+changes its ~15 call sites.
+
+## Verified
+
+- **Numbers, against the live API and the database.** After rebuilding `dist` and restarting the API:
+  `totalSessions` **131 → 43**, `activeSessions` **89 → 2**, `totalScans` **212 → 211** — all three exactly
+  matching `select count(*)` against the same predicates.
+- **Integration suite 18 files / 125 passed / 5 skipped / 0 failed** (was 17/120), including a new
+  `dashboard-soft-delete.test.ts` with 5 cases. Assertions there are **invariants** ("the endpoint never
+  reports more than exist as live rows"), not before/after deltas: the suite shares one scratch database and
+  vitest runs files in parallel, so a delta races with whatever another file is inserting. The first draft
+  used deltas and failed for exactly that reason. Non-vacuity is arithmetic on measured data — the old
+  endpoint returned 131 against 43 live rows, and `131 <= 43` is false.
+- API unit 350 passed, client 9 files / 75 passed, both typechecks and both production builds clean.
+- **Browser, in Chromium.** `/` renders with Active Changeovers **2** and Scans **211**; "View All (41) →"
+  is an `<a href="/feeder/sessions/history">`; zero inline recharts surfaces from the removed embeds; zero
+  console errors; and `body.scrollWidth` at 375px is now exactly **375** (was 420). `/real-time-dashboard`
+  renders a session code, which it could never do before the `.sessions` fix.
+
+**A test expectation worth recording:** the Trash/Real-Time/Analytics sections on `/` are rendered only for
+`role === "qa"` (`dashboard.tsx:543`), so a supervisor never sees them — a first verification run against a
+supervisor reported them missing, which was correct behaviour and a wrong assertion. Likewise the Active
+Sessions "View All" is absent until there are more than 5 active sessions, and there are 2.
+
+## Still open
+
+`splice-stats` soft-delete scoping (above). The wide consistency sweep and the admin responsive rework remain
+out of scope as agreed. `AGENTS.md` in the repo root is still untracked and still not mine.
+
+---
+
+# Sidebar grouped into sections (2026-09-25)
+
+The sidebar was a flat 13-item column with no visual grouping, and the order mixed concerns — **Manage
+Approvers**, a masters screen, sat between Bypass Tracking and Session History. `NAV_ENTRIES` became
+`NAV_GROUPS`: Dashboard top-level, then **Production** (New Session, Active Sessions), **Quality** (QA Queue,
+Deviations, QA Rejections, Bypass Tracking), **Records** (Session History, BOM Manager), **Insights**
+(Analytics, Real-Time Dashboard) and **Administration** (Manage Approvers, Monitoring & Audit, Trash Bin).
+
+Nothing is renamed, removed or re-permissioned — the same 14 entries with the same role arrays, only
+regrouped. Section headers use the `.label-caps` utility that already existed in `index.css` and had exactly
+one consumer before this.
+
+**Empty groups are suppressed, and that is the part worth testing.** Roles decide visibility, so a role that
+can see no item in a group must not be left with the header. An operator is the case that proves it: Quality,
+Insights and Administration all lose every item for that role. `layout.tsx` filters each group's items by role
+and returns `null` when none survive, so an operator sees only Dashboard, Production and Records — no stranded
+"Administration" heading.
+
+**Collapsed icon rail.** A text label has nowhere to go in the 16-item icon rail, so the labels hide below
+`md` and a `border-t` divider carries the grouping instead.
+
+**Verified in Chromium, 17/17.** Supervisor sees all five headers, 13 items, and correctly does **not** see
+Monitoring & Audit (admin-only). Operator sees exactly 4 items across 3 groups with no empty headers. In the
+collapsed rail, 0 section labels and 4+ dividers are visible. Typecheck and production build clean.
+
+## Sections made collapsible (same day)
+
+Each section header is now a `button[aria-expanded]` that expands/collapses its items in place, so the 13-item
+column can be reduced to whatever the person actually uses.
+
+Three decisions worth recording:
+
+- **Sections default to OPEN, and we persist the ones the user CLOSES** (`sidebar_closed_groups`), not the
+  ones they open. Storing the inverse would mean a first-time user — no stored preference — lands on an
+  accordion that looks empty, which reads as a broken nav rather than a collapsible one.
+- **Navigating into a closed section reopens it**, in an effect keyed on `location`. Without this, following
+  a link into a collapsed group leaves the user on a page that is not highlighted anywhere in the nav. The
+  effect only fires on a location *change*, so deliberately collapsing the section you are standing in is
+  still allowed.
+- **The icon rail ignores the collapse state entirely.** Below `md` the labels and chevrons are hidden and a
+  divider carries the grouping; every item shows regardless of what is collapsed. A persisted collapse that
+  survived into the rail would produce icons you cannot reach — a navigation dead end.
+
+**Verified in Chromium, 14/14** across the full interaction: fresh load shows 5 headers all open and 13 items;
+collapsing Quality hides exactly its 4 items and leaves 9; the choice survives a reload
+(`["Quality"]` in storage); visiting `/feeder/qa-queue` auto-reopens Quality with QA Queue visible; clicking a
+header twice collapses and restores; and with four groups closed *and* the rail collapsed, 0 headers and all
+13 items are still reachable. Zero console errors.
+
+---
+
+# Security remediation F1–F6 (2026-09-25)
+
+Worked one finding at a time, smallest diff that closes each gap.
+
+## F1 — `COOKIE_SECURE=false` by default (High) — CLOSED
+
+`setup.sh` wrote `COOKIE_SECURE=false` on every fresh install, because browsers refuse the `Secure` flag
+over plain HTTP and the installer never set up TLS. So the default install shipped session cookies in the
+clear. The app *already* supported TLS natively (`TLS_CERT_PATH`/`TLS_KEY_PATH`, `index.ts:28-45`) — the
+installer simply never used it.
+
+`setup.sh` now mints a self-signed pair (or honours an operator-supplied one) and writes
+`COOKIE_SECURE=true`, `TLS_CERT_PATH`, `TLS_KEY_PATH` and an `https://` `ALLOWED_ORIGINS`. If no usable
+material can be produced it **exits 1 before writing `.env`** — verified: with a failing `openssl` stub it
+refuses with a clear message and leaves no cert, no `.env`, and no plaintext fallback. The existing
+`checkProxyCookieSafety` boot guard is untouched as defence in depth.
+
+**Operational note:** fresh installs now serve HTTPS with a self-signed cert, so browsers warn until it is
+trusted. Existing installs are unaffected — their `.env` is already written.
+
+## F2 — No database-password rotation path (Medium) — CLOSED
+
+The credential lived in a plaintext `.env` protected only by 600 permissions, and nothing could ever change
+it: `setup.sh` minted one at install and that was permanent, so a leak meant a reinstall. Added
+`scripts/rotate-db-password.sh` — generates a new password, applies `ALTER ROLE`, rewrites `.env`
+atomically (staged via a same-directory `mv`), restarts, then **verifies**: the new credential must connect
+and the old one must be rejected, or it rolls back.
+
+Verified against a real Postgres: new credential connects, old one rejected, `.env` stays 600, only
+`DATABASE_URL` changes, no temp files left. The API was then booted with the rotated credential and
+`/api/health` returned `{"db":{"ok":true}}`.
+
+**A bug in my own script, caught by testing it:** `sed -E` does not support `\K` (that is PCRE, `grep -P`
+only), so the old-password extraction silently returned the entire DSN — which made `psql` prompt and hang
+the run. Fixed to a capture group.
+
+## F3 — Updater did not reapply the v2.5.0 lock-down (Medium) — CLOSED
+
+`update-client-v2.5.2.sh` and `v2.5.3.sh` chown the whole tree to the **build user** so the rebuild can
+write `dist/`, and never restore it — so an upgrade from v2.4.0 through either left the app directory owned
+by the build user, undoing the lock-down entirely (anyone who can log in as that user can edit
+`dist/index.mjs`). v2.6.0 fixed this and v2.7.0/v2.8.0 inherited it; the two earlier scripts did not.
+
+Added the identical re-lock step to both. Verified by extracting the block from all five scripts: it is
+byte-identical to v2.6.0's known-good implementation and precedes the main service start in every one.
+
+**Not executed at runtime** — `lock-app-dir.sh` chowns to `root:smt-app` and needs root, so this part is a
+structural verification.
+
+## F4 — `0.0.0.0/0` indistinguishable from a normal subnet (Low) — CLOSED
+
+`/0` is valid, so it passed validation and rendered as a plain grey row exactly like `192.168.10.0/24` —
+while actually switching the device guard off for every address. Added a `coversAllAddresses()` shape check
+in `AccessControl.tsx`: saving either form now requires an explicit `window.confirm` naming the range, and
+existing `/0` rows render an amber **ALLOW ALL** badge. Deliberately a shape check rather than a second
+copy of the server's parser — the server still validates on save, and a false positive costs one click.
+
+Browser-verified: `0.0.0.0/0` triggers the confirmation naming the range; `192.168.10.0/24` does not. The
+badge was not triggered at runtime because no `/0` row exists in the list and creating one to look at it
+would have meant briefly opening the device guard.
+
+## F5 — Override approver scope (Low, policy) — CLOSED
+
+Asked before changing anything, as instructed. `verify-override` accepted the password of **any** active
+supervisor *or* QA and merely reported which approved, so the `role` in the request was a label, not a
+constraint — a QA credential satisfied a "supervisor" approval.
+
+The first answer was "constrain to the approver roster" — I stopped and went back on that, because the
+roster shares **zero names** with real user accounts (roster: Maroti Biradar, Umesh nagile, Abhishek Atole,
+Satish More; active supervisor/QA users: Supervisor 1, sammule, PW Supervisor, QA Engineer 1, PW QA
+Engineer). Enforcing it would have bricked overrides entirely. Re-asked and confirmed; the submitted role
+is now a real constraint (`eq(usersTable.role, role)` instead of `inArray(role, [supervisor, qa])`).
+
+Verified against a scratch database: QA password + `role=supervisor` → 401, supervisor password + `role=qa`
+→ 401, and both matching pairs → 200, so the 401s are not vacuous.
+
+## F6 — Archive path could fail silently (Low) — CLOSED
+
+Two gaps: the configured path was only checked for *absolute* and *length* when set, and every archive
+write failure was swallowed into `logger.error` — by design, since archival must never break a report
+download, but it meant a bad root produced one log line and nothing an admin could see.
+
+- **Set time:** `admin.ts` now probes the path (mkdir + write + unlink) and returns 400 with the OS error if
+  it is not writable. Wrapped in a 5s `Promise.race` timeout, because probing a pseudo-filesystem such as
+  `/proc/...` **blocks** rather than failing — without it I had introduced a hang in the admin's save
+  request. Verified: `EACCES` → 400, `ENOTDIR` → 400, `/proc/1/...` → 400 `timed out after 5000ms`.
+- **Write time:** `report-archive-service.ts` now pushes an admin-targeted notification
+  (`eventClass: report_archive_failed`) at all four failure points — including the previously *silent*
+  `if (streamError)` branch — throttled to one per 5 minutes so a persistently bad root cannot flood the
+  feed. Verified by calling `beginReportArchive` against a root that is writable but whose subdirectory
+  creation fails: the sink correctly returns null and a `report_archive_failed` notification is written.
+
+**No allowed write tree exists in this codebase**, so "validate against the allowed write tree" was
+implemented as a writability probe rather than inventing a tree policy — that would be a design decision,
+not a bug fix.

@@ -111,6 +111,43 @@ SEED_ST=$(openssl rand -base64 12 | tr -d '/+=' | cut -c1-12)
 
 LAN_IP=$(hostname -I | awk '{print $1}')
 
+# ── TLS ─────────────────────────────────────────────────────────────────────
+# A fresh install terminates TLS, because without it the session cookie has no
+# security control left: browsers refuse the `Secure` flag over plain HTTP, so
+# the only way to serve a LAN install over http:// is to turn that flag off —
+# which is what this script used to do by default. That shipped session cookies
+# in the clear on every install that had not set up TLS.
+#
+# An operator-supplied pair (a real CA cert, say) wins; otherwise we mint a
+# self-signed one, which is fine for a LAN. Either way the install does not
+# proceed without usable TLS material — it fails here rather than silently
+# falling back to plaintext.
+TLS_CERT_PATH="${TLS_CERT_PATH:-}"
+TLS_KEY_PATH="${TLS_KEY_PATH:-}"
+if [ -n "$TLS_CERT_PATH" ] && [ -n "$TLS_KEY_PATH" ]; then
+  info "Using operator-supplied TLS certificate: $TLS_CERT_PATH"
+else
+  TLS_DIR="$APP_DIR/certs"
+  TLS_CERT_PATH="$TLS_DIR/server.crt"
+  TLS_KEY_PATH="$TLS_DIR/server.key"
+  mkdir -p "$TLS_DIR"
+  # -addext needs openssl >= 1.1.1; the CU later chmods the key, and a
+  # self-signed cert is enough to keep the Secure cookie flag usable.
+  openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
+    -keyout "$TLS_KEY_PATH" -out "$TLS_CERT_PATH" \
+    -subj "/CN=$LAN_IP" \
+    -addext "subjectAltName=IP:$LAN_IP,IP:127.0.0.1,DNS:localhost" >/dev/null 2>&1 || true
+  chmod 600 "$TLS_KEY_PATH" 2>/dev/null || true
+fi
+
+if [ ! -s "$TLS_CERT_PATH" ] || [ ! -s "$TLS_KEY_PATH" ]; then
+  error "No usable TLS certificate. cert='$TLS_CERT_PATH' key='$TLS_KEY_PATH'"
+  error "Refusing to install: without TLS the session cookie cannot carry the Secure"
+  error "flag, so the server would serve sessions over plaintext HTTP."
+  error "Install openssl, or point TLS_CERT_PATH and TLS_KEY_PATH at a valid key pair, and re-run."
+fi
+info "TLS certificate: $TLS_CERT_PATH"
+
 # Write production .env
 cat > "$APP_DIR/.env" <<ENV
 # Production environment — generated $(date)
@@ -118,10 +155,14 @@ DATABASE_URL='postgresql://$DB_USER:$DB_PASS@localhost:5432/$DB_NAME'
 JWT_SECRET='$JWT_SECRET'
 JWT_ADMIN_SECRET='$JWT_ADMIN_SECRET'
 QR_SIGNING_KEY='$QR_SIGNING_KEY'
-ALLOWED_ORIGINS='http://$LAN_IP:$PORT'
+ALLOWED_ORIGINS='https://$LAN_IP:$PORT'
 PORT=$PORT
 NODE_ENV=production
-COOKIE_SECURE=false
+# Secure cookies require HTTPS, which the TLS pair below provides. This is no
+# longer switchable to false by the installer — see the TLS block above.
+COOKIE_SECURE=true
+TLS_CERT_PATH='$TLS_CERT_PATH'
+TLS_KEY_PATH='$TLS_KEY_PATH'
 HOST=0.0.0.0
 SERVE_STATIC=true
 ANTHROPIC_API_KEY=
@@ -178,8 +219,8 @@ SMT Verification — Initial Credentials
 Generated: $(date)
 =====================================
 
-App URL: http://$LAN_IP:$PORT
-Admin Portal: http://$LAN_IP:$PORT/infizent-control-9f4a2e
+App URL: https://$LAN_IP:$PORT
+Admin Portal: https://$LAN_IP:$PORT/infizent-control-9f4a2e
 
 SEEDED USER ACCOUNTS (change passwords on first login):
   operator1 / operator2 : $SEED_OP
@@ -383,13 +424,15 @@ info "Firewall configured"
 echo
 step "Installation Complete!"
 echo
-info "App URL: http://$LAN_IP:$PORT"
+info "App URL: https://$LAN_IP:$PORT"
 info "Service: sudo systemctl status smt-verification"
 info "Logs: sudo journalctl -u smt-verification -f"
 echo
 warn "NEXT STEPS:"
 warn "1. Read credentials:  sudo cat $APP_DIR/CREDENTIALS.txt  (root-only by design)"
-warn "2. Open http://$LAN_IP:$PORT in a browser"
+warn "2. Open https://$LAN_IP:$PORT in a browser"
+warn "   Self-signed certificate: the browser will warn once. Accept it (or trust"
+warn "   $TLS_CERT_PATH on the client PCs) — HTTPS is required for secure cookies."
 warn "3. Activate the full license: Admin Portal > License > Activate (string in CREDENTIALS.txt)"
 warn "4. Change all user passwords on first login"
 warn "5. Set a STATIC IP for this machine"

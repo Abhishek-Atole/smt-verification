@@ -1,5 +1,8 @@
 import request from "supertest";
 import { randomUUID } from "crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
 // Module 15b — the two report-output endpoints, through the real Express
@@ -183,18 +186,42 @@ describe("PATCH /api/admin/report-output-settings", () => {
     expect(mocks.insert).not.toHaveBeenCalled();
   });
 
-  test("accepts an absolute archiveRoot", async () => {
-    stubUpsert(row({ archiveRoot: "/var/lib/smtverification/reports" }));
+  // The validator now checks writability at set time, not just that the path is
+  // absolute. Previously an unwritable root was stored happily and only failed
+  // later inside the archive writer, which swallows write failures by design —
+  // so reports silently stopped being archived with nothing an admin could see.
+  test("accepts an absolute archiveRoot the server can actually write to", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "smt-archive-test-"));
+    try {
+      stubUpsert(row({ archiveRoot: dir }));
+
+      const res = await request(app)
+        .patch("/api/admin/report-output-settings")
+        .set("Cookie", adminCookie())
+        .set("X-Requested-With", csrf)
+        .send({ archiveRoot: dir });
+
+      expect(res.status).toBe(200);
+      expect((mocks.conflictSet as Record<string, unknown>).archiveRoot).toBe(dir);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("rejects an absolute archiveRoot the server cannot write to", async () => {
+    stubUpsert(row());
 
     const res = await request(app)
       .patch("/api/admin/report-output-settings")
       .set("Cookie", adminCookie())
       .set("X-Requested-With", csrf)
-      .send({ archiveRoot: "/var/lib/smtverification/reports" });
+      // Parent does not exist and cannot be created without root.
+      .send({ archiveRoot: "/smt-no-such-parent-dir/reports" });
 
-    expect(res.status).toBe(200);
-    expect((mocks.conflictSet as Record<string, unknown>).archiveRoot)
-      .toBe("/var/lib/smtverification/reports");
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe("invalid_archive_root");
+    expect(res.body.message).toContain("not writable");
+    expect(mocks.insert).not.toHaveBeenCalled();
   });
 
   test("a blank archiveRoot clears it to null rather than storing an empty string", async () => {

@@ -2,6 +2,7 @@ import { Router, type IRouter, type Request, type Response } from "express";
 import bcrypt from "bcryptjs";
 import path from "node:path";
 import { existsSync } from "node:fs";
+import { mkdir, unlink, writeFile } from "node:fs/promises";
 import { and, desc, eq, gt, isNull, sql } from "drizzle-orm";
 import { db, pool } from "@workspace/db";
 import { getBackupStorageStatus, backupDir, estimateNextBackupAt } from "../services/backup-service";
@@ -868,6 +869,41 @@ router.patch("/report-output-settings", requireAdminAuth, slideAdminCookie, asyn
       }
       if (root.length > 500) {
         res.status(400).json({ error: "invalid_archive_root", message: "archiveRoot max 500 chars." });
+        return;
+      }
+      // Verify the path is usable NOW, rather than letting the first report
+      // download discover it. The archive writer swallows write failures by
+      // design — archival must never break a download — so an unwritable root
+      // used to fail silently at write time as a server log line: every report
+      // stopped being archived and nothing said so. Probing here turns that into
+      // an immediate error the admin sees while setting the value.
+      //
+      // This creates the directory if it does not exist, which the writer would
+      // have done on the first archive anyway.
+      //
+      // Bounded by a timeout on purpose: a probe against a pseudo-filesystem
+      // (e.g. /proc/...) can block rather than fail, which would hang the admin's
+      // save request indefinitely. Better to report "not usable" than to hang.
+      try {
+        const probe = async () => {
+          await mkdir(root, { recursive: true });
+          const file = path.join(root, `.write-probe-${process.pid}`);
+          await writeFile(file, "");
+          await unlink(file);
+        };
+        let timer: NodeJS.Timeout | undefined;
+        await Promise.race([
+          probe(),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error("timed out after 5000ms")), 5000);
+            timer.unref?.();
+          }),
+        ]).finally(() => clearTimeout(timer));
+      } catch (err) {
+        res.status(400).json({
+          error: "invalid_archive_root",
+          message: `archiveRoot is not writable: ${err instanceof Error ? err.message : String(err)}`,
+        });
         return;
       }
     }

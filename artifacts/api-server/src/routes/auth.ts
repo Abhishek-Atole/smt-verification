@@ -1,6 +1,6 @@
 import { Router, type IRouter, type Request, type Response } from "express";
 import bcrypt from "bcryptjs";
-import { eq, and, inArray, sql } from "drizzle-orm";
+import { eq, and, sql } from "drizzle-orm";
 
 import { db } from "@workspace/db";
 import { usersTable, loginEventsTable } from "@workspace/db/schema";
@@ -529,12 +529,18 @@ router.post("/auth/verify-override", attachActor, requireAuth, async (req: AuthR
       res.status(400).json({ error: "password and role (supervisor|qa) are required" });
       return;
     }
-    // Accept the password if it matches ANY active supervisor/QA. The old
-    // findFirst-by-role matched one arbitrary account of the toggled role: with
-    // several supervisors/QAs most correct passwords were rejected (only the
-    // row Postgres happened to return first worked), and a correct QA password
-    // failed whenever the panel was left on "supervisor" — or vice versa. Match
-    // the full active approver set and report who actually approved.
+    // The submitted `role` is a real constraint, not a label. A "supervisor"
+    // override must be approved by an active supervisor; a "qa" override by an
+    // active QA.
+    //
+    // This previously matched ANY active supervisor OR QA and merely reported
+    // which one approved, so the role toggle in the override dialog was purely
+    // cosmetic — a QA password satisfied a supervisor approval and vice versa.
+    // That broadening was itself a fix for a real bug (the old findFirst-by-role
+    // matched one arbitrary account, so most correct passwords were rejected);
+    // it just overshot, because the same fix works when scoped to the requested
+    // role. Matching the whole set of THAT role keeps both properties: every
+    // supervisor can approve a supervisor override, and no QA can.
     const approvers = await db
       .select({
         id: usersTable.id,
@@ -543,7 +549,7 @@ router.post("/auth/verify-override", attachActor, requireAuth, async (req: AuthR
         passwordHash: usersTable.password_hash,
       })
       .from(usersTable)
-      .where(and(inArray(usersTable.role, ["supervisor", "qa"]), eq(usersTable.is_active, true)));
+      .where(and(eq(usersTable.role, role), eq(usersTable.is_active, true)));
 
     let approver: (typeof approvers)[number] | undefined;
     for (const candidate of approvers) {
