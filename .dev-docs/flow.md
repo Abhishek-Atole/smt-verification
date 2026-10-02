@@ -231,6 +231,60 @@ Other endpoints: `GET /verification/handover/operators` (the picker list), `GET 
   Rotating that key invalidates an activated license — this is why `setup.sh` must never be re-run on a live
   client (it rewrites `.env`), and why the in-place update scripts preserve it.
 
+### 10a. Security request paths (traced by active testing, 2026-09-27)
+
+Traced by running the app, not by reading it — see `decision.md`, "Active
+exploitation testing". Facts below are what the code was observed to do.
+
+- **Auth / session.** `smt_token` (access JWT, 30 min) + `smt_refresh` (opaque, 7 d, SHA-256-hashed in
+  `refresh_tokens`). Both `HttpOnly` + `SameSite=Strict`, with `Secure` set **only when
+  `NODE_ENV=production` and the host is not localhost/127.0.0.1** (`routes/auth.ts:67` `isProd()`), unless
+  `COOKIE_SECURE=false` opts a plain-HTTP LAN install out. The access token is **not IP-bound** — a captured
+  cookie works from any address. `jwt.verify` rejects `alg:none`, wrong-signature and expired tokens (all 401).
+- **Lockout and rate limiting are two different mechanisms.** Per-username lockout lives in
+  `lib/lockoutStore.ts` — an **in-memory `Map`, so it clears on restart**: `user-login` 5/15 min keyed on
+  **username alone** (not IP, so changing IP does not clear it), `admin-login` 3/15 min keyed `ip:username`,
+  `password-change` 3/h. The `user-login` threshold is admin-settable via
+  `security_settings.failedAttemptThreshold` (default 5). Separately, `express-rate-limit` buckets sit in
+  `app.ts:54-67`: `login` 20/15 min per IP, `override` 15/15 min, `scan` 60/min, `api` 200/min. Both
+  mechanisms refuse with **429**.
+- **Device guard** (`middleware/deviceGuard.ts`) runs after `requireXmlHttpRequest` → per-route limiter →
+  `apiLimiter`, and decides allow/deny from **`req.ip`**. Loopback is always allowed; an empty allow-list
+  passes with a bootstrap warning; an unreadable allow-list fails **closed** as 503. `req.ip` comes from
+  `X-Forwarded-For` **only when `TRUST_PROXY` is set** (`app.ts:33`) — so setting it with no proxy in front
+  makes the allow-list forgeable. `lib/validateEnv.ts:19` refuses startup for the
+  `TRUST_PROXY` + `COOKIE_SECURE=false` **combination**, not for either alone.
+- **Attachments (deviation copies).** There is **no multipart parser**. `POST /deviations/:id/attachments`
+  takes a raw body (`express.raw`, 8 MB, type-gated to `image/*` | `application/pdf` |
+  `application/octet-stream`), stores bytes as `bytea` in `deviation_attachments`, and
+  `GET /deviations/:id/attachments/:attachmentId` **echoes the uploader's Content-Type back** with
+  `Content-Disposition: inline`. Images are re-encoded to WebP via `sharp`, but its catch block deliberately
+  stores the original bytes *and type* — so an SVG sharp cannot decode survives and is served inline. Only
+  CSP (`script-src 'self'`, no `'unsafe-inline'`) and `nosniff` stop it executing. `x-filename` is sanitised
+  (`[^\w.\- ]` → `_`, 120 chars).
+
+### 10b. How a report decides what the BOM was (traced 2026-09-28)
+
+`GET /api/sessions/:id/report` (`sessions.ts:3269`) → `buildSessionReportPayload` (`:602`). Two
+builders sit in that function, and only one is reachable:
+
+1. `:603-741` — one SQL statement joining `changeover_sessions`, returning early at `:666` if it
+   produced rows. **Unreachable for any modern session**: it reads `changeover_sessions`, a legacy
+   table distinct from `sessions` (the table the app writes). It yields zero rows, so this half —
+   including the `bi.feeder_number = fs.feeder_number` join at `:657` — never executes.
+2. `:743+` — the live path. `sessionBomItems(session)` (`:587`) resolves the BOM, then `reportRows`
+   is built either from that BOM (`:818+`, matching each item to a scan with `sameFeederNumber`) or,
+   for a session with no BOM at all, from the scans themselves (`:778+`, free-scan mode).
+
+`sessionBomItems` returns the session's `bom_snapshot` **only when `status === "completed"`**;
+otherwise it reads the live, non-trashed `bom_items`. `missing` is then `bomItems` minus the
+normalized feeder numbers of the `ok` scans. `GET /api/sessions/:id/summary` (`:3220`) shares
+`sessionBomItems`, which is why the two agree.
+
+The snapshot is written at close — `lib/bomSnapshot.ts`, called from the two `status: "completed"`
+transitions (`sessions.ts:2187`, `verification.ts:2268`). Freezing at creation instead is what made
+a running changeover's report ignore mid-session feeder corrections; see `decision.md`.
+
 ## 11. Where each flow lives
 
 | Flow | Client | Server |
@@ -243,13 +297,21 @@ Other endpoints: `GET /verification/handover/operators` (the picker list), `GET 
 | BOM CRUD / revisions | `pages/Bom*.tsx` | `routes/bom.ts`, `routes/bom-comprehensive.ts` |
 | Component deviations (raise → decide → report) | `feeder/DeviationModal.tsx`, `feeder/pages/Deviations.tsx` | `routes/deviations.ts`, report section in `routes/sessions.ts` |
 | Reports | `pages/Reports*.tsx` | `routes/reports.ts`, `services/report-service.ts` |
+| Auth / session / lockout | `pages/Login.tsx`, auth-context | `routes/auth.ts` (`:67` flags, `:201` login, `:522` verify-override), `lib/lockoutStore.ts`, `app.ts:54-67` |
+| Device allow-list | – (server-side gate) | `middleware/deviceGuard.ts`, `lib/ipMatch.ts`, `lib/deviceStore.ts` |
+| Attachment upload / serve | `feeder/DeviationModal.tsx` | `routes/deviations.ts:298-430` |
+| License validate / enforce | `licensing/*` (guard, overlay, use-license) | **none — client-only**; see 2h in `decision.md` |
 
 ## 12. Not yet traced (extend this file, don't guess)
 
 - QA-queue internals: rescan, discrepancy, complete-time checks.
 - Splicing QA approval/rejection logic and the live per-splice state.
 - Closure edge cases.
-- Reports, dashboards, analytics, admin portal, document control, trash/soft-delete.
+- Reports, dashboards, analytics, admin portal, document control, trash/soft-delete. **The report's
+  BOM-resolution half is now traced** — see §10b — but the PDF/XLSX rendering, the dashboards and the
+  rest of the report body are still route-mapped only.
 - Offline/connection-loss behaviour in the scanner client.
 - The deviation workflow end to end: raise from the scan-mismatch and splicing screens, the QA decision with
-  its write-up and attachments, and the report section. Mapped by route only — see §11.
+  its write-up and attachments, and the report section. Mapped by route only — see §11. **The attachment
+  half is now traced** (upload constraints, storage, serving) — see §10a — but the raise → decide → report
+  path itself is still route-mapped only.

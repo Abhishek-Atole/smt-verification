@@ -6383,3 +6383,501 @@ download, but it meant a bad root produced one log line and nothing an admin cou
 **No allowed write tree exists in this codebase**, so "validate against the allowed write tree" was
 implemented as a writability probe rather than inventing a tree policy — that would be a design decision,
 not a bug fix.
+
+---
+
+## Active exploitation testing — sections 2a & 2b (2026-09-27)
+
+**Scope.** Authorised testing of this project's own app, scratch DB only
+(`smtverify_pentest`, created empty; never the dev DB, never a live instance).
+Every test ran **in-process via supertest with `DATABASE_URL` pointed at the
+scratch DB — no network listener at all**, so nothing was exposed and nothing
+could reach the running services. Brute-force loops were bounded (8/6/20/20
+attempts). Temporary harnesses live in
+`artifacts/api-server/src/__tests__/integration/pentest-2*.test.ts` and are
+removed at the end of the pass.
+
+**Why supertest rather than the running dev API:** the instances on this machine
+(`:4000` API, `:3000` API, `:5173` vite) are all bound to `0.0.0.0` and the
+`:4000` one serves the **dev** database. None of them meets the isolation bar,
+so none was used.
+
+### 2a — SQL injection / IDOR / soft-delete resurrection
+
+40 attempts, **38 blocked, 1 crashed (robustness), 1 false positive**.
+
+- **SQL injection: none found.** 6 classic payloads through `/api/auth/login`
+  and 18 across `/api/sessions`, `/api/bom?search=`, `/api/feeders`,
+  `/api/deviations`, `/api/reports`, plus 5 through path params. The decisive
+  evidence is time-based: `' OR (SELECT 1 FROM pg_sleep(3)) IS NOT NULL--`
+  returned in **9–34 ms everywhere**, so the payload never reached the parser.
+  Zero SQL-error markers appeared in any response body. The ORM parameterizes
+  correctly — proven with payloads, not by reading the code.
+- **Finding 2a-1 (LOW, robustness).** `GET /api/bom/<non-numeric>` reaches the
+  query as `NaN` and Postgres rejects it, so `routes/bom.ts:356` returns 500.
+  `GET /api/sessions/<same input>` returns 400 — the numeric guard exists in the
+  sibling route and is missing here. No injection, no data returned, nothing
+  leaked to the client; the cost is a 500 instead of a 400 plus a noisy
+  server-side error.
+- **IDOR: blocked.** operator1 reading operator2's session and deleting
+  operator2's BOM both returned 403. Note `sessions` has **no user-id ownership
+  column** — ownership is the text `operator_name`, so this is name-based
+  authorisation, not row-level ownership.
+- **Soft-delete resurrection: blocked.** All 7 plausible routes
+  (`PATCH/PUT /api/sessions/:id`, `POST .../restore|resume|reopen`,
+  `POST/PATCH /api/trash/:id[/restore]`) left the row soft-deleted.
+
+### 2b — Brute force (bounded)
+
+Thresholds read from source, then compared against observed behaviour:
+
+| Surface | Configured | Observed |
+|---|---|---|
+| `/api/auth/login` | `security_settings.failedAttemptThreshold` (default 5), 15-min lockout, **keyed on username alone** (`auth.ts:213`) | 401 ×5, then **429 from attempt 6** — correct |
+| `/api/admin/auth/login` | 3 attempts / 15 min → 30-min lockout, keyed `${ip}:${username}` | 401 ×3, then **429 from attempt 4** — correct |
+| `/api/auth/verify-override` (F5's) | `overrideLimiter` 15 / 15 min | 401 ×15, then **429 from attempt 16** — correct |
+| Lockout scope | username-scoped, so changing IP must not clear it | correct password for a locked account **from a different IP still 429** — lockout holds |
+
+**Two invalid tests I had to correct before the numbers meant anything** (worth
+recording, because both produced plausible-looking output that was meaningless):
+`/api/auth/login` **requires a `role` field** — omitting it returns 400 from
+`parseLoginPayload` and never reaches authentication, so the first run's "20
+attempts, no throttle" was measuring nothing. And admin login is
+**`/api/admin/auth/login`**, not `/api/admin/login`; hitting the wrong path
+returned 401 and looked like an unthrottled admin endpoint. A third
+contamination: all scenarios shared one per-IP limiter bucket, so the first
+scenario exhausted it and every later one read a meaningless 429. Fixed by
+giving each scenario a distinct `X-Forwarded-For`.
+
+**Finding 2b-1 (MEDIUM, latent — config-dependent).** `deviceGuard.ts:43`
+decides allow/deny from `req.ip`, and `req.ip` is derived from
+`X-Forwarded-For` whenever `TRUST_PROXY` is set (`app.ts:35`). Demonstrated:
+with proxy trust on, **the XFF header alone flips the device guard from 403 to
+200** for an IP that is not on the allow-list. The same applies to every
+IP-keyed rate-limit bucket. **`TRUST_PROXY` is currently unset in `.env`**, so
+Express leaves proxy trust off, `req.ip` is the socket IP, and the live
+deployment is **not** affected. The risk is the footgun: `app.ts`'s comment
+warns that *not* setting TRUST_PROXY behind a proxy makes IPs meaningless, but
+says nothing about the inverse — setting it with **no** proxy in front makes
+every IP-based control forgeable. Anyone who puts the app behind a reverse
+proxy, or sets `TRUST_PROXY=true` while troubleshooting, silently disables the
+device allow-list.
+
+**Verification status.** 2a: all results produced by an actual run. 2b: all
+results produced by an actual run after the three corrections above. The
+XFF/device-guard probe (2b-1) ran against the scratch DB with a real device row
+inserted and removed again.
+
+**Not yet done:** 2c (upload/path abuse), 2d (route enumeration + role-vs-route),
+2e (cookie/session), 2f (crypto/at-rest), 2g (logging), 2h (licensing bypass).
+
+**Known side effect of an earlier pass — not yet remediated.** The dev database
+`smtverification` gained one active admin row (`admin1`, display "Administrator
+1", default password `admin123`) created 2026-09-26 17:56 by
+`seed-users.ts` reading `DATABASE_URL` (dev) instead of `DATABASE_URL_TEST`
+(scratch). Exactly one row; the other five seed users already existed. Left in
+place pending a decision — deleting from a non-scratch DB is not something to do
+unilaterally.
+
+### 2c — File upload / path abuse (2026-09-27)
+
+**Most of this section is inapplicable by construction.** There is **no multipart
+parser anywhere** in the API (no multer/busboy/formidable), so traversal in a
+multipart filename, extension allow-lists, and zip-bomb/decompression-ratio abuse
+have no surface to attack. Attachments are stored as `bytea` in
+`deviation_attachments`, not on disk — there is no upload directory, so nothing
+can be executed from the filesystem.
+
+| Attempted | Expected | Actual |
+|---|---|---|
+| Path traversal in filename (`x-filename: ../../../../etc/passwd`) | separators stripped | stored `.._.._.._.._etc_passwd` — `/` replaced, no separator survives. **Safe** (the retained `..` is inert without a separator) |
+| Oversized body — 9 MB against the 8 MB cap | 413 | **413** ✓ |
+| Upload as `operator` (route is qa/supervisor/admin) | 403 | **403** ✓ |
+| `Content-Type: text/html` | not parseable | **400** — `rawAttachment` only parses `image/*`, `application/pdf`, `application/octet-stream` |
+| Attachments on disk / executable | none | stored as `bytea`; no filesystem path ✓ |
+
+**Finding 2c-1 (MEDIUM, latent — defence-in-depth dependent) — stored XSS via uploaded SVG.** `rawAttachment`
+(`deviations.ts:298`) accepts `image/*`, which **includes `image/svg+xml`**. The
+handler re-encodes anything starting with `image/` to WebP via sharp, but its
+catch block deliberately keeps the original bytes and the original mime type
+("Webpack conversion unavailable — storing the uploaded file as-is"; the comment
+justifies it as a size/outage trade-off, never as a security one). Anything sharp
+cannot decode therefore survives verbatim. The read path then echoes the
+uploader's content type and serves it **inline**:
+
+```
+res.setHeader("Content-Type", row.mimeType);
+res.setHeader("Content-Disposition", `inline; filename="..."`);
+```
+
+Measured, with a real upload and read-back (uploader = `qa1`):
+
+| Variant | Stored mime | Served as |
+|---|---|---|
+| well-formed SVG | `image/webp` | `image/webp` — neutralised ✓ |
+| SVG with an unparseable child | **`image/svg+xml`** | **`image/svg+xml`, inline** |
+| SVG with an external entity | **`image/svg+xml`** | **`image/svg+xml`, inline** |
+| SVG with `foreignObject` | `image/webp` | `image/webp` — neutralised ✓ |
+| HTML body sent as `image/svg+xml` | **`image/svg+xml`** | **`image/svg+xml`, inline** |
+
+Each surviving payload contained a `<script>` and was served from the app's own
+origin. **Execution is blocked in current browsers, and this was verified rather
+than assumed** — the attachment response carries:
+
+```
+Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-eval'; ...
+X-Content-Type-Options: nosniff
+```
+
+helmet is installed globally (`app.ts:69`), so both headers cover this path.
+`script-src` has no `'unsafe-inline'`, which kills inline `<script>` and inline
+event handlers inside the SVG — the one-step payload. The two-step chain is also
+closed: serving JS from a same-origin URL would need `application/javascript`,
+but `rawAttachment` only parses `image/*`, `application/pdf` and
+`application/octet-stream`, and **nosniff** stops the browser executing an
+octet-stream response as a script.
+
+So the defect is real but not currently exploitable. It is a latent XSS
+primitive that goes live the moment CSP is relaxed (adding `'unsafe-inline'` for
+a UI library is the usual way) or `nosniff` is dropped — neither of which would
+look like a security change to whoever made it. Severity: **MEDIUM**, held down
+by defence-in-depth rather than by the upload path itself.
+
+Minimum fix direction (not implemented): re-encode or reject on the catch path
+rather than storing verbatim, and send `Content-Disposition: attachment` (or a
+fixed safe content type) on read.
+
+### 2d — Route enumeration + role-vs-route (2026-09-27)
+
+**Method.** Routes enumerated from **source** (`src/routes/*.ts`), reading each
+route's declared guard (`requireAdminAuth` / `requireRole(...)`) from the
+middleware chain, then every privileged route was actually called as a
+low-privilege operator. **226 of 237** routes matched the extractor regex; the
+other ~11 use a formatting variant it doesn't match, so this is near-complete
+coverage, not exhaustive.
+
+| | Count |
+|---|---|
+| Routes enumerated | 226 |
+| `requireAdminAuth` (admin-only) | 29 |
+| `requireRole`-scoped | 118 |
+| No role guard in the chain | 79 |
+| **Privileged routes probed as operator** | **103** |
+| **Correctly denied (401/403)** | **103 — every one** |
+| Answered 2xx/5xx to an operator | **0** |
+| **Findings** | **0** |
+
+**The control is what makes that number mean something.** 103/103 blocked is
+exactly what a broken cookie or a global pre-routing rejection would also
+produce. So the same cookie was then used against operator-permitted routes:
+
+| Control (operator-permitted GETs, same cookie) | |
+|---|---|
+| Probed | 81 |
+| **2xx** | **51** — the cookie works and requests reach handlers |
+| 401/403 | 13 |
+
+So the sweep is valid: the server-side role enforcement is real, and a
+client-side UI gate is not the only thing standing between an operator and a
+supervisor/QA/admin route.
+
+**A useful side effect of the control.** The 13 routes that denied despite my
+extractor classifying them as unguarded (e.g. `/api/reels`,
+`/api/reports/fpy|oee|operator`) show the regex **under**-detects guards. That
+means the sweep's 103 may undercount — some genuinely-privileged routes were
+exercised in the control instead — but in both directions every privileged route
+that was exercised denied correctly, so the conclusion holds either way.
+
+**Coverage caveat, stated plainly:** this proves every route *tested* is
+correctly guarded. It does not prove the ~11 unmatched routes are, though the
+ones the control happened to hit were.
+
+### 2e — Cookie / session hijacking (2026-09-27)
+
+| Attempted | Expected | Actual |
+|---|---|---|
+| Inspect cookie flags on a real login response | HttpOnly, SameSite, Secure-in-prod | `HttpOnly=true`, `SameSite=Strict` on both `smt_token` and `smt_refresh` ✓ |
+| Cookie flags under `NODE_ENV=production`, `Host=192.168.10.114:4000` (the client's shape) | `Secure=true` | **`Secure=true` on both** ✓ — the dev run's `Secure=false` is `isProd()` working as designed (`auth.ts:67`) |
+| Session fixation — pre-set a chosen session value, then log in | new token issued, chosen value not honoured | pre-set cookie **401 before login**, a **new** token issued, attacker value did not survive ✓ |
+| Replay a valid cookie from a different IP | (LAN tool — not expected to be IP-bound) | works from any IP. **By design**, noted, not scored |
+| Expired-but-structurally-valid token (`expiresIn: -60`) | 401 | **401** ✓ |
+| `alg: none` JWT | 401 | **401** ✓ |
+| Wrong-signature JWT (valid claims, wrong secret) | 401 | **401** ✓ |
+
+**No findings.** No JWT algorithm confusion, no expiry bypass, no fixation.
+
+**Note for 2b-1 (XFF → device guard):** `lib/validateEnv.ts:19`
+(`checkProxyCookieSafety`) already refuses startup for the specific dangerous
+combination of **TRUST_PROXY active AND `COOKIE_SECURE=false`**. That is a real
+mitigation for the worst version of the 2b-1 risk. It does **not** cover the
+general case: XFF spoofing of the device allow-list only requires TRUST_PROXY to
+be set, regardless of the cookie flag — and on a TLS install `COOKIE_SECURE`
+would legitimately be unset/true, so the combination guard would not fire. The
+2b-1 finding therefore stands as latent, with this partial mitigation noted.
+
+### 2f — Encryption, decryption & data-at-rest (2026-09-27)
+
+| Attempted | Expected | Actual |
+|---|---|---|
+| Password hashing algorithm + cost | bcrypt/argon2, strong cost | **`$2b$12$`** — bcrypt, cost **12** ✓ |
+| Plain HTTP to the TLS port | refused, not insecurely redirected | **curl exit 52, http_code=000** — dies at the TLS handshake ✓ |
+| Same port over HTTPS | 200 | **200**, server logs `"Server listening on https://127.0.0.1:3998", tls:true` ✓ |
+| JWT `alg:none` / wrong-signature | 401 | **401 / 401** — covered in 2e, no algorithm confusion ✓ |
+| Plaintext secrets at rest | none beyond `.env` | `refresh_tokens.token_hash` is **hashed** (per `authTokens.ts`), `users.password_hash` is bcrypt, `document_control.doc_key` is a **document identifier** (e.g. `QF-OP-03`), not a key — false positive from my column-name regex ✓ |
+
+**No findings.** TLS was exercised by running the real API (`dist/index.mjs`)
+against the scratch DB on **127.0.0.1:3998 with a generated self-signed cert** —
+loopback-only, isolated, torn down after the test. This independently re-confirms
+F1 rather than taking it on trust.
+
+### 2g — Logging & detection (2026-09-27)
+
+Tested against **real log output from a running instance** (`dist/index.mjs`,
+loopback :3997, scratch DB, `LOG_LEVEL=debug` so leakage had the best chance of
+appearing), not against the logging code.
+
+| Attempted | Expected | Actual |
+|---|---|---|
+| Real password (`operator123`) in the log | absent | **0 occurrences** ✓ |
+| Wrong password sentinel (`ZZSENTINELZZ`) in the log | absent | **0 occurrences** ✓ |
+| Issued JWT (368 chars) in the log | absent | **0 occurrences** ✓ |
+
+**The run was verified to be non-vacuous first** — an earlier attempt showed
+"0 leaks" but captured no token at all, which would have proved nothing. Re-run
+with confirmation: good login **200** with a 368-char token issued, wrong login
+**401**, 55 log lines. Only then does "0 leaks" mean anything.
+
+**Detection: security events ARE recorded.** `recordLoginEvent`
+(`auth.ts:154`) writes to `login_events`, and the pentest traffic is all there
+with reasons:
+
+| result | failure_reason | count |
+|---|---|---|
+| failure | `invalid_payload` | 44 |
+| failure | `unknown_user` | 20 |
+| failure | **`locked`** | **9** |
+| failure | `password_mismatch` | 8 |
+| success | — | 7 |
+
+So failed logins **and lockout events specifically** are queryable — not just
+written to a transient log. `audit_logs` holds 21 rows for the other audited
+actions. No findings in 2g.
+
+### 2h — Licensing bypass POC + fail-closed variants (2026-09-27)
+
+**The a2 concern is now proven, not theorised.** The signing key was recovered
+*from the shipped bundle itself* — the capability any user has by pressing
+view-source — then used to mint a paid-tier license with the app's own signing
+routine.
+
+| Step | Result |
+|---|---|
+| Recover the signing key from `dist/public/assets/*.js` | **found**, in `index-Ddp6gyQE.js` (64 chars) — the secret is public |
+| Mint a `professional` license signed with that key | `validateLicense()` → **`active`**, `isBlockingStatus` → false |
+| **Verdict** | *** BYPASS CONFIRMED — arbitrary paid-tier license from the shipped bundle *** |
+
+**Fail-closed enforcement (b4/b5) is sound — 7/7 blocked:**
+
+| Variant | Expected | Got |
+|---|---|---|
+| wrong signature | `invalid_signature` | ✓ blocks |
+| tampered `expiresAt` (valid sig for a different payload) | `invalid_signature` | ✓ blocks |
+| expired, correctly signed | `expired` | ✓ blocks |
+| wrong `machineId` | `wrong_machine` | ✓ blocks |
+| `schemaVersion: 1` | `invalid_schema` | ✓ blocks |
+| empty `machineId` | `wrong_machine` | ✓ blocks |
+| no signature at all | `invalid_signature` | ✓ blocks |
+
+**The distinction that matters:** b4/b5 work exactly as designed — every
+*deficient* license blocks. What they cannot do is defend against a **correctly
+signed** license, because the signing key ships with the verifier. The forged
+license is genuinely valid by every check the app performs. This is the
+structural limit of symmetric signing in a client-side check, and it is why a2
+is an architecture decision (asymmetric signing + re-issuance) rather than a bug
+fix.
+
+**End of active-exploitation pass.** Sections 2a–2h complete. Scratch resources
+dropped, harness files removed, no stray processes.
+
+---
+
+## BOM edits vs a running changeover — the snapshot moves from creation to close
+
+**Symptom.** The operator corrects a wrong feeder number on a RUNNING changeover, the edit saves,
+they scan the corrected feeder — and the report still shows the OLD feeder as missing.
+
+**Root cause (measured, not inferred).** `bom_snapshot` was written exactly once, at session
+creation (`sessions.ts:1286`), and `sessionBomItems` returned it whenever it was an array. So the
+report of a session still in progress was pinned to the BOM as it stood at creation. Probe against a
+scratch DB — active session, snapshot present, feeder corrected `1 → 12`, physical feeder 12 scanned:
+
+```
+reportRows: [{"feederNumber":"1","status":"missing"}]
+summary:    {"totalBomItems":1,"okCount":1,"missingCount":1,"completionPercent":100}
+```
+
+feeder 12 absent from the report entirely, and the scan row untouched. Note the self-contradicting
+summary: `missingCount 1` beside `completionPercent 100`.
+
+**Correction to an earlier note in this file.** An earlier pass blamed the join at `sessions.ts:657`
+(`bi.feeder_number = fs.feeder_number`). That is dead code. It reads `changeover_sessions`, a
+DIFFERENT table (`changeoverSessionsTable`, schema `:170`) from the one the app uses
+(`sessionsTable` = `pgTable("sessions")`, schema `:29`). A modern session yields zero rows there, so
+the early return at `:666` never fires and the live path begins at `:743`. Deleting that legacy half
+is still open, and deliberately left alone here — unrelated dead code.
+
+**Decision: freeze at CLOSE, not at creation.** Both halves are required, and they pull opposite
+ways:
+
+- R1 — a closed changeover must not be rewritten by later BOM edits → reads the snapshot.
+- R2 — a running changeover must follow corrections → reads the live BOM.
+
+`sessionBomItems` now returns the snapshot only when `status === "completed"`; every other status
+reads live. The snapshot is written at the two terminal transitions (`sessions.ts:2187`,
+`verification.ts:2268`) by `lib/bomSnapshot.ts`, which also owns `liveBomItemsWhere` so the read side
+and the freeze cannot drift apart. Verified by mutation: reverting the one-line gate reproduces
+`['1']` vs `['12']` and fails only that test.
+
+**Known limits.**
+- `qa_confirmed` is a mid-flow milestone — the session continues to splicing — so it is NOT treated
+  as terminal and reads live. A session that ends at `qa_confirmed` and never closes still follows
+  BOM edits.
+- 26 completed sessions in dev predate the column and have no snapshot; they read live and remain
+  rewritable by later BOM edits. `pnpm --filter @workspace/api-server run backfill:bom-snapshots --
+  --apply` freezes them at their CURRENT state (it cannot recover the original BOM — its own header
+  says so). **NOT RUN against real data.**
+
+---
+
+## `bom_items` has two column sets for the same three fields — the canonical one wins
+
+**Symptom.** On `/bom/:id?mode=edit`, the Edit BOM Component dialog showed UCAL Int PN, Reference
+and Package as empty even where the row held values.
+
+**Cause.** `bom_items` carries two parallel representations of the same concepts:
+
+| Concept | Canonical column | Vestigial column |
+|---|---|---|
+| Internal P/N | `internal_part_number` | `ucal_int_pn` |
+| Reference | `reference_location` | `reference` |
+| Package | `package_description` | `package` |
+
+The **canonical** set is what the BOM importer writes and what `sessions.ts` (report), `bom.ts`,
+`verification.ts` and the PDF all read. The **vestigial** set is written only by
+`bom-comprehensive.ts` — the manual create/edit endpoints — and read by nothing else. In the dev DB
+the vestigial columns are empty in all 101 rows; the canonical ones hold 45 / 21 / 19 values
+respectively.
+
+Because the edit dialog bound to `ucalIntPn` / `reference` / `package`, those three inputs always
+rendered their placeholder. Worse, the PATCH and POST handlers **wrote** those same columns, so a
+manual edit or a manually added item looked saved in the table (whose display falls back across
+aliases) while remaining invisible to the report, the PDF and verification.
+
+**Decision: the canonical set is authoritative.** Bound the edit dialog to it (`bom-detail-v2.tsx`),
+and made the PATCH read it. The POST still *accepts* the legacy names — its own add-item form posts
+them — but now *stores* to the canonical columns, so a manually added item reaches the report.
+
+**Verification.** A fixture row with every dialog field marked, and the three disputed fields set to
+different values in BOTH column sets, opened in a browser and dumped input-by-input: 22/25 fields
+rendered correctly before and after; the three disputed ones moved from `LEGACY-*` to `NEW-*`.
+A save through the dialog then wrote `internal_part_number` / `reference_location` /
+`package_description` and left the vestigial columns untouched.
+
+**Not done.** The vestigial columns `ucal_int_pn`, `reference`, `package` are left in place — empty,
+and dropping them is a migration for a separate decision.
+
+---
+
+## Operator "my work" endpoints — ownership by join, and no operatorId parameter
+
+Added `routes/operator.ts` with `GET /api/operator/today-summary` and
+`GET /api/operator/my-stats?days=N`, backing the operator's own dashboard and stats screens.
+
+**Ownership is resolved through `changeover_operators` (status `accepted`), not
+`sessions.operator_name`.** That column is a display name: matching it would miss handed-over
+changeovers and would let one operator read another's numbers whenever two shared a name. This is
+the same resolution `GET /api/sessions` (sessions.ts:989) already uses, so the app has one
+definition of "mine" rather than two.
+
+**Neither endpoint accepts `?operatorId=`.** The obvious version takes one and trusts it, which is
+an IDOR — any operator could read a colleague's performance by editing the query string. The data
+is always the caller's own, so the parameter does not exist rather than being validated. A test
+asserts that passing someone else's id returns byte-identical output.
+
+**`splicesToday` keys off `splice_records.spliced_by`** (a uuid), not a join through
+`changeover_id`. That column holds two formats — confirmed in dev: 3 rows a bare numeric id, 33 a
+formatted `SMT_YYYYMMDD_NNNNNN` code — so any join silently drops real splices, which is why
+`/dashboard/splice-stats` is also deliberately unscoped (`dashboard.ts:438-446`).
+
+Soft-deleted sessions are excluded, and a `days` window is clamped to 1–90 rather than trusted.
+
+Covered by `__tests__/integration/operator-scope.test.ts` — 7 tests including cross-operator
+isolation, the ignored-`operatorId` case, the pending-vs-accepted distinction, and the
+trashed-session exclusion.
+
+---
+
+## Operator pages — two new screens, and a QA notification that reaches the wrong people
+
+Added `pages/operator/my-sessions.tsx` (`/feeder/sessions/mine`) and `pages/operator/my-stats.tsx`
+(`/feeder/my-stats`), plus a **My Work** nav section. Both routes are **operator-only**.
+
+**Why operator-only:** `GET /api/sessions` scopes operators to their own changeovers but returns
+*everything* to qa/supervisor/admin. Letting a supervisor open a page titled "My Sessions Today"
+would show them the whole floor's work under a personal heading — the title would be a lie. The
+endpoint's own scoping is the reason the pages can be this simple; restricting the route keeps the
+two consistent.
+
+`my-sessions` needs **no new endpoint and takes no `?operatorId=`** — the server already decides
+what "mine" means. "Today" is filtered client-side (the per-operator set is small).
+
+**Two traps for anyone extending these pages:**
+- The spec they came from used `var(--bg)` / `var(--surface)` / `var(--border2)`. **Those tokens do
+  not exist here** and compile to nothing — the page would render unstyled with no error. The real
+  tokens are `--background` / `--card` / `--border` / `--muted-foreground`, and because they hold
+  bare HSL triplets, chart strokes need `hsl(var(--token))`, not `var(--token)`.
+- `JSX.Element` no longer compiles (React 19 dropped the global namespace); use `ReactNode`.
+
+**Not built, deliberately — the QA banner.** The spec's OP-3 wanted an in-page banner for QA
+approve/reject. It would be a third presentation of data the operator already sees twice:
+`pushNotification` with `eventClass: "qa_result"` is already called on QA decisions
+(`verification.ts:1868`, `:1966`, `:2298`), and the client already renders those via
+`NotificationBell` (badge + dropdown) and `NotificationFeedListener` (toasts).
+
+**Finding, not fixed — QA results are broadcast to every operator.** Those three calls set
+`targetRole: "operator"` with no `targetUserId`, and `visibilityFilter`
+(`routes/notifications.ts:13`) matches on `eq(targetRole, role)`. So one operator's rejection is
+shown to all operators. Narrowing it means resolving the session's owner and setting `targetUserId`
+**instead of** `targetRole` — keeping both still matches everyone, because the filter is an OR.
+That changes who sees what, so it needs a decision rather than a quiet fix.
+
+---
+
+## Floor mode — hide the chrome, and always leave a way out
+
+`store/useFloorModeStore.ts` (a boolean) + `components/operator/floor-mode.tsx`
+(`useFloorMode`, `useFloorModeShortcut`, `FloorModeButton`, `FloorModeExitButton`). While active,
+`Layout` and `AppShell` render only the page — no sidebar, no header.
+
+**It does not own a scan UI.** The spec this came from described a full-screen scan card, but the
+active-session page already holds the real verification pipeline (MPN matching, alternates, lot
+codes, splicing). A second implementation would drift from it, so floor mode only removes the
+surrounding chrome and lets the existing screen fill the display.
+
+**Two departures from the spec, both deliberate:**
+- **The shortcut is F9, not F11.** F11 is the browser's own full-screen key; intercepting it fights
+  the user instead of helping them.
+- **There is a visible exit control.** The spec's version hid the sidebar and header and offered
+  only F11 to get back — that strands anyone on a touch device, which is half the point of a floor
+  mode. `FloorModeExitButton` is faint until hovered but always present and tappable. Leaving full
+  screen through the browser's own control also exits floor mode, so the two states cannot drift
+  apart.
+
+Operator-only for now, in the sidebar header controls.
+
+**Separate bug found and fixed while testing this:** `pages/operator/my-sessions.tsx` wrapped each
+`<Link>` in its own `<a>`. wouter's `Link` *already renders an anchor*, so that produced nested
+anchors — invalid HTML, logged by React as a DOM error. Fixed to the repo's convention
+(`<Link className=...>content</Link>`); no other file nests them. Worth noting the earlier OP-4
+verification missed it: the probe collected console errors but the output was truncated, so nobody
+ever read them.
