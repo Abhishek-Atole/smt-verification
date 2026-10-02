@@ -17,7 +17,8 @@ import { and, desc, eq, inArray, notInArray, isNull, sql, or, gt, lt, lte } from
 import { usersTable } from "@workspace/db/schema";
 import { getSessionProgress, verifyFeederScan } from "../services/verificationService";
 import ScanValidationPipeline from "../services/scan-validation-pipeline";
-import { pushNotification } from "../lib/notify";
+import { pushNotification, notifySessionOperators } from "../lib/notify";
+import { freezeBomSnapshot } from "../lib/bomSnapshot";
 import { generateSessionId } from "../lib/generateSessionId";
 import { formatSmtSessionId } from "../lib/session-id";
 import { findEarlierUnfinished } from "./session-guards";
@@ -329,6 +330,78 @@ router.get("/verification/sessions/mine", requireAuth, async (req: AuthRequest, 
   }
 });
 
+/**
+ * Verified/expected feeder counts for a batch of sessions, in four queries total.
+ *
+ * The board showed a status badge and nothing else. Doing this per row would be
+ * N+1 on a polling screen, so the ids are resolved together.
+ *
+ * `total` mirrors GET /api/sessions/:id/summary exactly — BOM items when the
+ * session has a BOM, otherwise the scan count, because a free-scan session has no
+ * BOM to count against. The two must agree or the board and the session page would
+ * report the same changeover differently.
+ *
+ * Reads the LIVE bom_items, which matches how an in-flight session is reported —
+ * the snapshot only takes over once a session completes (see sessionBomItems in
+ * routes/sessions.ts). Everything on this board is in flight by definition.
+ */
+async function progressForSessions(
+  ids: number[],
+): Promise<Map<number, { verified: number; total: number; percentage: number }>> {
+  const out = new Map<number, { verified: number; total: number; percentage: number }>();
+  if (ids.length === 0) return out;
+
+  const [scans, rows] = await Promise.all([
+    db
+      .select({ sessionId: scanRecordsTable.sessionId, status: scanRecordsTable.status })
+      .from(scanRecordsTable)
+      .where(inArray(scanRecordsTable.sessionId, ids)),
+    db
+      .select({ id: sessionsTable.id, bomId: sessionsTable.bomId })
+      .from(sessionsTable)
+      .where(inArray(sessionsTable.id, ids)),
+  ]);
+
+  const bomIds = [...new Set(rows.map((r) => r.bomId).filter((v): v is number => v !== null))];
+  const itemRows = bomIds.length
+    ? await db
+        .select({ bomId: bomItemsTable.bomId })
+        .from(bomItemsTable)
+        .where(
+          and(
+            inArray(bomItemsTable.bomId, bomIds),
+            isNull(bomItemsTable.deletedAt),
+            sql`COALESCE(${bomItemsTable.isDeleted}, FALSE) = FALSE`,
+          ),
+        )
+    : [];
+
+  const itemsPerBom = new Map<number, number>();
+  for (const it of itemRows) itemsPerBom.set(it.bomId, (itemsPerBom.get(it.bomId) ?? 0) + 1);
+
+  const bomBySession = new Map(rows.map((r) => [r.id, r.bomId]));
+  const okBySession = new Map<number, number>();
+  const scanCountBySession = new Map<number, number>();
+  for (const s of scans) {
+    scanCountBySession.set(s.sessionId, (scanCountBySession.get(s.sessionId) ?? 0) + 1);
+    if (s.status === "ok") okBySession.set(s.sessionId, (okBySession.get(s.sessionId) ?? 0) + 1);
+  }
+
+  for (const id of ids) {
+    const bomId = bomBySession.get(id);
+    const bomCount = bomId != null ? itemsPerBom.get(bomId) ?? 0 : 0;
+    const scanCount = scanCountBySession.get(id) ?? 0;
+    const total = bomCount > 0 ? bomCount : scanCount;
+    const verified = okBySession.get(id) ?? 0;
+    out.set(id, {
+      verified,
+      total,
+      percentage: total > 0 ? Math.round((verified / total) * 100) : 0,
+    });
+  }
+  return out;
+}
+
 router.get("/verification/sessions/active", requireAuth, async (req: AuthRequest, res) => {
   try {
     const actor = req.actor!;
@@ -437,7 +510,16 @@ router.get("/verification/sessions/active", requireAuth, async (req: AuthRequest
       (a, b) => new Date(b.startedAt ?? 0).getTime() - new Date(a.startedAt ?? 0).getTime()
     );
 
-    res.json({ sessions: merged, total: merged.length });
+    // Enrich with feeder progress — one batched pass, not a query per row.
+    const ids = merged.map((s) => Number(s.id)).filter((n) => Number.isFinite(n));
+    const progress = await progressForSessions(ids);
+
+    const sessions = merged.map((s) => ({
+      ...s,
+      progress: progress.get(Number(s.id)) ?? null,
+    }));
+
+    res.json({ sessions, total: sessions.length });
   } catch (err) {
     req.log.error(err);
     res.status(500).json({ error: "Failed to load active sessions" });
@@ -1858,13 +1940,12 @@ router.post(
           });
         });
 
-        await pushNotification({
+        await notifySessionOperators(sessionId, {
           type: "success",
           message: `Session #${sessionId} — QA verified, proceed to splicing`,
           entityId: sessionId,
           createdBy: actor.name,
           eventClass: "qa_result",
-          targetRole: "operator",
           relatedEntityType: "session",
           relatedEntityId: sessionId,
           createdByUserId: actor.id,
@@ -1956,13 +2037,12 @@ router.post(
         });
       });
 
-      await pushNotification({
+      await notifySessionOperators(sessionId, {
         type: "success",
         message: `Session ${sessionId} — QA verified, proceed to splicing`,
         entityId: sessionId,
         createdBy: actor.name,
         eventClass: "qa_result",
-        targetRole: "operator",
         relatedEntityType: "session",
         relatedEntityId: sessionId,
         createdByUserId: actor.id,
@@ -2264,9 +2344,18 @@ router.post(
           }
 
           await db.transaction(async (tx) => {
+            // The session closes here, so freeze the BOM as it actually ran — see
+            // sessionBomItems in routes/sessions.ts for why this happens at close.
+            const frozenBom = await freezeBomSnapshot(numericId);
+
             await tx
               .update(sessionsTable)
-              .set({ status: "completed", endTime: new Date(), ...qaNamePatch(actor) })
+              .set({
+                status: "completed",
+                endTime: new Date(),
+                ...qaNamePatch(actor),
+                ...(frozenBom ? { bomSnapshot: frozenBom } : {}),
+              })
               .where(eq(sessionsTable.id, numericId));
 
             await tx.insert(auditLogsTable).values({
@@ -2279,13 +2368,12 @@ router.post(
             });
           });
 
-          await pushNotification({
+          await notifySessionOperators(sessionId, {
             type: "success",
             message: `Session #${sessionId} — splicing QA verified, changeover closed`,
             entityId: sessionId,
             createdBy: actor.name,
             eventClass: "qa_result",
-            targetRole: "operator",
             relatedEntityType: "session",
             relatedEntityId: sessionId,
             createdByUserId: actor.id,

@@ -1,8 +1,9 @@
 import { Link, useLocation } from "wouter";
-import { LayoutDashboard, Boxes, History, PlusSquare, BarChart3, LogOut, Sun, Moon, Menu, X, Trash2, TrendingUp, ScanLine, Scissors, MessageSquareWarning, Play, ShieldCheck, PanelLeftClose, PanelLeftOpen, UserCog, ShieldAlert, GitBranch, Activity } from "lucide-react";
+import { LayoutDashboard, Boxes, History, PlusSquare, BarChart3, LogOut, Sun, Moon, Menu, X, Trash2, TrendingUp, ScanLine, Scissors, MessageSquareWarning, Play, ShieldCheck, PanelLeftClose, PanelLeftOpen, UserCog, ShieldAlert, GitBranch, Activity, ChevronDown, CalendarCheck } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/context/auth-context";
 import { useTheme } from "@/components/theme-provider";
+import { useFloorMode, FloorModeButton, FloorModeExitButton } from "@/components/operator/floor-mode";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useEffect, useState } from "react";
@@ -27,9 +28,21 @@ export function Layout({ children }: { children: ReactNode }) {
   const [location, setLocation] = useLocation();
   const { user, logout } = useAuth();
   const { theme, setTheme } = useTheme();
+  const { isFloorMode } = useFloorMode();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   // Desktop-only: minimize to an icon-only rail. Persists across reloads.
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem("sidebar_collapsed") === "1");
+  // Sections start OPEN. We store the ones the user closes rather than the ones
+  // they open, so a first-time user gets the whole nav instead of an accordion
+  // that looks empty, and a returning user keeps whatever they chose.
+  const [closedGroups, setClosedGroups] = useState<string[]>(() => {
+    try {
+      const parsed = JSON.parse(localStorage.getItem("sidebar_closed_groups") ?? "[]");
+      return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === "string") : [];
+    } catch {
+      return [];
+    }
+  });
 
   useEffect(() => {
     localStorage.setItem("sidebar_collapsed", collapsed ? "1" : "0");
@@ -47,22 +60,101 @@ export function Layout({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  const NAV_ENTRIES: NavItem[] = [
-    { href: "/", label: "Dashboard", icon: LayoutDashboard, roles: ["supervisor", "qa", "operator"] },
-    { href: "/feeder/sessions/new", label: "New Session", icon: PlusSquare, roles: ["supervisor", "operator", "qa", "admin"] },
-    { href: "/feeder/sessions/active", label: "Active Sessions", icon: Play, roles: ["supervisor", "operator", "qa", "admin"] },
-    { href: "/feeder/qa-queue", label: "QA Queue", icon: ShieldCheck, roles: ["qa", "supervisor"] },
-    { href: "/feeder/deviations", label: "Deviations", icon: MessageSquareWarning, roles: ["qa", "supervisor", "admin"] },
-    { href: "/feeder/qa-rejections", label: "QA Rejections", icon: ShieldAlert, roles: ["qa", "supervisor", "admin"] },
-    { href: "/feeder/bypass-tracking", label: "Bypass Tracking", icon: GitBranch, roles: ["qa", "supervisor", "admin"] },
-    { href: "/feeder/monitoring", label: "Monitoring & Audit", icon: Activity, roles: ["admin"] },
-    { href: "/feeder/approvers", label: "Manage Approvers", icon: UserCog, roles: ["qa", "supervisor", "admin"] },
-    { href: "/feeder/sessions/history", label: "Session History", icon: History, roles: ["supervisor", "operator", "qa", "admin"] },
-    { href: "/bom", label: "BOM Manager", icon: Boxes, roles: ["supervisor"] },
-    { href: "/analytics", label: "Analytics", icon: BarChart3, roles: ["supervisor", "qa"] },
-    { href: "/real-time-dashboard", label: "Real-Time Dashboard", icon: TrendingUp, roles: ["supervisor", "qa"] },
-    { href: "/trash", label: "Trash Bin", icon: Trash2, roles: ["supervisor"] },
+  // Grouped rather than one flat 13-item column. The old order put Manage
+  // Approvers — a masters screen — in the middle of the operational list, and
+  // nothing marked where production ended and quality began, so the whole column
+  // read as an undifferentiated wall. `label: null` renders without a header.
+  // Nothing here is renamed, removed or re-permissioned; only the order changes.
+  const NAV_GROUPS: { label: string | null; items: NavItem[] }[] = [
+    {
+      label: null,
+      items: [
+        { href: "/", label: "Dashboard", icon: LayoutDashboard, roles: ["supervisor", "qa", "operator"] },
+      ],
+    },
+    {
+      label: "Production",
+      items: [
+        { href: "/feeder/sessions/new", label: "New Session", icon: PlusSquare, roles: ["supervisor", "operator", "qa", "admin"] },
+        { href: "/feeder/sessions/active", label: "Active Sessions", icon: Play, roles: ["supervisor", "operator", "qa", "admin"] },
+      ],
+    },
+    {
+      // Operator-only pages. A group whose items are all hidden is skipped
+      // entirely at render, so this leaves no stray header for other roles.
+      label: "My Work",
+      items: [
+        { href: "/feeder/sessions/mine", label: "My Sessions Today", icon: CalendarCheck, roles: ["operator"] },
+        { href: "/feeder/my-stats", label: "My Stats", icon: BarChart3, roles: ["operator"] },
+      ],
+    },
+    {
+      label: "Quality",
+      items: [
+        { href: "/feeder/qa-queue", label: "QA Queue", icon: ShieldCheck, roles: ["qa", "supervisor"] },
+        { href: "/feeder/deviations", label: "Deviations", icon: MessageSquareWarning, roles: ["qa", "supervisor", "admin"] },
+        { href: "/feeder/qa-rejections", label: "QA Rejections", icon: ShieldAlert, roles: ["qa", "supervisor", "admin"] },
+        { href: "/feeder/bypass-tracking", label: "Bypass Tracking", icon: GitBranch, roles: ["qa", "supervisor", "admin"] },
+      ],
+    },
+    {
+      label: "Records",
+      items: [
+        { href: "/feeder/sessions/history", label: "Session History", icon: History, roles: ["supervisor", "operator", "qa", "admin"] },
+        { href: "/bom", label: "BOM Manager", icon: Boxes, roles: ["supervisor"] },
+      ],
+    },
+    {
+      label: "Insights",
+      items: [
+        // Live floor state before retrospective analysis — the dashboard is what you check during a
+        // changeover, Analytics is what you read afterwards.
+        { href: "/real-time-dashboard", label: "Real-Time Dashboard", icon: TrendingUp, roles: ["supervisor", "qa"] },
+        { href: "/analytics", label: "Analytics", icon: BarChart3, roles: ["supervisor", "qa"] },
+      ],
+    },
+    {
+      label: "Administration",
+      items: [
+        { href: "/feeder/approvers", label: "Manage Approvers", icon: UserCog, roles: ["qa", "supervisor", "admin"] },
+        { href: "/feeder/monitoring", label: "Monitoring & Audit", icon: Activity, roles: ["admin"] },
+        { href: "/trash", label: "Trash Bin", icon: Trash2, roles: ["supervisor"] },
+      ],
+    },
   ];
+
+  const toggleGroup = (label: string) =>
+    setClosedGroups((prev) => (prev.includes(label) ? prev.filter((l) => l !== label) : [...prev, label]));
+
+  useEffect(() => {
+    localStorage.setItem("sidebar_closed_groups", JSON.stringify(closedGroups));
+  }, [closedGroups]);
+
+  // Never let the nav hide the page you are actually on: navigating into a closed
+  // section reopens it. This only fires on a location change, so deliberately
+  // closing the section you are currently standing in is still allowed.
+  useEffect(() => {
+    const activeGroupLabel = NAV_GROUPS.find((g) =>
+      g.items.some((i) => location === i.href || (i.href !== "/" && location.startsWith(i.href + "/")))
+    )?.label;
+    if (activeGroupLabel) {
+      setClosedGroups((prev) =>
+        prev.includes(activeGroupLabel) ? prev.filter((l) => l !== activeGroupLabel) : prev
+      );
+    }
+  }, [location]);
+
+  // Floor mode drops the whole shell — no sidebar, no header — so the page underneath
+  // fills the screen. The exit control goes with it, because the header button that
+  // turned it on is gone too.
+  if (isFloorMode) {
+    return (
+      <>
+        <div className="min-h-screen w-full bg-background text-foreground">{children}</div>
+        <FloorModeExitButton />
+      </>
+    );
+  }
 
   return (
     <div className="flex min-h-screen w-full bg-background text-foreground flex-col md:flex-row">
@@ -100,6 +192,7 @@ export function Layout({ children }: { children: ReactNode }) {
           </Button>
           {/* Desktop controls: notifications, theme, minimize (icon-rail), hide */}
           <div className="hidden md:flex items-center gap-1">
+            {!collapsed && userHasAnyRole(user, ["operator"]) && <FloorModeButton />}
             {!collapsed && (
               <NotificationBell align="left" className="text-sidebar-foreground" />
             )}
@@ -136,36 +229,71 @@ export function Layout({ children }: { children: ReactNode }) {
         )}
 
         <nav className="flex-1 py-4 flex flex-col gap-1 px-2 md:px-3 overflow-y-auto overflow-x-hidden">
-          {NAV_ENTRIES.map((item) => {
-            if (!userHasAnyRole(user, item.roles)) return null;
+          {NAV_GROUPS.map((group) => {
+            // Roles decide what a user sees. A group whose every item is hidden
+            // must not leave its header behind — an empty "Administration"
+            // heading is worse than no grouping at all.
+            const visible = group.items.filter((item) => userHasAnyRole(user, item.roles));
+            if (visible.length === 0) return null;
 
-            const isActive = location === item.href || (item.href !== "/" && location.startsWith(item.href + "/"));
+            // In the icon rail there is no room for a label or a chevron, so the
+            // header degrades to a divider and every item always shows — an icon
+            // you cannot reach is a navigation dead end.
+            const isOpen = !group.label || collapsed || !closedGroups.includes(group.label);
+
             return (
-              <Tooltip key={item.href} delayDuration={0}>
-                <TooltipTrigger asChild>
-                  <Link
-                    href={item.href}
-                    className={cn(
-                      "flex items-center gap-3 px-3 py-2.5 rounded-md cursor-pointer transition-colors text-sm font-medium whitespace-nowrap",
-                      collapsed && "md:justify-center md:px-2",
-                      isActive
-                        ? "bg-sidebar-primary text-sidebar-primary-foreground shadow-sm"
-                        : "text-sidebar-foreground/80 hover:text-sidebar-foreground hover:bg-sidebar-accent"
-                    )}
-                    data-testid={`nav-${item.label.toLowerCase().replace(" ", "-")}`}
-                    onClick={() => setSidebarOpen(false)}
-                  >
-                    <item.icon className="w-4 h-4 flex-shrink-0" />
-                    <span className={cn("truncate flex-1", collapsed && "md:hidden")}>{item.label}</span>
-                  </Link>
-                </TooltipTrigger>
-                {/* Tooltip only useful when the label is hidden (icon-only rail) */}
-                {collapsed && (
-                  <TooltipContent side="right" className="hidden md:block">
-                    {item.label}
-                  </TooltipContent>
+              <div key={group.label ?? "__top"} className="flex flex-col gap-1">
+                {group.label && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => toggleGroup(group.label!)}
+                      aria-expanded={isOpen}
+                      className={cn(
+                        "label-caps flex w-full items-center justify-between gap-2 px-3 pt-3 pb-1",
+                        "text-sidebar-foreground/45 hover:text-sidebar-foreground/80 transition-colors",
+                        collapsed && "md:hidden"
+                      )}
+                    >
+                      <span>{group.label}</span>
+                      <ChevronDown
+                        className={cn("w-3.5 h-3.5 shrink-0 transition-transform", !isOpen && "-rotate-90")}
+                      />
+                    </button>
+                    <div className={cn("hidden", collapsed && "md:block mx-2 my-1 border-t border-sidebar-border")} />
+                  </>
                 )}
-              </Tooltip>
+                {isOpen && visible.map((item) => {
+                  const isActive = location === item.href || (item.href !== "/" && location.startsWith(item.href + "/"));
+                  return (
+                    <Tooltip key={item.href} delayDuration={0}>
+                      <TooltipTrigger asChild>
+                        <Link
+                          href={item.href}
+                          className={cn(
+                            "flex items-center gap-3 px-3 py-2.5 rounded-md cursor-pointer transition-colors text-sm font-medium whitespace-nowrap",
+                            collapsed && "md:justify-center md:px-2",
+                            isActive
+                              ? "bg-sidebar-primary text-sidebar-primary-foreground shadow-sm"
+                              : "text-sidebar-foreground/80 hover:text-sidebar-foreground hover:bg-sidebar-accent"
+                          )}
+                          data-testid={`nav-${item.label.toLowerCase().replace(" ", "-")}`}
+                          onClick={() => setSidebarOpen(false)}
+                        >
+                          <item.icon className="w-4 h-4 flex-shrink-0" />
+                          <span className={cn("truncate flex-1", collapsed && "md:hidden")}>{item.label}</span>
+                        </Link>
+                      </TooltipTrigger>
+                      {/* Tooltip only useful when the label is hidden (icon-only rail) */}
+                      {collapsed && (
+                        <TooltipContent side="right" className="hidden md:block">
+                          {item.label}
+                        </TooltipContent>
+                      )}
+                    </Tooltip>
+                  );
+                })}
+              </div>
             );
           })}
         </nav>

@@ -29,6 +29,7 @@ import linesRouter from "./lines";
 import programsRouter from "./programs";
 import deviationsRouter from "./deviations";
 import verificationSettingsRouter from "./verification-settings";
+import operatorRouter from "./operator";
 
 
 const router: IRouter = Router();
@@ -63,6 +64,7 @@ router.use(linesRouter);
 router.use(programsRouter);
 router.use(deviationsRouter);
 router.use(verificationSettingsRouter);
+router.use(operatorRouter);
 
 
 export default router;

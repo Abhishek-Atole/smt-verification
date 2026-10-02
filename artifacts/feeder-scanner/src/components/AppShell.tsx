@@ -3,6 +3,7 @@ import { Clock, AlertCircle } from "lucide-react";
 import { useLocation } from "wouter";
 import { useAuth } from "@/context/auth-context";
 import { useSession } from "@/context/session-context";
+import { useFloorMode, useFloorModeShortcut } from "@/components/operator/floor-mode";
 import { AppLogo } from "@/components/AppLogo";
 import { appConfig } from "@/lib/appConfig";
 import { formatSmtSessionCode } from "@/lib/session-code";
@@ -21,6 +22,10 @@ interface SessionSummary {
 export function AppShell({ children }: AppShellProps) {
   const { user } = useAuth();
   const { activeSession, loading: sessionLoading } = useSession();
+  const { isFloorMode } = useFloorMode();
+  // Bound once, here, so the shortcut works on every page and not only where the
+  // header button happens to be mounted.
+  useFloorModeShortcut();
   const [location] = useLocation();
   const [time, setTime] = useState<string>(new Date().toLocaleTimeString());
   const [lastActionTime, setLastActionTime] = useState<string>(new Date().toLocaleTimeString());
@@ -182,20 +187,21 @@ export function AppShell({ children }: AppShellProps) {
 
   return (
     <div className="flex flex-col h-screen bg-neutral-50">
-      {/* Top Navbar */}
+      {/* Floor mode hides this header along with the sidebar — see Layout. */}
+      {!isFloorMode && (
       <header className="border-b border-neutral-200 bg-white shadow-sm sticky top-0 z-50">
-        <div className="flex items-center justify-between px-6 py-4">
-          <div className="flex items-center gap-4">
-            <AppLogo className="h-10 w-10" />
-            <div className="flex flex-col">
-              <h1 className="text-lg font-bold text-neutral-900">{appConfig.companyShort} — {appConfig.systemTitle}</h1>
-              <p className="text-xs text-neutral-500">{appConfig.companyName}</p>
+        <div className="flex items-center justify-between gap-2 px-4 sm:px-6 py-3 sm:py-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <AppLogo className="h-10 w-10 shrink-0" />
+            <div className="flex flex-col min-w-0">
+              <h1 className="text-base sm:text-lg font-bold text-neutral-900 truncate">{appConfig.companyShort} — {appConfig.systemTitle}</h1>
+              <p className="hidden sm:block text-xs text-neutral-500 truncate">{appConfig.companyName}</p>
             </div>
           </div>
 
-          <div className="flex items-center gap-8">
+          <div className="flex items-center gap-2 sm:gap-8 shrink-0">
             {/* Clock */}
-            <div className="flex items-center gap-2">
+            <div className="hidden sm:flex items-center gap-2">
               <Clock className="w-4 h-4 text-neutral-600" />
               <time className="font-mono text-sm font-semibold text-neutral-700">{time}</time>
             </div>
@@ -220,9 +226,9 @@ export function AppShell({ children }: AppShellProps) {
               >
                 <p
                   className={
-                    isOnSessionPage && isRunningSession
+                    (isOnSessionPage && isRunningSession
                       ? "text-xs font-medium text-teal-900"
-                      : "text-xs font-medium text-blue-900"
+                      : "text-xs font-medium text-blue-900") + " truncate max-w-[42vw] sm:max-w-none"
                   }
                 >
                   {isOnSessionPage
@@ -238,33 +244,35 @@ export function AppShell({ children }: AppShellProps) {
           </div>
         </div>
       </header>
+      )}
 
       {/* Main Content */}
       <main className="flex-1 overflow-auto">{children}</main>
 
       {/* Bottom Status Bar */}
-      <footer className="border-t border-neutral-200 bg-white px-6 py-3 shadow-md">
-        <div className="flex items-center justify-between text-sm">
-          <div className="flex items-center gap-6">
+      <footer className="border-t border-neutral-200 bg-white px-4 sm:px-6 py-3 shadow-md">
+        <div className="flex items-center justify-between gap-3 text-sm">
+          <div className="flex items-center gap-3 sm:gap-6 min-w-0">
             {/* Operator Mode */}
-            <div className="flex flex-col">
+            <div className="flex flex-col min-w-0">
               <span className="text-xs text-neutral-500 uppercase tracking-wider">Operator Mode</span>
-              <span className="font-semibold text-neutral-900">{user?.name || "Unknown"} — {user?.role || "N/A"}</span>
+              <span className="font-semibold text-neutral-900 truncate">{user?.name || "Unknown"} — {user?.role || "N/A"}</span>
             </div>
 
-            {/* Last Action */}
-            <div className="flex flex-col">
+            {/* Last Action — dropped on the narrowest widths; the clock is in the header */}
+            <div className="hidden sm:flex flex-col">
               <span className="text-xs text-neutral-500 uppercase tracking-wider">Last Action</span>
               <time className="font-mono text-neutral-700">{lastActionTime}</time>
             </div>
           </div>
 
           {/* BOM Loaded Status */}
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             {bomLoaded ? (
               <>
                 <div className="w-2 h-2 rounded-full bg-green-500" />
-                <span className="text-neutral-700">BOM Loaded</span>
+                <span className="hidden sm:inline text-neutral-700">BOM Loaded</span>
+                <span className="sm:hidden text-neutral-700">BOM OK</span>
               </>
             ) : (
               <>

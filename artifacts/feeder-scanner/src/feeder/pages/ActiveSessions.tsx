@@ -19,6 +19,9 @@ interface ActiveSession {
   startedAt: string;
   bomName: string | null;
   bomVerificationSkipped?: boolean;
+  // From the board endpoint. Null when a row has no scans yet, so the bar is
+  // omitted rather than rendered at 0%.
+  progress?: { verified: number; total: number; percentage: number } | null;
 }
 
 function ElapsedBadge({ startedAt }: { startedAt: string }) {
@@ -165,6 +168,26 @@ export default function ActiveSessions() {
                     </div>
                     <StatusBadge status={session.status} className="ml-3" />
                   </div>
+
+                  {session.progress && session.progress.total > 0 && (
+                    <div className="mb-3">
+                      <div className="flex items-center justify-between mb-1">
+                        <span className="text-[11px] font-mono text-muted-foreground">
+                          Feeders verified
+                        </span>
+                        <span className="text-[11px] font-mono font-semibold text-primary">
+                          {session.progress.verified}/{session.progress.total} ·{" "}
+                          {session.progress.percentage}%
+                        </span>
+                      </div>
+                      <div className="h-1.5 rounded-full overflow-hidden bg-secondary">
+                        <div
+                          className="h-full rounded-full bg-primary transition-all duration-500"
+                          style={{ width: `${session.progress.percentage}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
 
                   <div className="flex items-center justify-between pt-3 border-t border-border">
                     <div className="text-xs font-mono text-muted-foreground">

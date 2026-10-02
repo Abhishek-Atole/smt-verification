@@ -15,6 +15,8 @@ import SessionNew from "@/feeder/pages/NewSession";
 import SessionActive from "@/feeder/pages/ActiveSession";
 import SessionReport from "@/pages/session-report";
 import SessionHistory from "@/feeder/pages/SessionHistory";
+import MySessionsToday from "@/pages/operator/my-sessions";
+import MyStats from "@/pages/operator/my-stats";
 import Login from "@/pages/login";
 import ChangePassword from "@/pages/change-password";
 import Analytics from "@/pages/analytics";
@@ -37,10 +39,9 @@ import { StoreGate } from "@/store/StoreGate";
 import { STORE_ROUTE } from "@/store/config";
 import { LicenseProvider } from "@/licensing/license-context";
 import { TrialBanner } from "@/licensing/TrialBanner";
-import { ExpiredBanner } from "@/licensing/ExpiredBanner";
+import { LicenseBlockOverlay } from "@/licensing/LicenseBlockOverlay";
 import { ExpiringBanner } from "@/licensing/ExpiringBanner";
 import { FeederSessionProvider } from "@/feeder/session-context";
-import { LicenseGuard } from "@/licensing/LicenseGuard";
 import FeederNewSession from "@/feeder/pages/NewSession";
 import FeederActiveSession from "@/feeder/pages/ActiveSession";
 import FeederActiveSessions from "@/feeder/pages/ActiveSessions";
@@ -190,6 +191,27 @@ function Router() {
                     </FeederSessionProvider>
                   )}
                 </Route>
+                {/* Operators only. GET /api/sessions returns EVERY session to
+                    privileged roles, so a supervisor opening a page titled "My
+                    Sessions Today" would be shown the whole floor's work — the
+                    title would be a lie. The endpoint is operator-scoped, so
+                    restricting the page keeps the two honest. */}
+                <Route path="/feeder/sessions/mine">
+                  {() => (
+                    <FeederSessionProvider>
+                      <ProtectedRoute component={MySessionsToday} allowedRoles={["operator"]} />
+                    </FeederSessionProvider>
+                  )}
+                </Route>
+                {/* Operators only, same reasoning as /feeder/sessions/mine: the
+                    endpoint reports the caller's own numbers, so showing it to a
+                    privileged role would present the whole floor's data under a
+                    "My Performance" heading. */}
+                <Route path="/feeder/my-stats">
+                  {() => (
+                    <ProtectedRoute component={MyStats} allowedRoles={["operator"]} />
+                  )}
+                </Route>
                 <Route path="/feeder/verification">
                   {() => (
                     <FeederSessionProvider>
@@ -312,7 +334,7 @@ function App() {
                     <LicenseProvider>
                       <TrialBanner />
                       <ExpiringBanner />
-                      <ExpiredBanner />
+                      <LicenseBlockOverlay />
                       <Router />
                     </LicenseProvider>
                   </SessionProvider>
