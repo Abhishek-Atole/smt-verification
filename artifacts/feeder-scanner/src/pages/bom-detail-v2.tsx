@@ -1311,8 +1311,8 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
                     <Label htmlFor="edit-ucal">UCAL Int PN</Label>
                     <Input
                       id="edit-ucal"
-                      value={editingItem?.ucalIntPn ?? ""}
-                      onChange={(e) => updateEditingItemField("ucalIntPn", e.target.value)}
+                      value={editingItem?.internalPartNumber ?? ""}
+                      onChange={(e) => updateEditingItemField("internalPartNumber", e.target.value)}
                       placeholder="Internal part number"
                     />
                   </div>
@@ -1331,8 +1331,8 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
                     <Label htmlFor="edit-ref">Reference</Label>
                     <Input
                       id="edit-ref"
-                      value={editingItem?.reference ?? ""}
-                      onChange={(e) => updateEditingItemField("reference", e.target.value)}
+                      value={editingItem?.referenceLocation ?? ""}
+                      onChange={(e) => updateEditingItemField("referenceLocation", e.target.value)}
                       placeholder="Reference designator"
                     />
                   </div>
@@ -1349,8 +1349,8 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
                     <Label htmlFor="edit-package">Package</Label>
                     <Input
                       id="edit-package"
-                      value={editingItem?.package ?? ""}
-                      onChange={(e) => updateEditingItemField("package", e.target.value)}
+                      value={editingItem?.packageDescription ?? ""}
+                      onChange={(e) => updateEditingItemField("packageDescription", e.target.value)}
                       placeholder="Package"
                     />
                   </div>

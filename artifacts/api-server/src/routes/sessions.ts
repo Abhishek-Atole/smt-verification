@@ -7,6 +7,7 @@ import { z } from "zod";
 import { attachActor, requireRole, requireAuth, type AuthRequest } from "../middleware/auth";
 import { scanLimiter } from "../middleware/rateLimiters";
 import { auditLog } from "../lib/auditLogger";
+import { freezeBomSnapshot, liveBomItemsWhere } from "../lib/bomSnapshot";
 import { normalizeFeederNumber, sameFeederNumber, sqlFeederExpr } from "../lib/feederNumber";
 import { getQaRequired } from "./verification-settings";
 import { pushNotification } from "../lib/notify";
@@ -577,26 +578,29 @@ type SessionReportPayload = {
 
 // The BOM items a changeover ran against.
 //
-// Prefers the SNAPSHOT taken when the session was created. That snapshot is the whole point: BOM
-// item edits are in-place, so reading the live BOM meant renaming a feeder made a completed
-// changeover report it as missing, and trashing items shrank the denominator — sessions 12/17/19
-// ended up reporting 300% (three verified feeders against a BOM now holding one item).
+// A COMPLETED session reads its SNAPSHOT. That snapshot is the whole point of the column: BOM item
+// edits are in-place, so reading the live BOM meant renaming a feeder made a completed changeover
+// report it as missing, and trashing items shrank the denominator — sessions 12/17/19 ended up
+// reporting 300% (three verified feeders against a BOM now holding one item).
 //
-// Falls back to the live BOM only for sessions that have no snapshot — those that predate the
-// column and have not been backfilled. That fallback keeps the change inert for existing data.
-async function sessionBomItems(session: { bomId: number | null; bomSnapshot?: unknown }): Promise<any[]> {
-  if (Array.isArray(session.bomSnapshot)) return session.bomSnapshot as any[];
+// A session that has NOT completed reads the LIVE BOM, snapshot or not. The snapshot is written at
+// close (see freezeBomSnapshot), not at creation, because a running changeover is allowed to be
+// corrected: the operator fixes a wrong feeder number, scans the corrected feeder, and the report
+// has to follow. Freezing at creation made exactly that correction invisible — the report kept
+// demanding the old feeder and called it missing, which is the bug this ordering fixes.
+//
+// Falls back to the live BOM for a completed session with no snapshot — one that closed before the
+// column was populated. That fallback keeps the change inert for existing data.
+async function sessionBomItems(session: {
+  bomId: number | null;
+  bomSnapshot?: unknown;
+  status?: string | null;
+}): Promise<any[]> {
+  if (session.status === "completed" && Array.isArray(session.bomSnapshot)) {
+    return session.bomSnapshot as any[];
+  }
   if (session.bomId == null) return [];
-  return db
-    .select()
-    .from(bomItemsTable)
-    .where(
-      and(
-        eq(bomItemsTable.bomId, session.bomId),
-        isNull(bomItemsTable.deletedAt),
-        sql`COALESCE(${bomItemsTable.isDeleted}, FALSE) = FALSE`,
-      ),
-    );
+  return db.select().from(bomItemsTable).where(liveBomItemsWhere(session.bomId));
 }
 
 async function buildSessionReportPayload(sessionId: number): Promise<SessionReportPayload | null> {
@@ -1019,7 +1023,12 @@ router.get("/sessions", requireRole("operator", "qa", "supervisor", "admin"), as
     const bomIds = [...new Set(sessions.map((s) => s.bomId).filter((id): id is number => id !== null))];
     let bomMap = new Map<number, string>();
     if (bomIds.length > 0) {
-      const boms = await db.select().from(bomsTable);
+      // `bomIds` was computed and then ignored — this read every BOM in the table
+      // to answer a lookup that only ever asks about the ids already in hand.
+      const boms = await db
+        .select({ id: bomsTable.id, name: bomsTable.name })
+        .from(bomsTable)
+        .where(inArray(bomsTable.id, bomIds));
       bomMap = new Map(boms.map((b) => [b.id, b.name]));
     }
     const result = sessions.map((s) => ({
@@ -2178,6 +2187,11 @@ router.post("/sessions/:sessionId/submit-splicing-qa", requireRole("operator", "
               ),
             );
 
+          // The session closes here, so freeze the BOM as it actually ran — corrections the
+          // operator made while the changeover was open are included from this moment on, and
+          // later BOM edits stop reaching this report.
+          const frozenBom = await freezeBomSnapshot(sessionId);
+
           await tx
             .update(sessionsTable)
             .set({
@@ -2185,6 +2199,7 @@ router.post("/sessions/:sessionId/submit-splicing-qa", requireRole("operator", "
               endTime: new Date(),
               splicingQaRequired: false,
               splicingQaMode: "auto",
+              ...(frozenBom ? { bomSnapshot: frozenBom } : {}),
             })
             .where(eq(sessionsTable.id, sessionId));
         });
@@ -4361,21 +4376,63 @@ router.get("/sessions/:sessionId/report/xlsx", requireRole("operator", "qa", "su
   }
 });
 
+// Upper bound on one bulk delete. The client's tick list is capped far below
+// this; the limit exists so a hand-rolled request cannot ask for an unbounded
+// UPDATE. Recoverable either way — this is the same soft delete as the
+// single-session route below.
+const MAX_BULK_DELETE = 500;
+
+/** `deletedBy` is a display name, not an id — resolved from the acting user. */
+async function resolveDeletedBy(req: AuthRequest): Promise<string> {
+  const actorId = req.actor?.userId;
+  if (!actorId) return "unknown";
+  const [user] = await db
+    .select({ name: usersTable.name })
+    .from(usersTable)
+    .where(eq(usersTable.id, actorId));
+  return user?.name || "unknown";
+}
+
+// Session History's tick-and-delete. One request and one UPDATE: looping the
+// single-session route would spend N round trips against the shared 200/min
+// per-IP limiter, and a failure part-way through would leave the batch half
+// deleted with no count to report. Soft, like the route below — rows land in
+// Trash and stay recoverable, and audit_logs rows are never touched.
+router.post("/sessions/bulk-delete", requireRole("qa", "supervisor", "admin"), async (req: AuthRequest, res) => {
+  try {
+    const ids = (req.body as { sessionIds?: unknown } | undefined)?.sessionIds;
+    if (!Array.isArray(ids) || ids.length === 0) {
+      res.status(400).json({ error: "sessionIds must be a non-empty array" });
+      return;
+    }
+    if (ids.length > MAX_BULK_DELETE) {
+      res.status(400).json({ error: `Cannot delete more than ${MAX_BULK_DELETE} sessions at once` });
+      return;
+    }
+    const sessionIds = ids.map(Number);
+    if (sessionIds.some((id) => !Number.isInteger(id) || id <= 0)) {
+      res.status(400).json({ error: "sessionIds must be positive integers" });
+      return;
+    }
+
+    const deletedByName = await resolveDeletedBy(req);
+    const deleted = await db
+      .update(sessionsTable)
+      .set({ deletedAt: new Date(), deletedBy: deletedByName })
+      .where(inArray(sessionsTable.id, sessionIds))
+      .returning({ id: sessionsTable.id });
+
+    res.json({ deleted: deleted.length });
+  } catch (err) {
+    req.log.error(err);
+    res.status(500).json({ error: "Failed to delete sessions" });
+  }
+});
+
 router.delete("/sessions/:sessionId", requireRole("qa", "supervisor", "admin"), async (req: AuthRequest, res) => {
   try {
     const sessionId = Number(req.params.sessionId);
-    const actorId = req.actor?.userId;
-    let deletedByName = "unknown";
-
-    if (actorId) {
-      const [user] = await db
-        .select({ name: usersTable.name })
-        .from(usersTable)
-        .where(eq(usersTable.id, actorId));
-      if (user?.name) {
-        deletedByName = user.name;
-      }
-    }
+    const deletedByName = await resolveDeletedBy(req);
 
     // Check if session exists
     const [session] = await db.select().from(sessionsTable).where(eq(sessionsTable.id, sessionId));
