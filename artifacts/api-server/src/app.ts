@@ -11,6 +11,7 @@ import router from "./routes";
 import { logger } from "./lib/logger";
 import { validateEnv } from "./lib/validateEnv";
 import { requireXmlHttpRequest } from "./middleware/csrf";
+import { requireApiAuth } from "./middleware/auth";
 import { scanLimiter, overrideLimiter } from "./middleware/rateLimiters";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
@@ -246,6 +247,21 @@ app.use((req, res, next): void => {
 });
 
 app.use("/api/admin", adminRouter);
+
+// 2d sweep — FAIL-CLOSED BY DEFAULT. Until now there was no global auth on `/api/`: authority was
+// decided route by route through three different mechanisms (requireRole, a router-level
+// `router.use(attachActor)`, or an inline check), so whether a new route was protected depended on
+// whoever wrote it remembering. An audit of "which routes are open" could only be answered by
+// reading all 243 of them, and three attempts at doing that by hand gave three different answers.
+//
+// This flips the default: a session is required unless the path is explicitly listed as public.
+// `/api/admin` is skipped because adminRouter authenticates with its own token scheme, and the
+// public list is deliberately tiny — login/refresh must work logged out, and health/timestamp are
+// infrastructure probes.
+//
+// `attachActor` is the enforcement: it 401s when there is no valid session.
+app.use("/api", requireApiAuth);
+
 app.use("/api", router);
 
 // Serve the built renderer (LAN / single-server mode). The Express server

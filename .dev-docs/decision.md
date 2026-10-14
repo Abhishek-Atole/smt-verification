@@ -8514,3 +8514,46 @@ none:
 | frontend | 134 passed / 0 failed |
 | leftover scratch DBs | 0 |
 | dev sessions after | 52 (unchanged) |
+
+
+## 2d sweep — the API default is now fail-closed (2026-10-14)
+
+**The structural fix.** `app.ts` applied no `requireAuth` to `/api/`: authority was decided route by
+route through three mechanisms (`requireRole`, a router-level `router.use(attachActor)`, an inline
+check), so whether a new route was protected depended on its author remembering. Now
+`app.use("/api", requireApiAuth)` requires a session unless the path is on an explicit public list,
+with `/api/admin` skipped because it authenticates with its own token scheme.
+
+**Public list:** `/auth/login`, `/auth/refresh`, `/auth/logout` (a session cannot be required to
+obtain one), and `/health`, `/healthz`, `/ping`, `/timestamp/*` (infrastructure probes). The match is
+segment-aware, so `/auth/login-as-someone` does not inherit `/auth/login`'s exemption.
+
+### Two corrections to what the earlier sweep entry claims
+
+**`attachActor` is a GUARD, not a populator.** It answers 401 when there is no valid session
+(`middleware/auth.ts:55`). The earlier entry says it "populates `req.actor` and authorises nothing".
+That is wrong, and it inflated the apparent exposure: routes carrying only `attachActor` ARE
+authenticated. Recounted with it treated as a guard, the routes with **no authentication of any
+kind** are: `/auth/me` (which reads the cookie itself and 401s unaided), `/healthz`, `/timestamp/*`,
+`/auth/login`, `/auth/refresh`, and the NODE_ENV-gated `/test/*`. Every `/reports/*` route, every
+`/verification/sessions/:id/*` route and the rest carry a file-wide `router.use(attachActor)`.
+
+**The global guard currently changes no behaviour**, which was verified rather than assumed: with
+the mount deleted, both probes written to detect it still passed. Every existing route already
+carries its own guard or is public, so this is **defence-in-depth for future routes**, and that is
+also why it broke none of the 439 integration tests. Stated plainly because the entry above implies
+a live hole that this closes; it closes a future one.
+
+### What is tested, and what had to be thrown away
+
+The first probe written for this was `/auth/me`, and it **passed with the global guard deleted** —
+it 401s on its own. A test that passes both ways is not a test, so it was replaced by
+`/test/stats`, which also passed both ways, for the same class of reason. Both were discarded.
+
+What is pinned instead is `lib/__tests__/requireApiAuth.test.ts`, testing the **allow-list** — the
+part that can actually lock the app out, since a wrong `/auth/login` means nobody can obtain a
+session. It asserts the public paths pass, `/admin` passes, ordinary routes do not, and a
+prefix-shaped name (`/auth/login-as-someone`) does not inherit an exemption. **Removing
+`/auth/login` from the list fails it** — verified, then restored.
+
+**Suites:** `pnpm verify` — unit 474, integration 439 (35 files), frontend 134. Scratch dropped.

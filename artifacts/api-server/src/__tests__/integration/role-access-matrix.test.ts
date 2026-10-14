@@ -197,8 +197,15 @@ describe.runIf(runIntegration)("role access matrix", () => {
       expect(res.status, `${c.name} must not be role-blocked`).not.toBe(403);
     });
   });
-});
 
-test.skipIf(runIntegration)("role access matrix tests require DATABASE_URL_TEST", () => {
-  expect(process.env.DATABASE_URL_TEST).toBeUndefined();
+  // NOTE ON WHAT THIS DOES NOT PROVE. app.ts's global `requireApiAuth` was expected to be
+  // observable here — an unguarded route answering 401 where it previously did not. It is not:
+  // every route reachable in this suite either carries its own guard, is on the public list, or
+  // answers 401 for its own reason (verified by deleting the global mount and watching both probes
+  // still pass). So the global default is defence-in-depth for FUTURE routes, not a change in
+  // current behaviour — which is also why it broke none of the 439 integration tests.
+  //
+  // What that leaves worth testing is the allow-list itself: it is the part that can lock the app
+  // out, because `/auth/login` being wrong means nobody can obtain a session at all. Tested
+  // directly in lib/__tests__/requireApiAuth.test.ts rather than through HTTP.
 });
