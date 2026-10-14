@@ -13,6 +13,14 @@ export const bomsTable = pgTable("boms", {
   // DEFAULT 1 backfills pre-existing rows. Reused in output/OEE calc (Module 3.2).
   cavityCount: integer("cavity_count").notNull().default(1),
   createdAt: timestamp("created_at").defaultNow().notNull(),
+  // Feature 1 (BOM re-import). Nullable on purpose: every BOM that predates this has none, and a
+  // created_at default would claim someone last touched it when it was made. NULL reads as "never
+  // re-imported since this column existed", which is the truth.
+  updatedAt: timestamp("updated_at"),
+  // Bumped in place by a re-import, which replaces the line items while keeping the BOM's identity
+  // (id, name, project, created date). Deliberately separate from revision_label below, which
+  // belongs to the new-row revision lineage (parent_bom_id / is_latest).
+  revisionNumber: integer("revision_number").notNull().default(1),
   createdBy: text("created_by"),
   deletedAt: timestamp("deleted_at"),
   deletedBy: text("deleted_by"),

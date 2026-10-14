@@ -84,6 +84,16 @@ describe.runIf(runIntegration)("deviation components — raise, approve, and the
     return row.id;
   }
 
+  // The fixture's BOM has exactly one feeder (F01). A session must be fully verified before
+  // the loading interlock will let it close, so the only two closes in this file that expect
+  // to SUCCEED — the approved-deviation and rejected-deviation cases below — call this first.
+  // Every other session here is left deliberately unverified: its close is refused by the
+  // deviation gate, which sits above the loading gate and answers first, so a scan would be
+  // noise. It is NOT in makeSession: the tests that scan F01 through the API would then hit
+  // the duplicate-scan path and fail for an unrelated reason.
+  const verifyFixtureFeeder = (id: number) =>
+    db.insert(scanRecordsTable).values({ sessionId: id, feederNumber: "F01", status: "ok" });
+
   const raise = (sessionId: number, c: string, body: Record<string, unknown> = {}) =>
     request(app)
       .post(`/api/sessions/${sessionId}/deviations`)
@@ -200,6 +210,10 @@ describe.runIf(runIntegration)("deviation components — raise, approve, and the
     expect(approved.body.deviation.qaApproverName).toBe("DV QA");
     expect(approved.body.deviation.qaApprovedAt).toBeTruthy();
 
+    // Verify the feeder so the loading interlock is satisfied and the deviation gate is the
+    // only thing this close is testing.
+    await verifyFixtureFeeder(sessionId);
+
     // The gate is clear now — the changeover is no longer refused for deviations.
     const closed = await request(app)
       .patch(`/api/sessions/${sessionId}`)
@@ -209,7 +223,7 @@ describe.runIf(runIntegration)("deviation components — raise, approve, and the
     // The gate is clear now — the changeover closes. Asserted as the response CONTRACT rather
     // than by the absence of an error string: `not.toMatch(/deviation/i)` passed on any body
     // that happened not to mention deviations, including a 500 or an unrelated failure.
-    expect(closed.status).toBe(200);
+    expect(closed.status, `close refused: ${JSON.stringify(closed.body)}`).toBe(200);
     expect(closed.body.status).toBe("completed");
 
     // A fresh rejection still blocks.
@@ -222,6 +236,10 @@ describe.runIf(runIntegration)("deviation components — raise, approve, and the
       .send({ remarks: "not acceptable" })
       .expect(200);
 
+    // Same as the approved case: the deviation gate is clear, so verify the feeder or the
+    // loading interlock would refuse the close and this would be asserting the wrong 409.
+    await verifyFixtureFeeder(other);
+
     const stillBlocked = await request(app)
       .patch(`/api/sessions/${other}`)
       .set("Cookie", qaCookie)
@@ -229,7 +247,7 @@ describe.runIf(runIntegration)("deviation components — raise, approve, and the
       .send({ status: "completed" });
     // Rejected is no longer "pending", so it does not block closure — but the record and
     // its reasoning survive for the report. Same reasoning as above: assert the contract.
-    expect(stillBlocked.status).toBe(200);
+    expect(stillBlocked.status, `close refused: ${JSON.stringify(stillBlocked.body)}`).toBe(200);
     expect(stillBlocked.body.status).toBe("completed");
   });
 

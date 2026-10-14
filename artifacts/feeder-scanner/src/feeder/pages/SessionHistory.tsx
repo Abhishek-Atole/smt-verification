@@ -1,23 +1,34 @@
 
 import { useState } from "react";
-import { useListSessions } from "@workspace/api-client-react";
+import { useListSessions, getListSessionsQueryKey } from "@workspace/api-client-react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "wouter";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { format } from "date-fns";
-import { Loader2, Search, ChevronRight, Trash2 } from "lucide-react";
+import { Loader2, Search, ChevronRight, Trash2, Download } from "lucide-react";
 import { AppLogo } from "@/components/AppLogo";
+import { Checkbox } from "@/components/ui/checkbox";
 import { useAuth } from "@/context/auth-context";
 import { formatSmtSessionCode } from "@/lib/session-code";
+import { downloadSessionReports, MAX_BUNDLE_SESSIONS } from "@/lib/sessionReportBundle";
 
 export default function SessionHistory() {
   const { user } = useAuth();
+  const queryClient = useQueryClient();
   const { data: sessions, isLoading } = useListSessions();
   const [search, setSearch] = useState("");
   const [selectedDate, setSelectedDate] = useState("");
   const [selectedShift, setSelectedShift] = useState("");
   const [selectedOperator, setSelectedOperator] = useState("");
+  const [selectedStatus, setSelectedStatus] = useState("");
+  // Selection is by session id and deliberately survives filtering: ticking five
+  // rows and then searching for a sixth must not silently drop the first five.
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
+  const [downloading, setDownloading] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
 
   if (isLoading) {
     return <div className="flex-1 flex items-center justify-center"><Loader2 className="w-8 h-8 animate-spin text-muted-foreground" /></div>;
@@ -31,6 +42,9 @@ export default function SessionHistory() {
   }));
 
   const canDelete = user?.role === "qa" || user?.role === "supervisor" || user?.role === "admin";
+  // The report PDF route is requireRole("qa","supervisor","admin") — the same set
+  // as delete. Operators may read the history but cannot export from it.
+  const canDownloadReports = user?.role === "qa" || user?.role === "supervisor" || user?.role === "admin";
 
   const handleDelete = async (id: string) => {
     if (!window.confirm("Delete this session? It will be moved to trash.")) return;
@@ -83,8 +97,9 @@ export default function SessionHistory() {
       const matchesDate = !selectedDate || s.shiftDate === selectedDate;
       const matchesShift = !selectedShift || s.shiftName === selectedShift;
       const matchesOperator = !selectedOperator || s.operatorName === selectedOperator;
-      
-      return matchesSearch && matchesDate && matchesShift && matchesOperator;
+      const matchesStatus = !selectedStatus || String(s.status) === selectedStatus;
+
+      return matchesSearch && matchesDate && matchesShift && matchesOperator && matchesStatus;
     })
     .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
@@ -92,6 +107,98 @@ export default function SessionHistory() {
   // In-progress sessions live on the Active Sessions board (no duplication).
   // Cancelled sessions are read-only: report only, never resumable.
   const historySessions = filtered.filter(s => String(s.status) === 'completed' || String(s.status) === 'cancelled');
+
+  // Select-all covers the rows the current filter shows. The selection itself is
+  // read back from the unfiltered list, so narrowing a filter after ticking rows
+  // never changes what gets downloaded — only what the count says.
+  const selectableIds = historySessions.map((s) => s.id);
+  const allShownSelected = selectableIds.length > 0 && selectableIds.every((id) => selectedIds.has(id));
+  const someShownSelected = selectableIds.some((id) => selectedIds.has(id));
+  const selectedTargets = sessionsWithChangeover
+    .filter((s) => selectedIds.has(s.id))
+    .map((s) => ({ id: s.id, code: s.changeoverCode }));
+  const overLimit = selectedTargets.length > MAX_BUNDLE_SESSIONS;
+  const columnCount = 8 + (canDownloadReports ? 1 : 0) + (canDelete ? 1 : 0);
+
+  // Select-all stops at the bundle cap, so say so — otherwise "SELECT ALL SHOWN
+  // (85)" silently ticking 50 looks like a misfire.
+  const selectionNote =
+    overLimit
+      ? `Bundles cap at ${MAX_BUNDLE_SESSIONS} — ${selectedTargets.length} ticked. Untick to download.`
+      : selectedTargets.length >= MAX_BUNDLE_SESSIONS && selectableIds.length > MAX_BUNDLE_SESSIONS
+        ? `${MAX_BUNDLE_SESSIONS} is the cap — clear and tick the rest for a second round.`
+        : selectedTargets.length > 1
+          ? "Saved as one ZIP of PDFs."
+          : "";
+
+  const toggleOne = (id: number) =>
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+
+  const toggleAllShown = () =>
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allShownSelected) {
+        selectableIds.forEach((id) => next.delete(id));
+        return next;
+      }
+      // Stop at the cap rather than tick 85 rows and then refuse to download.
+      for (const id of selectableIds) {
+        if (next.size >= MAX_BUNDLE_SESSIONS) break;
+        next.add(id);
+      }
+      return next;
+    });
+
+  const handleDownloadSelected = async () => {
+    if (selectedTargets.length === 0 || overLimit || downloading) return;
+    setDownloading(true);
+    setProgress({ done: 0, total: selectedTargets.length });
+    try {
+      const result = await downloadSessionReports(selectedTargets, (done, total) => setProgress({ done, total }));
+      if (result.failures.length > 0) {
+        alert(
+          `Downloaded ${result.saved} of ${selectedTargets.length}.\n\nThese reports could not be fetched:\n` +
+            result.failures.map((f) => `• ${f.code} — ${f.reason}`).join("\n"),
+        );
+      }
+    } catch {
+      alert("Failed to build the report download. Please try again.");
+    } finally {
+      setDownloading(false);
+      setProgress(null);
+    }
+  };
+
+  const handleDeleteSelected = async () => {
+    if (selectedTargets.length === 0 || deleting) return;
+    const count = selectedTargets.length;
+    const confirmed = window.confirm(
+      `Delete ${count} session${count === 1 ? "" : "s"}?\n\nThey move to Trash and can be recovered from there.`,
+    );
+    if (!confirmed) return;
+
+    setDeleting(true);
+    try {
+      const res = await fetch("/api/sessions/bulk-delete", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionIds: selectedTargets.map((t) => t.id) }),
+      });
+      if (!res.ok) throw new Error(`Delete failed (${res.status})`);
+      setSelectedIds(new Set());
+      await queryClient.invalidateQueries({ queryKey: getListSessionsQueryKey() });
+    } catch {
+      alert("Failed to delete the selected sessions. Nothing was removed.");
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   return (
     <div className="w-full space-y-4 sm:space-y-6 mt-6 sm:mt-8">
@@ -118,8 +225,8 @@ export default function SessionHistory() {
           />
         </div>
 
-        {/* Filter Controls - Date, Shift, and Operator */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+        {/* Filter Controls - Date, Shift, Operator and Status */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4">
           {/* Date Filter */}
           <div className="flex flex-col gap-1.5">
             <label className="text-xs font-mono font-bold text-muted-foreground uppercase">Filter by Date</label>
@@ -161,6 +268,20 @@ export default function SessionHistory() {
             </select>
           </div>
 
+          {/* Status Filter */}
+          <div className="flex flex-col gap-1.5">
+            <label className="text-xs font-mono font-bold text-muted-foreground uppercase">Filter by Status</label>
+            <select
+              value={selectedStatus}
+              onChange={e => setSelectedStatus(e.target.value)}
+              className="px-3 py-2 bg-background border border-border text-foreground font-mono text-sm rounded-sm cursor-pointer hover:bg-secondary/50 transition-colors"
+            >
+              <option value="">All Statuses</option>
+              <option value="completed">Completed</option>
+              <option value="cancelled">Cancelled</option>
+            </select>
+          </div>
+
           {/* Clear Filters */}
           <div className="flex flex-col gap-1.5 sm:col-span-2 lg:col-span-2">
             <label className="text-xs font-mono font-bold text-muted-foreground uppercase">Actions</label>
@@ -170,6 +291,7 @@ export default function SessionHistory() {
                 setSelectedDate("");
                 setSelectedShift("");
                 setSelectedOperator("");
+                setSelectedStatus("");
               }}
               variant="outline"
               className="rounded-sm font-mono text-sm h-9"
@@ -178,6 +300,62 @@ export default function SessionHistory() {
             </Button>
           </div>
         </div>
+
+        {/* Selection bar — tick reports, then download them as one ZIP */}
+        {canDownloadReports && (
+          <div className="flex flex-col sm:flex-row sm:items-center gap-3 border border-border rounded-sm bg-card px-3 py-2">
+            <label className="flex items-center gap-2 font-mono text-xs text-foreground cursor-pointer select-none">
+              <Checkbox
+                checked={allShownSelected ? true : someShownSelected ? "indeterminate" : false}
+                onCheckedChange={toggleAllShown}
+                disabled={selectableIds.length === 0 || downloading || deleting}
+              />
+              SELECT ALL SHOWN ({selectableIds.length})
+            </label>
+
+            <Button
+              onClick={() => void handleDownloadSelected()}
+              disabled={selectedTargets.length === 0 || overLimit || downloading}
+              variant="secondary"
+              className="rounded-sm font-mono text-xs sm:text-sm h-9"
+            >
+              {downloading
+                ? <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                : <Download className="w-4 h-4 mr-2" />}
+              {downloading && progress
+                ? `PREPARING ${progress.done}/${progress.total}`
+                : `DOWNLOAD SELECTED${selectedTargets.length > 0 ? ` (${selectedTargets.length})` : ""}`}
+            </Button>
+
+            {canDelete && (
+              <Button
+                onClick={() => void handleDeleteSelected()}
+                disabled={selectedTargets.length === 0 || deleting || downloading}
+                variant="outline"
+                className="rounded-sm font-mono text-xs sm:text-sm h-9 text-red-600 hover:text-red-700 dark:text-red-400"
+              >
+                {deleting
+                  ? <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                  : <Trash2 className="w-4 h-4 mr-2" />}
+                DELETE SELECTED{selectedTargets.length > 0 ? ` (${selectedTargets.length})` : ""}
+              </Button>
+            )}
+
+            {selectedTargets.length > 0 && !downloading && !deleting && (
+              <Button
+                onClick={() => setSelectedIds(new Set())}
+                variant="ghost"
+                className="rounded-sm font-mono text-xs sm:text-sm h-9"
+              >
+                CLEAR
+              </Button>
+            )}
+
+            <span className="font-mono text-[11px] text-muted-foreground">
+              {selectionNote}
+            </span>
+          </div>
+        )}
       </div>
 
       {/* Desktop Table View - Hidden on mobile */}
@@ -189,6 +367,7 @@ export default function SessionHistory() {
             <Table>
               <TableHeader>
                 <TableRow className="border-border hover:bg-transparent">
+                  {canDownloadReports && <TableHead className="w-10"></TableHead>}
                   <TableHead className="font-mono text-xs sm:text-sm">DATE / TIME</TableHead>
                   <TableHead className="font-mono text-xs sm:text-sm">CHANGEOVER ID</TableHead>
                   <TableHead className="font-mono text-xs sm:text-sm">PANEL</TableHead>
@@ -203,13 +382,23 @@ export default function SessionHistory() {
               <TableBody>
                 {historySessions.length === 0 ? (
                   <TableRow className="border-border hover:bg-transparent">
-                    <TableCell colSpan={canDelete ? 9 : 8} className="text-center py-8 text-muted-foreground font-mono text-sm">
+                    <TableCell colSpan={columnCount} className="text-center py-8 text-muted-foreground font-mono text-sm">
                       No completed or cancelled sessions found.
                     </TableCell>
                   </TableRow>
                 ) : (
                   historySessions.map((session) => (
                     <TableRow key={session.id} className="border-border hover:bg-secondary/50 transition-colors">
+                      {canDownloadReports && (
+                        <TableCell className="w-10">
+                          <Checkbox
+                            checked={selectedIds.has(session.id)}
+                            onCheckedChange={() => toggleOne(session.id)}
+                            aria-label={`Select changeover ${session.changeoverCode}`}
+                            disabled={downloading || deleting}
+                          />
+                        </TableCell>
+                      )}
                       <TableCell className="font-mono text-xs sm:text-sm">
                         <div>{format(new Date(session.startTime), "MMM dd, yyyy")}</div>
                         <div className="text-muted-foreground text-xs">{format(new Date(session.startTime), "HH:mm")}</div>
@@ -281,7 +470,20 @@ export default function SessionHistory() {
                   <div className="bg-card border border-border rounded-lg p-4 hover:bg-secondary/50 transition-colors active:bg-secondary cursor-pointer tap-highlight-transparent">
                     {/* Top Row: Date and Status */}
                     <div className="flex justify-between items-start mb-3 gap-2">
-                      <div className="flex-1">
+                      <div className="flex items-start gap-3 flex-1">
+                        {canDownloadReports && (
+                          <div className="pt-0.5">
+                            <Checkbox
+                              checked={selectedIds.has(session.id)}
+                              onCheckedChange={() => toggleOne(session.id)}
+                              aria-label={`Select changeover ${session.changeoverCode}`}
+                              disabled={downloading || deleting}
+                              // The whole card is a <Link>, so the tick has to swallow
+                              // the click or it would also open the report.
+                              onClick={(e) => { e.preventDefault(); e.stopPropagation(); }}
+                            />
+                          </div>
+                        )}
                         <div className="font-mono text-xs text-muted-foreground">
                           {format(new Date(session.startTime), "MMM dd, yyyy HH:mm")}
                         </div>

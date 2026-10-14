@@ -8,7 +8,7 @@ import {
   masterListsTable,
 } from "@workspace/db/schema";
 import { and, desc, eq, sql, type SQL } from "drizzle-orm";
-import { attachActor, requireAuth, requireRole, type AuthRequest } from "../middleware/auth";
+import { attachActor, requireRole, type AuthRequest } from "../middleware/auth";
 
 const router: IRouter = Router();
 
@@ -65,7 +65,13 @@ function buildDateSpine(from: string, to: string, level: ReportLevel): string[] 
   return keys;
 }
 
-router.get("/qa-rejections", attachActor, requireAuth, async (req: AuthRequest, res: Response) => {
+// QA-only throughout. The three reads below were `requireAuth` — every signed-in
+// role, including operator and storekeeper, could list QA rejections and pull the
+// dashboard/summary aggregates — while the page itself was gated. The writes were
+// qa/supervisor/admin. QA Rejections is QA's record now: lib/access.ts in
+// feeder-scanner grants the page to `qa` alone, and these are the matching gates.
+// The only callers are QAInhouseRejection.tsx and the /feeder/qa-rejections page.
+router.get("/qa-rejections", attachActor, requireRole("qa"), async (req: AuthRequest, res: Response) => {
   const sessionId = req.query.sessionId != null ? Number(req.query.sessionId) : null;
   const from = typeof req.query.from === "string" ? req.query.from : null;
   const to = typeof req.query.to === "string" ? req.query.to : null;
@@ -90,7 +96,7 @@ router.get("/qa-rejections", attachActor, requireAuth, async (req: AuthRequest, 
 // Aggregate view: totals, breakdown by defect type, and PPM. When sessionId is
 // supplied the PPM uses that changeover's output units; otherwise it sums
 // output units across all closed changeovers that have a value.
-router.get("/qa-rejections/summary", attachActor, requireAuth, async (req: AuthRequest, res: Response) => {
+router.get("/qa-rejections/summary", attachActor, requireRole("qa"), async (req: AuthRequest, res: Response) => {
   const sessionId = req.query.sessionId != null ? Number(req.query.sessionId) : null;
   const scope = sessionId != null ? eq(qaInhouseRejectionsTable.sessionId, sessionId) : sql`true`;
 
@@ -120,7 +126,7 @@ router.get("/qa-rejections/summary", attachActor, requireAuth, async (req: AuthR
 
 // Module 7 Summary Graph: the 4-block QF-OP-03 dashboard for a date range at a
 // daily/monthly/yearly granularity, optionally filtered by line and part.
-router.get("/qa-rejections/dashboard", attachActor, requireAuth, async (req: AuthRequest, res: Response) => {
+router.get("/qa-rejections/dashboard", attachActor, requireRole("qa"), async (req: AuthRequest, res: Response) => {
   const level = parseLevel(req.query.level);
   const line = typeof req.query.line === "string" && req.query.line ? req.query.line : null;
   const part = typeof req.query.part === "string" && req.query.part ? req.query.part : null;
@@ -225,7 +231,7 @@ router.get("/qa-rejections/dashboard", attachActor, requireAuth, async (req: Aut
 router.post(
   "/qa-rejections",
   attachActor,
-  requireRole("qa", "supervisor", "admin"),
+  requireRole("qa"),
   async (req: AuthRequest, res: Response) => {
     const actor = req.actor!;
     const sessionId = Number(req.body?.sessionId);
@@ -300,7 +306,7 @@ router.post(
 router.patch(
   "/qa-rejections/:id",
   attachActor,
-  requireRole("qa", "supervisor", "admin"),
+  requireRole("qa"),
   async (req: AuthRequest, res: Response) => {
     const actor = req.actor!;
     const id = Number(req.params.id);
@@ -382,7 +388,7 @@ router.patch(
 router.delete(
   "/qa-rejections/:id",
   attachActor,
-  requireRole("qa", "supervisor", "admin"),
+  requireRole("qa"),
   async (req: AuthRequest, res: Response) => {
     const actor = req.actor!;
     const id = Number(req.params.id);

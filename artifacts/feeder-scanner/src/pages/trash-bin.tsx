@@ -1,7 +1,7 @@
 
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
+import { toast } from "@/hooks/use-toast";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -30,6 +30,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { api } from "@/lib/api";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Trash2, RotateCcw, AlertTriangle } from "lucide-react";
 
 interface TrashItem {
@@ -48,6 +49,16 @@ interface TrashStats {
   totalCount: number;
 }
 
+interface BulkResult {
+  action: "recover" | "delete";
+  succeeded: number;
+  failed: { type: string; id: number; reason: string }[];
+}
+
+// Trash ids are only unique within a type — bom #7 and session #7 are different
+// rows — so selection is keyed on both.
+const keyOf = (item: TrashItem) => `${item.type}-${item.id}`;
+
 export default function TrashBin() {
   const queryClient = useQueryClient();
   const [searchTerm, setSearchTerm] = useState("");
@@ -56,6 +67,9 @@ export default function TrashBin() {
   const [selectedItem, setSelectedItem] = useState<TrashItem | null>(null);
   const [actionType, setActionType] = useState<"recover" | "delete" | null>(null);
   const [showConfirmDialog, setShowConfirmDialog] = useState(false);
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
+  const [bulkAction, setBulkAction] = useState<"recover" | "delete" | null>(null);
+  const [showBulkDialog, setShowBulkDialog] = useState(false);
 
   // Fetch trash items
   const {
@@ -95,14 +109,14 @@ export default function TrashBin() {
       await api.post(`/api/trash/${item.type}/${item.id}/recover`);
     },
     onSuccess: (_, item) => {
-      toast.success(`${item.type} recovered successfully`);
+      toast({ title: `${item.type} recovered successfully` });
       queryClient.invalidateQueries({ queryKey: ["trash-items"] });
       queryClient.invalidateQueries({ queryKey: ["trash-stats"] });
       setShowConfirmDialog(false);
     },
     onError: (error: any) => {
       const errorMsg = error?.message || "Failed to recover item";
-      toast.error(errorMsg);
+      toast({ title: errorMsg, variant: "destructive" });
     },
   });
 
@@ -112,14 +126,14 @@ export default function TrashBin() {
       await api.delete(`/api/trash/${item.type}/${item.id}`);
     },
     onSuccess: (_, item) => {
-      toast.success(`${item.type} permanently deleted`);
+      toast({ title: `${item.type} permanently deleted` });
       queryClient.invalidateQueries({ queryKey: ["trash-items"] });
       queryClient.invalidateQueries({ queryKey: ["trash-stats"] });
       setShowConfirmDialog(false);
     },
     onError: (error: any) => {
       const errorMsg = error?.message || "Failed to delete item";
-      toast.error(errorMsg);
+      toast({ title: errorMsg, variant: "destructive" });
     },
   });
 
@@ -127,6 +141,73 @@ export default function TrashBin() {
     setSelectedItem(item);
     setActionType("recover");
     setShowConfirmDialog(true);
+  };
+
+  // Bulk actions. The selection is read back through `items`, so a row hidden by
+  // a filter can never be swept into a batch the user cannot see.
+  const items = (trashData as any)?.items || [];
+  const selectedItems: TrashItem[] = items.filter((item: TrashItem) => selectedKeys.has(keyOf(item)));
+  const allSelected = items.length > 0 && selectedItems.length === items.length;
+
+  const toggleOne = (item: TrashItem) => {
+    setSelectedKeys((prev) => {
+      const next = new Set(prev);
+      const key = keyOf(item);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const toggleAll = () => {
+    setSelectedKeys(allSelected ? new Set() : new Set(items.map((item: TrashItem) => keyOf(item))));
+  };
+
+  const handleBulkAction = (action: "recover" | "delete") => {
+    setBulkAction(action);
+    setShowBulkDialog(true);
+  };
+
+  const bulkMutation = useMutation({
+    mutationFn: async (vars: { action: "recover" | "delete"; items: TrashItem[] }) => {
+      const response = await api.post("/api/trash/bulk", {
+        action: vars.action,
+        items: vars.items.map((item) => ({ type: item.type, id: item.id })),
+      });
+      return response.data as BulkResult;
+    },
+    onSuccess: (result) => {
+      const verb = result.action === "recover" ? "recovered" : "permanently deleted";
+      if (result.failed.length === 0) {
+        toast({ title: `${result.succeeded} item${result.succeeded === 1 ? "" : "s"} ${verb}` });
+      } else {
+        // Partial success is a normal outcome here — a BOM still linked to a
+        // session is refused while the rest of the batch goes through — so name
+        // what was skipped instead of reporting a flat failure.
+        // The shadcn toaster has only `default` and `destructive` variants — no
+        // `warning` — so the partial-success case rides the default look and
+        // relies on the description to say what was skipped.
+        toast({
+          title: `${result.succeeded} ${verb}, ${result.failed.length} skipped`,
+          description: result.failed
+            .map((f) => `${f.type} #${f.id}: ${f.reason}`)
+            .join("\n"),
+          duration: 12000,
+        });
+      }
+      setSelectedKeys(new Set());
+      setShowBulkDialog(false);
+      queryClient.invalidateQueries({ queryKey: ["trash-items"] });
+      queryClient.invalidateQueries({ queryKey: ["trash-stats"] });
+    },
+    onError: (error: any) => {
+      toast({ title: error?.message || "Failed to process the batch", variant: "destructive" });
+    },
+  });
+
+  const handleConfirmBulk = () => {
+    if (!bulkAction || selectedItems.length === 0) return;
+    bulkMutation.mutate({ action: bulkAction, items: selectedItems });
   };
 
   const handlePermanentDelete = (item: TrashItem) => {
@@ -155,8 +236,6 @@ export default function TrashBin() {
       minute: "2-digit",
     });
   };
-
-  const items = (trashData as any)?.items || [];
 
   return (
     <div className="space-y-6 p-6">
@@ -241,6 +320,41 @@ export default function TrashBin() {
         </div>
       </div>
 
+      {/* Bulk action bar — only when something is ticked */}
+      {selectedItems.length > 0 && (
+        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-gray-200 bg-gray-50 px-4 py-3">
+          <span className="text-sm font-medium text-gray-700">
+            {selectedItems.length} selected
+          </span>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => handleBulkAction("recover")}
+            disabled={bulkMutation.isPending}
+          >
+            <RotateCcw className="w-4 h-4 mr-1" />
+            Recover Selected
+          </Button>
+          <Button
+            size="sm"
+            variant="destructive"
+            onClick={() => handleBulkAction("delete")}
+            disabled={bulkMutation.isPending}
+          >
+            <Trash2 className="w-4 h-4 mr-1" />
+            Delete Selected
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => setSelectedKeys(new Set())}
+            disabled={bulkMutation.isPending}
+          >
+            Clear
+          </Button>
+        </div>
+      )}
+
       {/* Items Table */}
       <div className="border rounded-lg overflow-hidden">
         {isLoadingItems ? (
@@ -275,6 +389,14 @@ export default function TrashBin() {
           <Table>
             <TableHeader>
               <TableRow className="bg-gray-50">
+                <TableHead className="w-10">
+                  <Checkbox
+                    checked={allSelected ? true : selectedItems.length > 0 ? "indeterminate" : false}
+                    onCheckedChange={toggleAll}
+                    disabled={bulkMutation.isPending}
+                    aria-label="Select all trash items"
+                  />
+                </TableHead>
                 <TableHead className="font-semibold">Name</TableHead>
                 <TableHead className="font-semibold">Type</TableHead>
                 <TableHead className="font-semibold">Deleted Date</TableHead>
@@ -285,6 +407,14 @@ export default function TrashBin() {
             <TableBody>
               {items.map((item: TrashItem) => (
                 <TableRow key={`${item.type}-${item.id}`}>
+                  <TableCell className="w-10">
+                    <Checkbox
+                      checked={selectedKeys.has(keyOf(item))}
+                      onCheckedChange={() => toggleOne(item)}
+                      disabled={bulkMutation.isPending}
+                      aria-label={`Select ${item.type} ${item.name}`}
+                    />
+                  </TableCell>
                   <TableCell className="font-medium">{item.name}</TableCell>
                   <TableCell>
                     <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-800">
@@ -359,6 +489,41 @@ export default function TrashBin() {
               }
             >
               {actionType === "recover" ? "Recover" : "Permanently Delete"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      {/* Bulk Confirmation Dialog */}
+      <AlertDialog open={showBulkDialog} onOpenChange={setShowBulkDialog}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle className="flex items-center gap-2">
+              <AlertTriangle className="w-5 h-5 text-yellow-600" />
+              Confirm Action
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {bulkAction === "recover"
+                ? `Recover ${selectedItems.length} item${selectedItems.length === 1 ? "" : "s"}? They will be restored to your active items.`
+                : `Permanently delete ${selectedItems.length} item${selectedItems.length === 1 ? "" : "s"}? This action cannot be undone. BOMs still linked to a session will be skipped.`}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <div className="mt-4 p-3 bg-gray-100 rounded text-sm max-h-40 overflow-auto">
+            {selectedItems.map((item) => (
+              <div key={keyOf(item)}>
+                <strong>{item.type.replace("_", " ")}</strong>: {item.name}
+              </div>
+            ))}
+          </div>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={handleConfirmBulk}
+              disabled={bulkMutation.isPending}
+              className={
+                bulkAction === "delete" ? "bg-red-600 hover:bg-red-700" : undefined
+              }
+            >
+              {bulkAction === "recover" ? "Recover" : "Permanently Delete"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

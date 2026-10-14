@@ -130,18 +130,18 @@ function NotificationToast({
       animate={{ opacity: 1, x: 0 }}
       exit={{ opacity: 0, x: 24 }}
       transition={{ duration: 0.2 }}
-      className="relative w-full max-w-[360px] overflow-hidden rounded-md border shadow-lg"
+      className="relative w-full max-w-[440px] overflow-hidden rounded-md border shadow-lg"
       style={{ backgroundColor: style.bg, borderColor: style.border }}
       data-testid={`notification-${item.id}`}
     >
-      <div className="flex items-start gap-3 p-3">
-        <div className="mt-0.5 text-lg leading-none" style={{ color: style.border }}>
+      <div className="flex items-start gap-3 p-4">
+        <div className="mt-0.5 text-2xl leading-none" style={{ color: style.border }}>
           {style.icon}
         </div>
         <div className="min-w-0 flex-1">
-          <p className="text-sm font-semibold leading-5">{style.title}</p>
-          <p className="mt-0.5 text-sm text-muted-foreground">{item.message}</p>
-          {item.details ? <p className="mt-1 text-xs text-muted-foreground">{item.details}</p> : null}
+          <p className="text-base font-bold leading-6">{style.title}</p>
+          <p className="mt-1 text-base text-muted-foreground">{item.message}</p>
+          {item.details ? <p className="mt-1.5 text-sm text-muted-foreground">{item.details}</p> : null}
         </div>
         <button
           type="button"
@@ -149,7 +149,7 @@ function NotificationToast({
           className="text-muted-foreground transition-colors hover:text-foreground"
           aria-label="Dismiss notification"
         >
-          <X className="h-4 w-4" />
+          <X className="h-5 w-5" />
         </button>
       </div>
       <div className="h-0.5" style={{ backgroundColor: style.border }} />

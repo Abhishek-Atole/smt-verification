@@ -24,7 +24,8 @@
  */
 import { db } from "@workspace/db";
 import { sessionsTable, bomItemsTable } from "@workspace/db/schema";
-import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { TERMINAL_SESSION_STATUSES } from "../src/lib/bomSnapshot";
 
 const apply = process.argv.includes("--apply");
 
@@ -43,10 +44,19 @@ async function liveBomItems(bomId: number) {
 }
 
 async function main() {
+  // Terminal statuses ONLY. Selecting on `bom_snapshot IS NULL` alone would freeze a RUNNING
+  // changeover, and a frozen running session is the exact failure this snapshot exists to prevent —
+  // see TERMINAL_SESSION_STATUSES in src/lib/bomSnapshot.ts.
   const pending = await db
     .select({ id: sessionsTable.id, bomId: sessionsTable.bomId, status: sessionsTable.status })
     .from(sessionsTable)
-    .where(and(isNotNull(sessionsTable.bomId), isNull(sessionsTable.bomSnapshot)));
+    .where(
+      and(
+        isNotNull(sessionsTable.bomId),
+        isNull(sessionsTable.bomSnapshot),
+        inArray(sessionsTable.status, [...TERMINAL_SESSION_STATUSES]),
+      ),
+    );
 
   if (pending.length === 0) {
     console.log("Nothing to do — every session with a BOM already has a snapshot.");
@@ -63,16 +73,21 @@ async function main() {
 
   console.log(`${pending.length} session(s) across ${byBom.size} BOM(s) have no snapshot.\n`);
 
+  // ONE transaction: a partially-applied backfill would leave some sessions frozen and others
+  // still tracking the live BOM, which is indistinguishable from the bug being fixed. A dry run
+  // opens the transaction and writes nothing.
   let written = 0;
-  for (const [bomId, sessionIds] of byBom) {
-    const items = await liveBomItems(bomId);
-    console.log(`  bom ${bomId}: ${items.length} item(s) -> ${sessionIds.length} session(s)`);
-    if (!apply) continue;
-    for (const id of sessionIds) {
-      await db.update(sessionsTable).set({ bomSnapshot: items }).where(eq(sessionsTable.id, id));
-      written += 1;
+  await db.transaction(async (tx) => {
+    for (const [bomId, sessionIds] of byBom) {
+      const items = await liveBomItems(bomId);
+      console.log(`  bom ${bomId}: ${items.length} item(s) -> ${sessionIds.length} session(s)`);
+      if (!apply) continue;
+      for (const id of sessionIds) {
+        await tx.update(sessionsTable).set({ bomSnapshot: items }).where(eq(sessionsTable.id, id));
+        written += 1;
+      }
     }
-  }
+  });
 
   console.log(
     apply

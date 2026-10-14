@@ -150,6 +150,17 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$APP_DIR/migrations/ops/0007_line_ma
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$APP_DIR/scripts/add-indexes.sql"
 info "Ops migrations applied"
 
+# ============================================================================
+# Phase 4b: Column migrations that push may not apply
+# ============================================================================
+# ORDER MATTERS: this must run BEFORE the API service starts, because the build will refuse to
+# boot without these columns (lib/schemaGuard.ts). `pnpm push` above is a DIFF against the Drizzle
+# schema, and on a database with drift a non-interactive push is exactly where a column silently
+# does not get added — so these are applied explicitly and idempotently rather than left to it.
+info "Applying column migrations"
+pnpm --filter @workspace/db exec tsx src/add-auto-submit-columns.ts
+info "Column migrations applied"
+
 # Seed users
 pnpm --filter @workspace/api-server run seed:users
 info "Users seeded"

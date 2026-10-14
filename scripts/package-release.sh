@@ -173,6 +173,7 @@ for req in \
   lib/db/package.json lib/db/drizzle.config.ts lib/db/src/index.ts \
   lib/db/src/schema/index.ts lib/db/src/create-reels-table.ts \
   lib/db/src/add-report-archive-record.ts \
+  lib/db/src/add-auto-submit-columns.ts \
   lib/db/src/create-report-output-settings-table.ts \
   lib/api-zod/package.json lib/api-client-react/package.json \
   lib/api-client-react/src/index.ts \
@@ -186,6 +187,38 @@ if [ -n "$missing" ]; then
   exit 1
 fi
 echo "Release contents: complete."
+
+# --- Migration-runner guard ---------------------------------------------------
+# A lib/db bootstrap can be KEPT and never RUN. That is how `add-auto-submit-columns` first
+# shipped: the file was in the keep-list above, but the two "installers" it was wired into
+# (install-local.sh, deploy-client.sh) are deleted from the tarball further down, and setup.sh —
+# the only installer left — has a HARDCODED loop that did not name it. The result on a client PC
+# would be an API that refuses to boot (lib/schemaGuard.ts) with the migration sitting unrun.
+#
+# This runs AFTER the prune, so the files it sees are exactly the ones that ship.
+echo "Verifying every shipped lib/db bootstrap is run by setup.sh…"
+# Scope the search to setup.sh's actual `for s in …; do` bootstrap LINE. Grepping the whole file
+# would match a name that appears only in a comment above it — which is precisely the false pass
+# this guard produced on its first draft.
+bootstrap_line="$(grep -oE 'for s in [^;]*; do' "$ROOT/setup.sh" | head -1)"
+if [ -z "$bootstrap_line" ]; then
+  echo "ABORTING — could not find setup.sh's bootstrap loop to verify against." >&2
+  exit 1
+fi
+unrun=""
+for f in "$ROOT"/lib/db/src/add-*.ts "$ROOT"/lib/db/src/create-*.ts; do
+  [ -e "$f" ] || continue
+  base="$(basename "$f" .ts)"
+  echo "$bootstrap_line" | grep -qE "(^|[[:space:]])$base([[:space:];]|$)" \
+    || unrun+="  - $base (shipped but absent from setup.sh's bootstrap loop)"$'\n'
+done
+if [ -n "$unrun" ]; then
+  echo "ABORTING — these lib/db scripts ship but setup.sh never runs them:" >&2
+  printf '%s' "$unrun" >&2
+  echo "Add each to setup.sh's 'for s in …' bootstrap list, or drop it from the keep-list." >&2
+  exit 1
+fi
+echo "Every shipped bootstrap is wired to a runner."
 
 # --- Secret-leak guard (security audit Item 4) --------------------------------
 # The tree came from `git archive` of the tag, so a gitignored .env can never be

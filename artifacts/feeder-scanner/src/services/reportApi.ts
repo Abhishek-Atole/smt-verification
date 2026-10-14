@@ -93,6 +93,25 @@ export interface TrendReportData {
   passRate: number;
 }
 
+/** One row of the deviation register: what was substituted, why, and the decision. */
+export interface DeviationRegisterData {
+  sessionId: number;
+  feederNumber: string;
+  standardComponent: string | null;
+  deviationComponent: string;
+  reason: string;
+  referenceNumber: string | null;
+  qaStatus: string;
+  raisedByName: string | null;
+  raisedAt: string;
+  qaApproverName: string | null;
+  qaApprovedAt: string | null;
+  qaDetail: string | null;
+  includeInReport: boolean;
+  panelName: string | null;
+  lineName: string | null;
+}
+
 export interface ReportResponse<T> {
   report: T;
   metadata: {
@@ -222,6 +241,16 @@ export class ReportApi {
     const query = buildQueryString(filters);
     const response = await fetch(`${API_BASE_URL}/api/reports/trend?${query}`, { credentials: "include" });
     if (!response.ok) throw new Error("Failed to fetch Trend report");
+    return response.json();
+  }
+
+  /** The deviation register — substituted components with their approval decision. */
+  static async fetchDeviationRegisterReport(
+    filters: ReportFilters,
+  ): Promise<ReportResponse<DeviationRegisterData[]>> {
+    const query = buildQueryString(filters);
+    const response = await fetch(`${API_BASE_URL}/api/reports/deviations?${query}`, { credentials: "include" });
+    if (!response.ok) throw new Error("Failed to fetch the deviation register");
     return response.json();
   }
 

@@ -1,0 +1,97 @@
+- generic [ref=f1e2]:
+  - generic [ref=f1e3]: TRIAL VERSION — 14 day(s) remaining. Contact Infizent Technology to activate a full license.
+  - generic [ref=f1e28]:
+    - banner [ref=f1e29]:
+      - generic [ref=f1e30]:
+        - generic [ref=f1e31]:
+          - img "UCAL" [ref=f1e32]
+          - generic [ref=f1e33]:
+            - heading "UCAL — SMT Changeover Verification System" [level=1] [ref=f1e34]
+            - paragraph [ref=f1e35]: UCAL ELECTRONICS PVT.LTD.
+        - generic [ref=f1e36]:
+          - time [ref=f1e41]: 5:12:10 PM
+          - paragraph [ref=f1e43]: No active session
+    - main [ref=f1e44]:
+      - generic [ref=f1e45]: Ready
+      - generic [ref=f1e48]:
+        - complementary [ref=f1e49]:
+          - generic [ref=f1e50]:
+            - generic [ref=f1e51]:
+              - img "UCAL" [ref=f1e52]
+              - generic [ref=f1e53]: SMT Changeover Verification System
+            - generic [ref=f1e54]:
+              - button "Notifications (30 unread)" [ref=f1e56]:
+                - generic [ref=f1e60]: "30"
+              - button "Toggle theme" [ref=f1e61]
+              - button "Minimize sidebar" [ref=f1e62]
+          - generic [ref=f1e64]:
+            - generic [ref=f1e65]: operator1
+            - generic [ref=f1e66]: operator
+          - navigation [ref=f1e67]:
+            - link "Dashboard" [ref=f1e68] [cursor=pointer]:
+              - /url: /
+            - link "New Session" [ref=f1e75] [cursor=pointer]:
+              - /url: /feeder/sessions/new
+            - link "Active Sessions" [ref=f1e79] [cursor=pointer]:
+              - /url: /feeder/sessions/active
+            - link "Session History" [ref=f1e83] [cursor=pointer]:
+              - /url: /feeder/sessions/history
+          - generic [ref=f1e89]:
+            - generic [ref=f1e90]: TRIAL 14d
+            - button "Logout" [ref=f1e92]
+        - main [ref=f1e94]:
+          - generic [ref=f1e95]:
+            - generic [ref=f1e96]:
+              - img "UCAL" [ref=f1e97]
+              - generic [ref=f1e98]:
+                - heading "NEW CHANGEOVER" [level=1] [ref=f1e99]
+                - paragraph [ref=f1e100]: "Operator: operator1"
+            - generic [ref=f1e101]:
+              - generic [ref=f1e102]:
+                - heading "1 · LINE" [level=2] [ref=f1e103]
+                - generic [ref=f1e104]:
+                  - generic [ref=f1e105]: Line Number *
+                  - combobox [ref=f1e106]:
+                    - generic: Line - 01
+                  - combobox [aria-hidden] [ref=f1e163]
+              - generic [ref=f1e110]:
+                - heading "2 · MACHINE" [level=2] [ref=f1e111]
+                - generic [ref=f1e112]:
+                  - generic [ref=f1e113]: Machine *
+                  - combobox [ref=f1e114]:
+                    - generic: YSM-20R
+                  - combobox [aria-hidden] [ref=f1e172]
+              - generic [ref=f1e118]:
+                - heading "3 · SELECT BOM" [level=2] [ref=f1e119]
+                - button "D104 (24 items)" [ref=f1e209]
+                - generic [ref=f1e120]:
+                  - text: Verification Mode
+                  - combobox [ref=f1e121]:
+                    - generic: Auto (scan feeder, then MPN — auto-submit)
+                  - combobox [aria-hidden] [ref=f1e124]
+              - generic [ref=f1e125]:
+                - heading "4 · SUPERVISOR & APPROVERS" [level=2] [ref=f1e126]
+                - generic [ref=f1e127]:
+                  - generic [ref=f1e128]: Supervisor *
+                  - combobox [ref=f1e129]:
+                    - generic: Maroti Biradar
+                  - combobox [aria-hidden] [ref=f1e220]
+                - generic [ref=f1e133]:
+                  - generic [ref=f1e134]: QA *
+                  - combobox [active] [ref=f1e135]:
+                    - generic: Abhishek Atole
+                  - combobox [aria-hidden] [ref=f1e231]
+              - generic [ref=f1e139]: "Shift (auto): Afternoon · 2026-09-24"
+              - button "START CHANGEOVER" [ref=f1e232]
+    - contentinfo [ref=f1e141]:
+      - generic [ref=f1e142]:
+        - generic [ref=f1e143]:
+          - generic [ref=f1e144]:
+            - generic [ref=f1e145]: Operator Mode
+            - generic [ref=f1e146]: operator1 — operator
+          - generic [ref=f1e147]:
+            - generic [ref=f1e148]: Last Action
+            - time [ref=f1e149]: 5:12:00 PM
+        - generic [ref=f1e150]: BOM Loaded
+  - region "Notifications (F8)":
+    - list

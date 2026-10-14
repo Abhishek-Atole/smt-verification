@@ -34,9 +34,10 @@ import {
   Lock,
   Unlock,
   PauseCircle,
+  Upload,
 } from "lucide-react";
 
-export function BomCard({ bom, onDelete, onSetStatus }: { bom: any; onDelete: (bom: any) => void; onSetStatus?: (bom: any, status: "active" | "locked" | "hold") => void }) {
+export function BomCard({ bom, onDelete, onSetStatus, onReimport }: { bom: any; onDelete: (bom: any) => void; onSetStatus?: (bom: any, status: "active" | "locked" | "hold") => void; onReimport?: (bom: any) => void }) {
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const { toast } = useToast();
   const [, setLocation] = useLocation();
@@ -109,6 +110,11 @@ export function BomCard({ bom, onDelete, onSetStatus }: { bom: any; onDelete: (b
                 <DropdownMenuItem onClick={() => { setLocation(`/bom/${bom.id}?mode=edit`); toast({ title: "Opening", description: `Editing BOM: ${bom.name}` }); }}>
                   <Edit2 className="w-4 h-4 mr-2" /> Edit BOM
                 </DropdownMenuItem>
+                {onReimport && (
+                  <DropdownMenuItem onClick={() => onReimport(bom)}>
+                    <Upload className="w-4 h-4 mr-2" /> Re-import BOM
+                  </DropdownMenuItem>
+                )}
                 <DropdownMenuSeparator />
                 <DropdownMenuItem onClick={() => toast({ title: "Duplicate", description: "Duplicate feature coming soon" })}>
                   <Copy className="w-4 h-4 mr-2" /> Duplicate
@@ -194,7 +200,7 @@ export function BomCard({ bom, onDelete, onSetStatus }: { bom: any; onDelete: (b
             </Button>
             <Button
               variant="default"
-              className="w-full min-w-0 cursor-pointer bg-navy font-semibold text-black shadow-sm transition-all hover:bg-sky-800"
+              className="w-full min-w-0 cursor-pointer bg-navy font-semibold text-white shadow-sm transition-all hover:bg-sky-800"
               onClick={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
@@ -206,6 +212,20 @@ export function BomCard({ bom, onDelete, onSetStatus }: { bom: any; onDelete: (b
               Edit BOM
               <ChevronRight className="ml-1 w-4 h-4" />
             </Button>
+            {onReimport && (
+              <Button
+                variant="outline"
+                className="w-full min-w-0 cursor-pointer border-2 border-sky-200 bg-sky-50 font-semibold text-sky-800 shadow-sm transition-all hover:border-sky-300 hover:bg-sky-100 sm:col-span-2"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onReimport(bom);
+                }}
+              >
+                <Upload className="w-4 h-4 mr-2" />
+                Re-import BOM
+              </Button>
+            )}
             <Button
               variant="outline"
               className="w-full min-w-0 cursor-pointer border-2 border-red-200 bg-red-50 font-semibold text-red-700 shadow-sm transition-all hover:border-red-300 hover:bg-red-100 hover:text-red-800 sm:col-span-2"

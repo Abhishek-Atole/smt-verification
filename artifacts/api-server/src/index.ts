@@ -4,6 +4,7 @@ import https from "node:https";
 import app from "./app";
 import { logger } from "./lib/logger";
 import { auditStoredDeviceIps } from "./lib/deviceIpAudit";
+import { assertRequiredSchema, SchemaNotReadyError } from "./lib/schemaGuard";
 import { startAdminBackgroundJobs } from "./services/admin-background-jobs";
 
 const rawPort = process.env["PORT"];
@@ -49,17 +50,33 @@ server.on("error", (err) => {
   process.exit(1);
 });
 
-server.listen(port, host, () => {
-  const scheme = tlsEnabled ? "https" : "http";
-  logger.info({ host, port, tls: tlsEnabled }, `Server listening on ${scheme}://${host}:${port}`);
+// Phase 1.4 — the database must be able to serve this build before it accepts a single request.
+// A schema that predates the code breaks `completeLoadingStage` (the shared END / submit-qa /
+// stale-auto-submit transition) and every other `sessions` read, so this fails at boot with the
+// migration command named, rather than on the first operator who presses END.
+void assertRequiredSchema()
+  .catch((err) => {
+    logger.error(
+      { err },
+      err instanceof SchemaNotReadyError
+        ? err.message
+        : "Refusing to start: could not verify the database schema.",
+    );
+    process.exit(1);
+  })
+  .then(() => {
+    server.listen(port, host, () => {
+      const scheme = tlsEnabled ? "https" : "http";
+      logger.info({ host, port, tls: tlsEnabled }, `Server listening on ${scheme}://${host}:${port}`);
 
-  // Start the admin metrics sampler + daily db-size/backup jobs once the server
-  // is bound. Regression guard: this call was dropped in 49f3118, which left
-  // /api/admin/metrics/* empty and the System Health page blank.
-  startAdminBackgroundJobs();
+      // Start the admin metrics sampler + daily db-size/backup jobs once the server
+      // is bound. Regression guard: this call was dropped in 49f3118, which left
+      // /api/admin/metrics/* empty and the System Health page blank.
+      startAdminBackgroundJobs();
 
-  // Module 10.2 — report any stored allowed_ip that the strict validator
-  // rejects (rows written before the 2026-08-30 fix). Reports only; never
-  // modifies. Fire-and-forget: it must not delay or block accepting requests.
-  void auditStoredDeviceIps();
-});
+      // Module 10.2 — report any stored allowed_ip that the strict validator
+      // rejects (rows written before the 2026-08-30 fix). Reports only; never
+      // modifies. Fire-and-forget: it must not delay or block accepting requests.
+      void auditStoredDeviceIps();
+    });
+  });

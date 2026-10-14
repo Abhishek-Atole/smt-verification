@@ -58,12 +58,35 @@ async function main() {
   const now = new Date();
   const days = parseInt(args.days, 10) || 365;
 
+  // Mirrors LicenseFeatures in artifacts/feeder-scanner/src/licensing/types.ts.
+  //
+  // The previous key set — feederVerification, solderPasteFifo, printerChangeover,
+  // reporting, adminDashboard — shared exactly ONE key with the type the app
+  // declares, so on every issued license `features.feederModule`,
+  // `features.exportPDF` and the rest were undefined. Anything reading them saw
+  // `undefined`, i.e. "not licensed", regardless of tier.
+  //
+  // Safe to correct in place: `features` is not part of the signed payload
+  // (see computeSignature), so this does not invalidate already-issued licenses.
+  const byTier = {
+    trial:        { maxLines: 1,  maxSessionHistory: 50 },
+    standard:     { maxLines: 2,  maxSessionHistory: 200 },
+    professional: { maxLines: -1, maxSessionHistory: -1 },
+  };
+  const tier = byTier[args.type] || byTier.standard;
   const features = {
-    feederVerification: true,
-    solderPasteFifo: true,
-    printerChangeover: args.type !== 'trial',
-    reporting: true,
-    adminDashboard: args.type === 'professional',
+    maxLines: tier.maxLines,
+    feederModule: true,
+    locationVerification: true,
+    adminDashboard: true,
+    exportPDF: true,
+    exportXLSX: true,
+    exportCSV: true,
+    exportJSON: true,
+    finalReport: true,
+    spliceTracking: true,
+    qaSignOff: true,
+    maxSessionHistory: tier.maxSessionHistory,
   };
 
   const license = {

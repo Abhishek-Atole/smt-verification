@@ -8,7 +8,9 @@ import { attachActor, requireRole, requireAuth, type AuthRequest } from "../midd
 import { scanLimiter } from "../middleware/rateLimiters";
 import { auditLog } from "../lib/auditLogger";
 import { freezeBomSnapshot, liveBomItemsWhere } from "../lib/bomSnapshot";
+import { autoSubmitLabel } from "../lib/autoSubmitLabel";
 import { normalizeFeederNumber, sameFeederNumber, sqlFeederExpr } from "../lib/feederNumber";
+import { internalPartNumberCandidates, matchesBomValue } from "../lib/scanMatch";
 import { getQaRequired } from "./verification-settings";
 import { pushNotification } from "../lib/notify";
 import { isUniqueViolation } from "../lib/dbErrors";
@@ -177,68 +179,48 @@ function normalizeExact(value: string | null | undefined): string {
   return normalized;
 }
 
-function tokenizeInternalPartNumber(value: string | null | undefined): string[] {
-  return String(value ?? "")
-    // Split on "/" as well as whitespace: the client offers these same tokens as valid
-    // scans (buildCandidates in mpnUtils.ts), so a slash-separated internal part number
-    // was accepted on screen and rejected here. Keep the two in lockstep.
-    .split(/[\s/]+/)
-    .map((token) => token.trim().toUpperCase())
-    .filter(Boolean);
-}
+// The internal part number is tokenized in exactly ONE place now — `internalPartNumberCandidates`
+// in lib/scanMatch. This file used to hold two: `/[\s/]+/` for the live verifyMPN path and `/\s+/`
+// for the report, so the same scan resolved a different field depending on which one ran. Phase 1.2
+// unified them; see decisions.md for the verdict table.
+
+type MpnColumn = "mpn1" | "mpn2" | "mpn3" | "mpn4" | "mpn5" | "mpn6" | "mpn7" | "mpn8";
+type MakeColumn = "make1" | "make2" | "make3" | "make4" | "make5" | "make6" | "make7" | "make8";
+
+/**
+ * The MPN columns in match order, each paired with the make column that names its vendor. One
+ * table so the matchers in this file cannot drift apart about which columns they consider.
+ */
+const MPN_COLUMNS: ReadonlyArray<{ index: number; field: MpnColumn; makeField: MakeColumn }> =
+  ([1, 2, 3, 4, 5, 6, 7, 8] as const).map((n) => ({
+    index: n,
+    field: `mpn${n}` as MpnColumn,
+    makeField: `make${n}` as MakeColumn,
+  }));
 
 function verifyMPN(scanned: string, bomRow: BomRowForMPN): MatchResult {
   const s = scanned.trim().toUpperCase();
 
-  const internalTokens = tokenizeInternalPartNumber(bomRow.internalPartNumber);
-  if (internalTokens.includes(s)) {
+  // The whole value, each whitespace token, and each token with its edge "/" trimmed — one list,
+  // shared with every other path (lib/scanMatch). The separate "also accept the full normalized
+  // value" check that used to follow this is gone: the whole value IS the first candidate now.
+  const internalCandidates = internalPartNumberCandidates(bomRow.internalPartNumber);
+  if (internalCandidates.some((candidate) => matchesBomValue(s, candidate))) {
     return { matchedField: "internalPartNumber", matchedMake: null };
   }
 
-  // Also accept the full normalized internalPartNumber string itself
-  // (in addition to the individual tokens) so scanning the entire
-  // multi-word value (e.g. "RDSCAP0353 RDSCAP0312 YAGEO") matches.
-  const fullInternalId = normalizeExact(bomRow.internalPartNumber);
-  if (fullInternalId && fullInternalId === s) {
-    return { matchedField: "internalPartNumber", matchedMake: null };
-  }
-
-  if (normalizeExact(bomRow.mpn1) === s) {
-    return { matchedField: "mpn1", matchedMake: bomRow.make1 ?? null };
-  }
-
-  if (normalizeExact(bomRow.mpn2) === s) {
-    return { matchedField: "mpn2", matchedMake: bomRow.make2 ?? null };
-  }
-
-  if (normalizeExact(bomRow.mpn3) === s) {
-    return { matchedField: "mpn3", matchedMake: bomRow.make3 ?? null };
-  }
-
-  if (normalizeExact(bomRow.mpn4) === s) {
-    return { matchedField: "mpn4", matchedMake: bomRow.make4 ?? null };
-  }
-
-  if (normalizeExact(bomRow.mpn5) === s) {
-    return { matchedField: "mpn5", matchedMake: bomRow.make5 ?? null };
-  }
-
-  if (normalizeExact(bomRow.mpn6) === s) {
-    return { matchedField: "mpn6", matchedMake: bomRow.make6 ?? null };
-  }
-
-  if (normalizeExact(bomRow.mpn7) === s) {
-    return { matchedField: "mpn7", matchedMake: bomRow.make7 ?? null };
-  }
-
-  if (normalizeExact(bomRow.mpn8) === s) {
-    return { matchedField: "mpn8", matchedMake: bomRow.make8 ?? null };
+  for (const column of MPN_COLUMNS) {
+    // normalizeExact on the BOM side keeps the "N/A" / "-" placeholders from matching a scan
+    // of the same placeholder — matchesBomValue treats an empty value as no value at all.
+    if (matchesBomValue(s, normalizeExact(bomRow[column.field]))) {
+      return { matchedField: column.field, matchedMake: bomRow[column.makeField] ?? null };
+    }
   }
 
   // Fallback: some BOM imports carry the expected part only in expected_mpn
-  // (not mpn_1..8). Accept an exact match against it so those rows still
-  // validate. Checked last so a more specific mpn1..8 match wins.
-  if (normalizeExact(bomRow.expectedMpn) === s) {
+  // (not mpn_1..8). Accept a match against it so those rows still validate.
+  // Checked last so a more specific mpn1..8 match wins.
+  if (matchesBomValue(s, normalizeExact(bomRow.expectedMpn))) {
     return { matchedField: "expectedMpn", matchedMake: null };
   }
 
@@ -248,107 +230,21 @@ function verifyMPN(scanned: string, bomRow: BomRowForMPN): MatchResult {
 function verifySpliceMpn(scanned: string, bomRow: BomRowForMPN): SpliceMatch | null {
   const s = normalizeExact(scanned);
 
-  const mpn1 = normalizeExact(bomRow.mpn1);
-  if (mpn1 && mpn1 === s) {
+  for (const column of MPN_COLUMNS) {
+    if (!matchesBomValue(s, normalizeExact(bomRow[column.field]))) continue;
+
+    const make = bomRow[column.makeField] ?? "";
     return {
-      matchedField: "mpn1",
-      matchedAs: `MPN 1${bomRow.make1 ? ` (${bomRow.make1})` : ""}`,
-      matchedMake: bomRow.make1 ?? "",
-      status: "verified",
+      matchedField: column.field,
+      matchedAs: `MPN ${column.index}${make ? ` (${make})` : ""}`,
+      matchedMake: make,
+      status: column.index === 1 ? "verified" : "alternate",
     };
   }
 
-  const mpn2 = normalizeExact(bomRow.mpn2);
-  if (mpn2 && mpn2 === s) {
-    return {
-      matchedField: "mpn2",
-      matchedAs: `MPN 2${bomRow.make2 ? ` (${bomRow.make2})` : ""}`,
-      matchedMake: bomRow.make2 ?? "",
-      status: "alternate",
-    };
-  }
-
-  const mpn3 = normalizeExact(bomRow.mpn3);
-  if (mpn3 && mpn3 === s) {
-    return {
-      matchedField: "mpn3",
-      matchedAs: `MPN 3${bomRow.make3 ? ` (${bomRow.make3})` : ""}`,
-      matchedMake: bomRow.make3 ?? "",
-      status: "alternate",
-    };
-  }
-
-  const mpn4 = normalizeExact(bomRow.mpn4);
-  if (mpn4 && mpn4 === s) {
-    return {
-      matchedField: "mpn4",
-      matchedAs: `MPN 4${bomRow.make4 ? ` (${bomRow.make4})` : ""}`,
-      matchedMake: bomRow.make4 ?? "",
-      status: "alternate",
-    };
-  }
-
-  const mpn5 = normalizeExact(bomRow.mpn5);
-  if (mpn5 && mpn5 === s) {
-    return {
-      matchedField: "mpn5",
-      matchedAs: `MPN 5${bomRow.make5 ? ` (${bomRow.make5})` : ""}`,
-      matchedMake: bomRow.make5 ?? "",
-      status: "alternate",
-    };
-  }
-
-  const mpn6 = normalizeExact(bomRow.mpn6);
-  if (mpn6 && mpn6 === s) {
-    return {
-      matchedField: "mpn6",
-      matchedAs: `MPN 6${bomRow.make6 ? ` (${bomRow.make6})` : ""}`,
-      matchedMake: bomRow.make6 ?? "",
-      status: "alternate",
-    };
-  }
-
-  const mpn7 = normalizeExact(bomRow.mpn7);
-  if (mpn7 && mpn7 === s) {
-    return {
-      matchedField: "mpn7",
-      matchedAs: `MPN 7${bomRow.make7 ? ` (${bomRow.make7})` : ""}`,
-      matchedMake: bomRow.make7 ?? "",
-      status: "alternate",
-    };
-  }
-
-  const mpn8 = normalizeExact(bomRow.mpn8);
-  if (mpn8 && mpn8 === s) {
-    return {
-      matchedField: "mpn8",
-      matchedAs: `MPN 8${bomRow.make8 ? ` (${bomRow.make8})` : ""}`,
-      matchedMake: bomRow.make8 ?? "",
-      status: "alternate",
-    };
-  }
-
-  const tokens = tokenizeInternalPartNumber(bomRow.internalPartNumber);
-  if (tokens.includes(s)) {
-    return {
-      matchedField: "internalPartNumber",
-      matchedAs: "Internal ID",
-      matchedMake: "",
-      status: "alternate",
-    };
-  }
-
-  // Also accept the full normalized internalPartNumber string itself
-  // (in addition to the individual tokens) so scanning the entire
-  // multi-word value (e.g. "RDSCAP0353 RDSCAP0312 YAGEO") matches.
-  const fullInternalId = normalizeExact(bomRow.internalPartNumber);
-  if (fullInternalId && fullInternalId === s) {
-    return {
-      matchedField: "internalPartNumber",
-      matchedAs: "Internal ID",
-      matchedMake: "",
-      status: "alternate",
-    };
+  const internalCandidates = internalPartNumberCandidates(bomRow.internalPartNumber);
+  if (internalCandidates.some((candidate) => matchesBomValue(s, candidate))) {
+    return { matchedField: "internalPartNumber", matchedAs: "Internal ID", matchedMake: "", status: "alternate" };
   }
 
   return null;
@@ -356,7 +252,7 @@ function verifySpliceMpn(scanned: string, bomRow: BomRowForMPN): SpliceMatch | n
 
 function buildExpectedMpnValues(bomRow: BomRowForMPN): string[] {
   const values = [
-    ...tokenizeInternalPartNumber(bomRow.internalPartNumber),
+    ...internalPartNumberCandidates(bomRow.internalPartNumber),
     normalizeExact(bomRow.expectedMpn),
     normalizeExact(bomRow.mpn1),
     normalizeExact(bomRow.mpn2),
@@ -554,6 +450,9 @@ type SessionReportPayload = {
     supervisorName: string | null;
     qaVerificationMethod: string | null;
     durationMinutes: number;
+    // Phase 1.4 — null for a session a human submitted, which is the common case.
+    autoSubmittedAt?: string | Date | null;
+    autoSubmittedMissingCount?: number | null;
     totalProductionQuantity?: number | null;
     currentCycleTime?: number | null;
     totalOutputUnits?: number | null;
@@ -568,6 +467,10 @@ type SessionReportPayload = {
     missingCount: number;
     completionPercent: number;
     durationMinutes: number;
+    // Phase 1.4 — the shared sentence, or null when a human submitted it. Carried as a rendered
+    // string so the PDF, the xlsx header and the client badge all print the SAME words rather than
+    // three copies of them.
+    autoSubmitNote?: string | null;
   };
   reportRows: any[];
   // Spec 4.7. Empty for a changeover that never changed hands, which is the common case.
@@ -713,6 +616,11 @@ async function buildSessionReportPayload(sessionId: number): Promise<SessionRepo
         supervisorName: first.supervisorName,
         qaVerificationMethod: first.qaVerificationMethod ?? null,
         durationMinutes,
+        // Phase 1.4 — both null for a human submission, which is every session but the abandoned
+        // ones the stale-session job promoted.
+        autoSubmittedAt: (first as { autoSubmittedAt?: Date | null }).autoSubmittedAt ?? null,
+        autoSubmittedMissingCount:
+          (first as { autoSubmittedMissingCount?: number | null }).autoSubmittedMissingCount ?? null,
       },
       summary: {
         sessionId,
@@ -724,6 +632,11 @@ async function buildSessionReportPayload(sessionId: number): Promise<SessionRepo
         missingCount: 0,
         completionPercent: scansOnly.length > 0 ? Math.round((passCount / scansOnly.length) * 100) : 0,
         durationMinutes,
+        // Rendered here rather than by each consumer, so PDF, xlsx and the client badge cannot
+        // disagree about the wording. Null when a human submitted it.
+        autoSubmitNote: (first as { autoSubmittedAt?: Date | null }).autoSubmittedAt
+          ? autoSubmitLabel((first as { autoSubmittedMissingCount?: number | null }).autoSubmittedMissingCount)
+          : null,
       },
       reportRows: scansOnly,
       handovers: await loadHandoverSegments(sessionId),
@@ -770,7 +683,7 @@ async function buildSessionReportPayload(sessionId: number): Promise<SessionRepo
   const missingCount = bomItems.filter(
     (item) => !scannedFeederNumbers.has(normalizeFeederNumber(item.feederNumber)),
   ).length;
-  const completionPercent = totalBomItems > 0 ? Math.round((okCount / totalBomItems) * 100) : 0;
+  const completionPercent = completionPercentFrom(totalBomItems, missingCount);
   const start = new Date(session.startTime);
   const end = session.endTime ? new Date(session.endTime) : new Date();
   const durationMinutes = Math.round((end.getTime() - start.getTime()) / 60000);
@@ -831,65 +744,24 @@ async function buildSessionReportPayload(sessionId: number): Promise<SessionRepo
     
     if (scannedVal && feederScan?.status === "ok") {
       const normalizedScanned = String(scannedVal).trim().toUpperCase();
-      
-      // Check internal part number
+
+      // Check internal part number — the ONE tokenization, shared with the live scan path
+      // (lib/scanMatch). This block used to keep a whitespace-only copy of its own, which meant the
+      // report resolved a different field than the live path for a slash-separated internal P/N.
       if (item.internalPartNumber) {
-        const internalTokens = String(item.internalPartNumber)
-          .split(/\s+/)
-          .map((t: string) => t.trim().toUpperCase())
-          .filter(Boolean);
-        if (internalTokens.includes(normalizedScanned)) {
+        const internalTokens = internalPartNumberCandidates(item.internalPartNumber);
+        if (internalTokens.some((token) => matchesBomValue(normalizedScanned, token))) {
           matchedField = "internalPartNumber";
           matchedMake = null;
         }
       }
-      
-      // Check MPN1 (primary)
-      if (!matchedField && item.mpn1 && String(item.mpn1).trim().toUpperCase() === normalizedScanned) {
-        matchedField = "mpn1";
-        matchedMake = item.make1 ?? null;
-      }
-      
-      // Check MPN2 (alternate)
-      if (!matchedField && item.mpn2 && String(item.mpn2).trim().toUpperCase() === normalizedScanned) {
-        matchedField = "mpn2";
-        matchedMake = item.make2 ?? null;
-      }
-      
-      // Check MPN3 (alternate)
-      if (!matchedField && item.mpn3 && String(item.mpn3).trim().toUpperCase() === normalizedScanned) {
-        matchedField = "mpn3";
-        matchedMake = item.make3 ?? null;
-      }
 
-      // Check MPN4 (alternate)
-      if (!matchedField && item.mpn4 && String(item.mpn4).trim().toUpperCase() === normalizedScanned) {
-        matchedField = "mpn4";
-        matchedMake = item.make4 ?? null;
-      }
-
-      // Check MPN5 (alternate)
-      if (!matchedField && item.mpn5 && String(item.mpn5).trim().toUpperCase() === normalizedScanned) {
-        matchedField = "mpn5";
-        matchedMake = item.make5 ?? null;
-      }
-
-      // Check MPN6 (alternate)
-      if (!matchedField && item.mpn6 && String(item.mpn6).trim().toUpperCase() === normalizedScanned) {
-        matchedField = "mpn6";
-        matchedMake = item.make6 ?? null;
-      }
-
-      // Check MPN7 (alternate)
-      if (!matchedField && item.mpn7 && String(item.mpn7).trim().toUpperCase() === normalizedScanned) {
-        matchedField = "mpn7";
-        matchedMake = item.make7 ?? null;
-      }
-
-      // Check MPN8 (alternate)
-      if (!matchedField && item.mpn8 && String(item.mpn8).trim().toUpperCase() === normalizedScanned) {
-        matchedField = "mpn8";
-        matchedMake = item.make8 ?? null;
+      // Check MPN 1..8, in order. A label carrying a configured vendor prefix matches here too.
+      for (const column of MPN_COLUMNS) {
+        if (matchedField) break;
+        if (!matchesBomValue(normalizedScanned, item[column.field])) continue;
+        matchedField = column.field;
+        matchedMake = item[column.makeField] ?? null;
       }
     }
     
@@ -962,6 +834,12 @@ async function buildSessionReportPayload(sessionId: number): Promise<SessionRepo
       supervisorName: session.supervisorName,
       qaVerificationMethod: null,
       durationMinutes,
+      // Phase 1.4 — the LEGACY branch, which is the only one that can carry these: the
+      // stale-session job promotes rows in `sessions`, and a changeover session never reaches
+      // terminal status at all. Null for a human submission, which is every session but the
+      // abandoned ones.
+      autoSubmittedAt: session.autoSubmittedAt ?? null,
+      autoSubmittedMissingCount: session.autoSubmittedMissingCount ?? null,
       // Module 3/6: production figures captured at closure, surfaced in reports.
       totalProductionQuantity: session.totalProductionQuantity ?? null,
       currentCycleTime: session.currentCycleTime ?? null,
@@ -977,6 +855,11 @@ async function buildSessionReportPayload(sessionId: number): Promise<SessionRepo
       missingCount,
       completionPercent,
       durationMinutes,
+      // Rendered once here so the PDF, the xlsx header and the client badge print the same words.
+      // Null — not a zero-count sentence — when a human submitted it.
+      autoSubmitNote: session.autoSubmittedAt
+        ? autoSubmitLabel(session.autoSubmittedMissingCount)
+        : null,
     },
     reportRows,
     // Spec 4.7 — shift segments. Empty when the changeover never changed hands.
@@ -1098,7 +981,11 @@ router.get("/sessions/latest", requireRole("operator", "qa", "supervisor", "admi
   }
 });
 
-router.post("/sessions", requireRole("operator", "qa", "supervisor", "admin"), async (req: AuthRequest, res) => {
+// Starting a changeover is production's job — the New Session page and this guard
+// now agree on supervisor/operator (lib/access.ts). qa/admin could previously call
+// this without being able to open the page. Its only caller is NewSession.tsx via
+// useCreateSession (generated client, POST /api/sessions).
+router.post("/sessions", requireRole("supervisor", "operator"), async (req: AuthRequest, res) => {
   try {
     const {
       bomId, companyName, customerName, panelName, supervisorName,
@@ -1856,7 +1743,16 @@ router.patch("/sessions/:sessionId", requireRole("operator", "qa", "supervisor",
     // close path uses to count them.
     if (status === "completed") {
       const [current] = await db
-        .select({ status: sessionsTable.status, startTime: sessionsTable.startTime })
+        .select({
+          status: sessionsTable.status,
+          startTime: sessionsTable.startTime,
+          // The loading gate below reads these; the projection was two fields wide
+          // before it existed.
+          bomId: sessionsTable.bomId,
+          bomSnapshot: sessionsTable.bomSnapshot,
+          bomVerificationSkipped: sessionsTable.bomVerificationSkipped,
+          bomSkipApprovalAt: sessionsTable.bomSkipApprovalAt,
+        })
         .from(sessionsTable)
         .where(eq(sessionsTable.id, sessionId));
       if (!current) {
@@ -1900,6 +1796,53 @@ router.patch("/sessions/:sessionId", requireRole("operator", "qa", "supervisor",
             pendingDeviations,
           });
           return;
+        }
+
+        // Loading gate: a changeover whose BOM still has unverified feeders has not
+        // finished loading, so it must not be recorded as finished — otherwise the
+        // report freezes a missing count as though the operator had completed it.
+        // This is the server half of the END interlock on the loading screen; a
+        // disabled button is bypassable by PATCHing the status directly, the same
+        // "the UI hides it, the API still serves it" gap closed for the trash bin.
+        //
+        // Counted by FEEDER, not BOM row, matching both the screen's interlock and
+        // the report's own `missingCount` below.
+        //
+        // Two exemptions. Free Scan Mode has no BOM (bomId null), so there is
+        // nothing that can be missing. And an APPROVED BOM-verification skip is
+        // exempt by design: Module 1 exists so a QA officer or supervisor can
+        // authorise proceeding without full verification, and this gate must not
+        // override its own escape hatch.
+        const bomSkipApproved =
+          current.bomVerificationSkipped === true && current.bomSkipApprovalAt != null;
+        if (current.bomId != null && !bomSkipApproved) {
+          const closingBomItems = await sessionBomItems(current);
+          if (closingBomItems.length > 0) {
+            const verifiedFeederNumbers = new Set(
+              (
+                await db
+                  .select({ feederNumber: scanRecordsTable.feederNumber })
+                  .from(scanRecordsTable)
+                  .where(
+                    and(
+                      eq(scanRecordsTable.sessionId, sessionId),
+                      eq(scanRecordsTable.status, "ok"),
+                    ),
+                  )
+              ).map((s) => normalizeFeederNumber(s.feederNumber)),
+            );
+            const unverifiedFeederCount = closingBomItems.filter(
+              (item: { feederNumber?: string | null }) =>
+                !verifiedFeederNumbers.has(normalizeFeederNumber(item.feederNumber)),
+            ).length;
+            if (unverifiedFeederCount > 0) {
+              res.status(409).json({
+                error: `This changeover has ${unverifiedFeederCount} feeder${unverifiedFeederCount === 1 ? "" : "s"} not yet verified and cannot be closed.`,
+                missingCount: unverifiedFeederCount,
+              });
+              return;
+            }
+          }
         }
       }
     }
@@ -2031,6 +1974,20 @@ router.patch("/sessions/:sessionId/mode", requireRole("operator", "qa", "supervi
 // confirmation. Idempotent: moves an active session to pending_qa (or leaves an
 // already-pending one unchanged) and fires a cross-dashboard notification so QA
 /**
+ * Completion as a percentage of BOM rows RESOLVED, derived from `missingCount` rather than from a
+ * separate count of ok scans.
+ *
+ * The old formula was `okScans / bomRows`, which mixed two different units: a scan is per FEEDER,
+ * and one feeder can cover several BOM rows. Scanning all 7 feeders of a 10-row BOM yielded
+ * "70% complete" alongside "missing: 0" on the same report — two numbers that contradicted each
+ * other. Deriving from missingCount makes them consistent by construction.
+ */
+function completionPercentFrom(totalBomItems: number, missingCount: number): number {
+  if (totalBomItems <= 0) return 0;
+  return Math.round(((totalBomItems - missingCount) / totalBomItems) * 100);
+}
+
+/**
  * Loading is complete — decide where the changeover goes, and record how the gate was satisfied.
  *
  * With the loading 200% gate ON (the default) this is the `pending_qa` transition it has always
@@ -2042,26 +1999,63 @@ router.patch("/sessions/:sessionId/mode", requireRole("operator", "qa", "supervi
  * identically. Called from EVERY path that completes loading: the explicit submit-qa route and
  * both automatic after-scan transitions.
  */
-async function completeLoadingStage(
+// Exported so the stale-session job can reuse this exact transition rather than
+// reimplement it — the point of the auto-submit is that it is indistinguishable
+// from the operator pressing END, which is only true if it is the same code.
+export async function completeLoadingStage(
   sessionId: number,
   session: { panelName?: string | null; operatorName?: string | null },
   actor: { id?: string; name?: string } | undefined,
   ip: string | undefined,
-): Promise<"pending_qa" | "qa_confirmed"> {
+  // Phase 1.4. Present ONLY when the stale-session job is promoting an abandoned changeover. Its
+  // presence is what makes the row an auto-submission, and `missingCount` is frozen here as a
+  // historical fact — QA working the queue afterwards must not be able to erase the reason it was
+  // flagged.
+  autoSubmit?: { missingCount: number },
+): Promise<"pending_qa" | "qa_confirmed" | null> {
   const loadingQaRequired = await getQaRequired("loadingQaRequired");
 
+  // The mark rides the SAME conditional UPDATE as the status change, so a session cannot be
+  // promoted without it — and a promotion that loses the race to a status change writes neither.
+  const autoSubmitPatch = autoSubmit
+    ? { autoSubmittedAt: new Date(), autoSubmittedMissingCount: autoSubmit.missingCount }
+    : {};
+
+  // Both transitions are conditional on the session still being `active`. Every caller already
+  // guards for that, so this cannot change a legitimate path — it closes the window where it is
+  // NOT true any more: a session closed between a caller's read and this write would otherwise be
+  // dragged back out of `completed` into the QA queue. The stale-session job had the same window
+  // and only narrowed it by re-reading; this closes it for every caller at once.
+  //
+  // A null return means nothing was written — the session had already moved on — and callers must
+  // not report a transition that did not happen.
   if (loadingQaRequired) {
-    await db
+    const moved = await db
       .update(sessionsTable)
-      .set({ status: "pending_qa", loadingQaRequired: true, loadingQaMode: "qa" })
-      .where(eq(sessionsTable.id, sessionId));
-    return "pending_qa";
+      .set({
+        status: "pending_qa",
+        loadingQaRequired: true,
+        loadingQaMode: "qa",
+        ...autoSubmitPatch,
+      })
+      .where(and(eq(sessionsTable.id, sessionId), eq(sessionsTable.status, "active")))
+      .returning({ id: sessionsTable.id });
+    return moved.length > 0 ? "pending_qa" : null;
   }
 
-  await db
+  const moved = await db
     .update(sessionsTable)
-    .set({ status: "qa_confirmed", loadingQaRequired: false, loadingQaMode: "auto" })
-    .where(eq(sessionsTable.id, sessionId));
+    .set({
+      status: "qa_confirmed",
+      loadingQaRequired: false,
+      loadingQaMode: "auto",
+      ...autoSubmitPatch,
+    })
+    .where(and(eq(sessionsTable.id, sessionId), eq(sessionsTable.status, "active")))
+    .returning({ id: sessionsTable.id });
+
+  // Nothing written, so there is no auto-approval to audit or announce.
+  if (moved.length === 0) return null;
 
   await auditLog({
     event: "LOADING_QA_AUTO_APPROVED",
@@ -2111,6 +2105,12 @@ router.post("/sessions/:sessionId/submit-qa", requireRole("operator", "qa", "sup
 
     if (session.status === "active") {
       const next = await completeLoadingStage(sessionId, session, req.actor, req.ip);
+      if (next === null) {
+        // Moved on between the read above and the write (QA closed it, or another submit landed).
+        // Reporting "pending_qa" here would be a lie, and would notify QA about nothing.
+        res.status(409).json({ error: "This changeover has already moved on." });
+        return;
+      }
       if (next === "qa_confirmed") {
         // The gate is off — nothing is queued, so there is no "awaiting QA" warning to send.
         res.json({ sessionId, status: "qa_confirmed", loadingQaMode: "auto" });
@@ -2320,8 +2320,11 @@ router.post("/sessions/:sessionId/scans", scanLimiter, requireRole("operator", "
         const scanned = Number(scannedItems ?? 0);
         if (total > 0 && scanned >= total) {
           const next = await completeLoadingStage(sessionId, session, req.actor, req.ip);
-          session.status = next;
-          req.log.info({ sessionId, status: next }, "Legacy session auto-transitioned on load completion");
+          // null = it was no longer active, so nothing was written. Leave the in-memory copy alone.
+          if (next) {
+            session.status = next;
+            req.log.info({ sessionId, status: next }, "Legacy session auto-transitioned on load completion");
+          }
         }
       } catch (_e) {
         req.log.warn({ sessionId }, "Auto-transition check failed");
@@ -2679,8 +2682,10 @@ router.post("/sessions/:sessionId/scans", scanLimiter, requireRole("operator", "
         const scanned = Number(scannedItems ?? 0);
         if (total > 0 && scanned >= total) {
           const next = await completeLoadingStage(sessionId, session, req.actor, req.ip);
-          session.status = next;
-          req.log.info({ sessionId, status: next }, "Legacy session auto-transitioned on load completion (after-save)");
+          if (next) {
+            session.status = next;
+            req.log.info({ sessionId, status: next }, "Legacy session auto-transitioned on load completion (after-save)");
+          }
         }
       } catch (_e) {
         req.log.warn({ sessionId }, "After-save auto-transition check failed");
@@ -3253,7 +3258,7 @@ router.get("/sessions/:sessionId/summary", requireRole("operator", "qa", "superv
       (item) => !scannedFeederNumbers.has(normalizeFeederNumber(item.feederNumber))
     ).length;
 
-    const completionPercent = totalBomItems > 0 ? Math.round((okCount / totalBomItems) * 100) : 0;
+    const completionPercent = completionPercentFrom(totalBomItems, missingCount);
 
     const now = new Date();
     const start = new Date(session.startTime);
@@ -3610,6 +3615,16 @@ router.get("/sessions/:sessionId/report/pdf", requireRole("qa", "supervisor", "a
         `Generated  ${nowLabel}`,
         titleX, y + 49, { width: titleW, align: "left" }
       );
+
+      // Phase 1.4 — on paper, above the fold, in amber so it is not skimmed past. The wording is
+      // the server's own `summary.autoSubmitNote`, the same string the xlsx header and the on-screen
+      // badge use, so the three cannot drift apart. Absent entirely for a human submission.
+      if (summary.autoSubmitNote) {
+        doc.fillColor(C.AMBER_700).font("Helvetica-Bold").fontSize(6.5).text(
+          summary.autoSubmitNote.toUpperCase(),
+          titleX, y + 59, { width: titleW, align: "left" }
+        );
+      }
 
       // ─── Changeover ID box (top-right) — industrial, monospace, steel/amber accent
       const idBoxX = right - 168;
@@ -4248,6 +4263,9 @@ router.get("/sessions/:sessionId/report/xlsx", requireRole("operator", "qa", "su
       ["Rejected", summary.rejectCount],
       ["Missing", summary.missingCount],
       ["Completion %", summary.completionPercent],
+      // Phase 1.4. A SUMMARY row, not a per-row column — so it cannot repeat down the sheet, and it
+      // prints the server-rendered sentence rather than the renderer inventing its own wording.
+      ...(summary.autoSubmitNote ? ([["Auto-submitted", summary.autoSubmitNote]] as [string, unknown][]) : []),
       ["Total Production Quantity", s.totalProductionQuantity],
       ["Current Cycle Time (s)", s.currentCycleTime],
       ["Total Output Units", s.totalOutputUnits],

@@ -6,8 +6,7 @@ import { cva, type VariantProps } from "class-variance-authority"
 import { cn } from "@/lib/utils"
 
 const buttonVariants = cva(
-  "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0" +
-" hover-elevate active-elevate-2",
+  "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0",
   {
     variants: {
       variant: {
@@ -17,16 +16,24 @@ const buttonVariants = cva(
           "bg-destructive text-destructive-foreground shadow-sm border-destructive-border hover:bg-destructive/90",
         outline:
           "bg-white text-navy border-navy border-2 hover:bg-gray-50",
+        // Was byte-identical to `outline` above, so the two variants were
+        // indistinguishable and any intent behind `secondary` was lost. This is
+        // the shadcn meaning: a filled, lower-emphasis button on the muted
+        // surface. The ~15 call sites using it will look different.
         secondary:
-          "bg-white text-navy border-navy border-2 hover:bg-gray-50",
+          "bg-secondary text-secondary-foreground border border-transparent hover:bg-secondary/80",
         ghost: "border border-transparent hover:bg-accent hover:text-accent-foreground",
         link: "text-primary underline-offset-4 hover:underline",
       },
       size: {
-        default: "min-h-9 px-4 py-2",
-        sm: "min-h-8 rounded-md px-3 text-xs",
-        lg: "min-h-10 rounded-md px-8",
-        icon: "h-9 w-9",
+        // pointer-coarse: a mouse keeps the app's existing density, a touch
+        // device gets the 44px minimum. Keyed on pointer type rather than
+        // viewport width because the shop-floor tablet is ~1024px wide — a
+        // `md:` rule would shrink its controls instead, which is backwards.
+        default: "min-h-9 pointer-coarse:min-h-11 px-4 py-2",
+        sm: "min-h-8 pointer-coarse:min-h-11 rounded-md px-3 text-xs",
+        lg: "min-h-10 pointer-coarse:min-h-12 rounded-md px-8",
+        icon: "h-9 w-9 pointer-coarse:h-11 pointer-coarse:w-11",
       },
     },
     defaultVariants: {

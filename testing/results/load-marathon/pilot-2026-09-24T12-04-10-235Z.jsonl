@@ -1,0 +1,3 @@
+{"ts":"2026-09-24T12:04:15.356Z","run":"pilot-2026-09-24T12-04-10-235Z","seq":"login","kind":"op","step":"login_operator1","ok":true,"ms":4166}
+{"ts":"2026-09-24T12:04:19.765Z","run":"pilot-2026-09-24T12-04-10-235Z","seq":"login","kind":"qa","step":"login_qa1","ok":true,"ms":4405}
+{"ts":"2026-09-24T12:04:49.335Z","run":"pilot-2026-09-24T12-04-10-235Z","seq":1,"kind":"normal","step":"failed","ok":false,"error":"page.waitForURL: Timeout 20000ms exceeded.\n=========================== logs ===========================\nwaiting for navigation until \"commit\"\n============================================================"}

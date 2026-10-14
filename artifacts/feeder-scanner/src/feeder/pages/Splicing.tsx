@@ -16,6 +16,7 @@ import { AppLogo } from "@/components/AppLogo";
 import { HandoverModal } from "@/feeder/HandoverModal";
 import { DeviationModal } from "@/feeder/DeviationModal";
 import { normalizeFeederNumber } from "@/utils/feederNumber";
+import { matchesBomValue } from "@/utils/scanMatch";
 import { appConfig } from "@/lib/appConfig";
 import { parseSpoolLabel, type SpoolLabel } from "@/lib/spoolLabel";
 import { useAuth } from "@/context/auth-context";
@@ -174,7 +175,10 @@ function findMatch(subject: SpoolLabel, target: BomLine): MatchResult | null {
 
   for (const field of TARGET_FIELDS) {
     const expected = normalizeValue(target[field]);
-    if (expected && receivedValues.has(expected)) {
+    if (!expected) continue;
+    // Exact, or after stripping one configured vendor prefix/suffix (utils/scanMatch): the spool
+    // label may print `30PCQ05S8F5600T5E` for the BOM's `CQ05S8F5600T5E`.
+    if ([...receivedValues].some((received) => matchesBomValue(received, expected))) {
       return {
         field,
         label: FIELD_LABELS[field],

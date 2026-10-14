@@ -1,11 +1,15 @@
 import { Router, type IRouter, type Response } from "express";
 import { db } from "@workspace/db";
-import { bomsTable, bomItemsTable, changeoverSessionsTable, sessionsTable, lineMachinesTable, masterListsTable, approversTable } from "@workspace/db/schema";
-import { eq, and, sql, isNull, isNotNull } from "drizzle-orm";
+import { bomsTable, bomItemsTable, changeoverSessionsTable, sessionsTable, feederScansTable, scanRecordsTable, spliceRecordsTable, lineMachinesTable, masterListsTable, approversTable } from "@workspace/db/schema";
+import { eq, and, or, sql, isNull, isNotNull, inArray, notInArray } from "drizzle-orm";
 import { attachActor, requireRole, requireAuth, requireStepUp, type AuthRequest } from "../middleware/auth";
 import { bomCache, buildKey, getCached, invalidatePrefix, setCached } from "../lib/cache";
 import { auditLog } from "../lib/auditLogger";
 import { pushNotification } from "../lib/notify";
+import ExcelJS from "exceljs";
+import { normalizeFeederNumber } from "../lib/feederNumber";
+import { liveBomItemsWhere, TERMINAL_SESSION_STATUSES } from "../lib/bomSnapshot";
+import { diffBomItems, toDiffRow } from "../lib/bomReimport";
 
 const router: IRouter = Router();
 
@@ -34,27 +38,51 @@ async function assertBomEditable(bomId: number, res: Response): Promise<boolean>
 
 type CsvRow = string[];
 
-function parseCsvLine(line: string): CsvRow {
-  const result: string[] = [];
+/**
+ * Read a whole CSV document.
+ *
+ * WHY THE WHOLE STRING AT ONCE. This used to split on "\n" and then parse each line, which cannot
+ * represent a quoted field containing a newline. The customer's own header row carries two of them
+ * ("Make/\nSupplier 1"), so one header row became SEVEN, every MPN and Make column was dropped, and
+ * the eight data rows came back as twenty fragments. Silent, and invisible to any tidy test fixture:
+ * it made editing an MPN in that file a no-op, because the column was never read on either side.
+ *
+ * Quotes and commas therefore have to be tracked across the entire document, not per line.
+ */
+export function parseCsvRows(csv: string): CsvRow[] {
+  const text = csv.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  const rows: CsvRow[] = [];
+  let row: string[] = [];
   let current = "";
   let inQuotes = false;
 
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    const next = line[i + 1];
+  const endRow = () => {
+    row.push(current);
+    rows.push(row.map((cell) => cell.trim()));
+    row = [];
+    current = "";
+  };
+
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
 
     if (ch === '"') {
-      if (inQuotes && next === '"') {
+      if (inQuotes && text[i + 1] === '"') {
         current += '"';
-        i++;
+        i += 1;
       } else {
         inQuotes = !inQuotes;
       }
       continue;
     }
 
+    if (ch === "\n" && !inQuotes) {
+      endRow();
+      continue;
+    }
+
     if (ch === "," && !inQuotes) {
-      result.push(current);
+      row.push(current);
       current = "";
       continue;
     }
@@ -62,14 +90,10 @@ function parseCsvLine(line: string): CsvRow {
     current += ch;
   }
 
-  result.push(current);
-  return result.map((cell) => cell.trim());
-}
+  // No trailing row for a document that simply ends on a newline.
+  if (current !== "" || row.length > 0) endRow();
 
-function parseCsvRows(csv: string): CsvRow[] {
-  const normalized = csv.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-  const lines = normalized.split("\n");
-  return lines.map(parseCsvLine);
+  return rows;
 }
 
 function normalizeHeader(value: string): string {
@@ -80,8 +104,12 @@ function normalizeInternalPartNumber(value: string): string {
   return value.replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
 }
 
-function hasMeaningfulBomValue(value: string): boolean {
-  const normalized = value.trim().toUpperCase();
+// Tolerates nullish on purpose: the two request shapes disagree about whether absent columns are
+// present-but-empty (the sheet parsers emit every key) or missing entirely (a hand-written array,
+// or any future caller). `value.trim()` on undefined threw a TypeError, which surfaced as a 500 on
+// a request the API is supposed to reject with a 400.
+function hasMeaningfulBomValue(value: string | null | undefined): boolean {
+  const normalized = String(value ?? "").trim().toUpperCase();
   if (!normalized) return false;
   return normalized !== "N/A" && normalized !== "NA" && normalized !== "NULL" && normalized !== "NONE" && normalized !== "-";
 }
@@ -92,6 +120,11 @@ function hasMeaningfulBomValue(value: string): boolean {
 const MAX_BOM_QUANTITY = 9_999_999_999;
 
 const HEADER_ALIASES: Record<string, string[]> = {
+  // Feature 2.1: Sr No is mandatory. The alias list was missing entirely, so `headerIndex.srNo`
+  // at the CSV branch below was always undefined and every server-parsed row stored a blank
+  // sequence number. `normalizeHeader` already folds case, spaces and punctuation, so "Sr. No."
+  // and "S.No" both land on "srno" / "sno" as listed.
+  srNo: ["Sr No", "Sr. No.", "Sr No.", "S.No", "S. No.", "Serial No", "SL No", "Sr.No"],
   feederNumber: ["Feeder Number", "Feeder", "Feeder No", "Feeder No."],
   internalPartNumber: [
     "Internal Part Number",
@@ -110,6 +143,9 @@ const HEADER_ALIASES: Record<string, string[]> = {
   referenceLocation: ["Reference Location", "Location", "Reference Designator"],
   description: ["Description", "Desc"],
   packageDescription: ["Package/Description", "Package Description", "Package"],
+  // Also missing, and also read below — `headerIndex.values` was always undefined, so the Values
+  // column of every customer sheet was parsed into nothing. The real workbook has one.
+  values: ["Values", "Value"],
   make1: ["Make 1", "Supplier 1", "Make/Supplier 1"],
   mpn1: ["MPN 1", "Spool Part No. / MPN 1", "Part No 1"],
   make2: ["Make 2", "Supplier 2", "Make/Supplier 2"],
@@ -147,6 +183,463 @@ function buildHeaderIndex(headerRow: CsvRow): Partial<Record<keyof typeof HEADER
 function cell(row: CsvRow, index?: number): string {
   if (index === undefined || index < 0 || index >= row.length) return "";
   return (row[index] ?? "").trim();
+}
+
+/**
+ * Find the header row.
+ *
+ * The customer's own workbook is not a clean table: its first five rows are a title block
+ * ("BILL OF MATERIAL", "Format No.: RF/", "Rev No :- 00", "Rev Date : ...") and the real header
+ * only appears after them. Assuming row 0 was the header meant a raw customer file either failed
+ * outright or imported the title block as data.
+ *
+ * Scans the first 20 rows for the first one that names a column we recognise. Returns -1 when
+ * nothing is recognised, and the caller must then reject the file rather than guess (Feature 1.6).
+ */
+export function findHeaderRow(rows: CsvRow[]): number {
+  const limit = Math.min(rows.length, 20);
+  for (let i = 0; i < limit; i += 1) {
+    // Feeder Number is the one column every BOM has, so it is the signature of a real header row.
+    // Without that anchor a stray title-block cell reading "Description" could win instead.
+    if (buildHeaderIndex(rows[i] ?? []).feederNumber !== undefined) return i;
+  }
+  return -1;
+}
+
+export interface SrNoAssignment {
+  /** One sequence number per input row, aligned by index. */
+  srNumbers: string[];
+  /** True where the number was invented rather than read from the file. */
+  generated: boolean[];
+  /** Sequence numbers appearing more than once in the file, in first-seen order. */
+  duplicates: string[];
+}
+
+/**
+ * Feature 2.2/2.3 — give every row a Sr No.
+ *
+ * Blank numbers are filled by position, skipping any number the file already uses, so a
+ * half-numbered sheet does not collide with itself. Duplicates in the FILE are reported, not
+ * silently repaired: a colliding Sr No is a real signal about the customer's workbook, and
+ * renumbering is opt-in via `renumber`, which numbers everything 1..N in file order.
+ */
+export function assignSrNo(
+  raw: Array<string | null | undefined>,
+  renumber: boolean
+): SrNoAssignment {
+  const cleaned = raw.map((value) => String(value ?? "").trim());
+
+  if (renumber) {
+    return {
+      srNumbers: cleaned.map((_, i) => String(i + 1)),
+      generated: cleaned.map(() => true),
+      duplicates: [],
+    };
+  }
+
+  const counts = new Map<string, number>();
+  for (const value of cleaned) {
+    if (value) counts.set(value, (counts.get(value) ?? 0) + 1);
+  }
+  const duplicates = [...counts.entries()].filter(([, n]) => n > 1).map(([value]) => value);
+
+  const used = new Set(cleaned.filter(Boolean));
+  let next = 1;
+  const srNumbers = cleaned.map((value) => {
+    if (value) return value;
+    while (used.has(String(next))) next += 1;
+    const assigned = String(next);
+    used.add(assigned);
+    next += 1;
+    return assigned;
+  });
+
+  return { srNumbers, generated: cleaned.map((value) => !value), duplicates };
+}
+
+/**
+ * Turn a parsed sheet into BOM items using the detected header row.
+ *
+ * Shared by the CSV and .xlsx entry points so both accept the same columns and both apply the same
+ * header-row detection — the customer's title-blocked workbook behaves identically in either
+ * format.
+ */
+export function sheetRowsToItems(rows: CsvRow[]): {
+  items: Record<string, string>[];
+  /** Labels of trailing non-BOM rows that were dropped, for the caller to report. */
+  ignoredTrailing?: string[];
+  error?: string;
+} {
+  if (rows.length === 0) return { items: [], error: "The file is empty." };
+
+  const headerRow = findHeaderRow(rows);
+  if (headerRow === -1) {
+    return {
+      items: [],
+      error:
+        'No recognisable header row found. The file needs a row naming at least a "Feeder Number" column.',
+    };
+  }
+
+  const headerIndex = buildHeaderIndex(rows[headerRow] ?? []);
+  const headerSignature = (rows[headerRow] ?? []).map(normalizeHeader);
+
+  /**
+   * The customer's sheet repeats its header row (the sample workbook has it on two consecutive
+   * rows). Importing that repeat creates a feeder literally named "Feeder Number" and an item
+   * whose Sr No is "SR NO" — so a row that matches the header cell-for-cell is skipped.
+   */
+  const isRepeatedHeader = (row: CsvRow): boolean => {
+    let matched = 0;
+    for (let i = 0; i < headerSignature.length; i += 1) {
+      const expected = headerSignature[i];
+      const actual = normalizeHeader(String(row[i] ?? ""));
+      if (expected) {
+        if (actual !== expected) return false;
+        matched += 1;
+      } else if (actual) {
+        // A column the header left blank but this row fills is not a header repeat.
+        return false;
+      }
+    }
+    return matched > 0;
+  };
+
+  const items: Record<string, string>[] = [];
+
+  for (let i = headerRow + 1; i < rows.length; i += 1) {
+    const row = rows[i] ?? [];
+    if (row.every((value) => !String(value ?? "").trim())) continue;
+    if (isRepeatedHeader(row)) continue;
+
+    items.push({
+      feederNumber: cell(row, headerIndex.feederNumber),
+      srNo: cell(row, headerIndex.srNo),
+      internalPartNumber: cell(row, headerIndex.internalPartNumber),
+      requiredQty: cell(row, headerIndex.requiredQty),
+      referenceLocation: cell(row, headerIndex.referenceLocation),
+      description: cell(row, headerIndex.description),
+      values: cell(row, headerIndex.values),
+      packageDescription: cell(row, headerIndex.packageDescription),
+      make1: cell(row, headerIndex.make1),
+      mpn1: cell(row, headerIndex.mpn1),
+      make2: cell(row, headerIndex.make2),
+      mpn2: cell(row, headerIndex.mpn2),
+      make3: cell(row, headerIndex.make3),
+      mpn3: cell(row, headerIndex.mpn3),
+      make4: cell(row, headerIndex.make4),
+      mpn4: cell(row, headerIndex.mpn4),
+      make5: cell(row, headerIndex.make5),
+      mpn5: cell(row, headerIndex.mpn5),
+      make6: cell(row, headerIndex.make6),
+      mpn6: cell(row, headerIndex.mpn6),
+      make7: cell(row, headerIndex.make7),
+      mpn7: cell(row, headerIndex.mpn7),
+      make8: cell(row, headerIndex.make8),
+      mpn8: cell(row, headerIndex.mpn8),
+      remarks: cell(row, headerIndex.remarks),
+    });
+  }
+
+  if (items.length === 0) {
+    return { items: [], error: "The file has a header row but no data rows." };
+  }
+
+  // ---- The sign-off block at the foot of the sheet ----
+  //
+  // The customer's own sheet carries rows BELOW its last real line: a bare-PCB row and a sign-off
+  // block ("Sr.No. | Rev. No. | ...", "PREPARED BY- ..."). None of them is a BOM line — there is no
+  // feeder number to scan, store or report against — but all are non-blank, so importing them made
+  // the whole file refuse with "missing feeder number".
+  //
+  // Only TRAILING rows go: rows after the LAST row that names a feeder. A feeder-less row in the
+  // middle is a real defect in the sheet, and still refuses the file with it named — dropping it
+  // would silently renumber everything below it.
+  const lastFeeder = items.reduce((last, item, i) => (item.feederNumber ? i : last), -1);
+
+  // A sheet that never names a feeder is left whole, so it is refused row by row rather than
+  // silently emptied into "no data rows".
+  if (lastFeeder === -1) return { items, ignoredTrailing: [] };
+
+  return {
+    items: items.slice(0, lastFeeder + 1),
+    ignoredTrailing: items.slice(lastFeeder + 1).map(rowLabel),
+  };
+}
+
+/** A short identifying label for a dropped row: its first non-blank cell. */
+function rowLabel(row: Record<string, string>): string {
+  return Object.values(row).find((value) => value.trim())?.trim() ?? "(blank row)";
+}
+
+/**
+ * Read the first worksheet of an .xlsx workbook into a string matrix.
+ *
+ * ExcelJS cannot read the legacy binary .xls format, so that one is refused with a message that
+ * says what to do rather than a stack trace. Formula cells report their cached result, which is
+ * what the customer's sheet actually displays.
+ */
+export async function parseBomWorkbook(buffer: Buffer): Promise<CsvRow[]> {
+  const workbook = new ExcelJS.Workbook();
+
+  try {
+    await workbook.xlsx.load(buffer as unknown as ExcelJS.Buffer);
+  } catch {
+    throw new Error(
+      "That file could not be read as .xlsx. The legacy .xls format is not supported — open it in Excel and save it as .xlsx or .csv.",
+    );
+  }
+
+  const sheet = workbook.worksheets[0];
+  if (!sheet) throw new Error("The workbook has no worksheets.");
+
+  const rows: CsvRow[] = [];
+  sheet.eachRow({ includeEmpty: true }, (row) => {
+    const values: string[] = [];
+    row.eachCell({ includeEmpty: true }, (c) => {
+      const value = c.value;
+      if (value == null) {
+        values.push("");
+      } else if (typeof value === "object" && "result" in value) {
+        const result = (value as { result?: unknown }).result;
+        values.push(result == null ? "" : String(result).trim());
+      } else if (typeof value === "object" && "text" in value) {
+        values.push(String((value as { text?: unknown }).text ?? "").trim());
+      } else {
+        values.push(String(value).trim());
+      }
+    });
+    rows.push(values);
+  });
+
+  return rows;
+}
+
+/**
+ * Resolve the accepted request shapes into BOM items.
+ *
+ * Shared by import and re-import so both accept the same inputs and report the same parse errors.
+ * Returns `error` rather than sending a response, because the two routes answer differently.
+ *
+ * A BARE ARRAY is how the import wizard has always posted, and it is kept working — but an array
+ * cannot carry a second field, so it can never say `preview: false`. Re-import callers must send
+ * `{ items: [...], preview: ... }`; the array form previews only, which fails closed.
+ */
+async function readItemsFromRequest(
+  body: any
+): Promise<{ items: Record<string, string>[]; ignoredTrailing?: string[]; error?: string }> {
+  const candidate = Array.isArray(body) ? body : body?.items;
+  if (Array.isArray(candidate)) {
+    return { items: candidate.filter((item: any) => item && item.feederNumber) };
+  }
+
+  if (typeof body?.csv === "string") {
+    if (!body.csv.trim()) return { items: [], error: "csv is required" };
+    return sheetRowsToItems(parseCsvRows(body.csv));
+  }
+
+  if (typeof body?.fileBase64 === "string") {
+    // ExcelJS needs the bytes, so the browser sends base64 rather than us adding multipart
+    // parsing to this route.
+    const buffer = Buffer.from(body.fileBase64, "base64");
+    if (buffer.length === 0) return { items: [], error: "The uploaded file had no content" };
+    try {
+      return sheetRowsToItems(await parseBomWorkbook(buffer));
+    } catch (err) {
+      return { items: [], error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  return { items: [], error: "Expected an items array, csv, or fileBase64 field" };
+}
+
+/**
+ * Map one parsed row onto `bom_items` columns.
+ *
+ * Shared by import and re-import so the two cannot drift on where a parsed field lands — the
+ * exact class of bug this file has already been bitten by (`ucal_int_pn` vs
+ * `internal_part_number`). Returns an `error` instead of throwing, so the caller decides whether
+ * one bad row skips itself (import) or fails the whole batch (re-import).
+ */
+function toBomItemValues(
+  item: Record<string, string>,
+  bomId: number
+): { values: Record<string, unknown>; error?: string } {
+  const feederNumber = (item.feederNumber || "").trim();
+  if (!feederNumber) return { values: {}, error: "missing feeder number" };
+
+  const internalPartNumber = normalizeInternalPartNumber((item.internalPartNumber || "").trim());
+  const hasMpnData = [internalPartNumber, item.mpn1, item.mpn2, item.mpn3, item.mpn4, item.mpn5, item.mpn6, item.mpn7, item.mpn8].some(hasMeaningfulBomValue);
+  if (!hasMpnData) return { values: {}, error: `feeder "${feederNumber}" has no MPN/part number` };
+
+  // Validate the quantity BEFORE the insert. An unparseable value used to be silently stored as
+  // 1, and an oversized one overflowed numeric(12,2) and killed the whole batch.
+  const rawQty = String(item.requiredQty ?? "").trim();
+  const qty = rawQty === "" ? 1 : Number.parseInt(rawQty, 10);
+  if (!Number.isInteger(qty) || qty < 1 || qty > MAX_BOM_QUANTITY) {
+    return { values: {}, error: `feeder "${feederNumber}" has an invalid quantity "${rawQty}"` };
+  }
+
+  const fallbackPart = internalPartNumber || item.mpn1 || item.mpn2 || item.mpn3 || item.description || feederNumber;
+
+  return {
+    values: {
+      bomId,
+      feederNumber,
+      partNumber: fallbackPart,
+      itemName: fallbackPart,
+      srNo: item.srNo,
+      internalPartNumber,
+      requiredQty: item.requiredQty,
+      referenceLocation: item.referenceLocation,
+      description: item.description,
+      values: item.values,
+      packageDescription: item.packageDescription,
+      make1: item.make1,
+      mpn1: item.mpn1,
+      make2: item.make2,
+      mpn2: item.mpn2,
+      make3: item.make3,
+      mpn3: item.mpn3,
+      make4: item.make4,
+      mpn4: item.mpn4,
+      make5: item.make5,
+      mpn5: item.mpn5,
+      make6: item.make6,
+      mpn6: item.mpn6,
+      make7: item.make7,
+      mpn7: item.mpn7,
+      make8: item.make8,
+      mpn8: item.mpn8,
+      remarks: item.remarks,
+      quantity: qty,
+      location: item.referenceLocation,
+    },
+  };
+}
+
+/**
+ * Which sessions must stop a re-import of this BOM, and which merely deserve a warning.
+ *
+ * WHY THIS BLOCKS. A review found the re-import replaced a BOM's line items with no regard for who
+ * was still reading them. Sessions read the LIVE `bom_items` unless they are finished, so replacing
+ * them rewrites what those sessions report — and a scan already recorded can flip from verified to
+ * FAILED because the feeder it matched no longer exists. That is the operator's live screen, not a
+ * historical footnote.
+ *
+ * BOTH SESSION MODELS. `changeover_sessions` is the modern flow and `sessions` the legacy one; both
+ * carry a `bom_id`, and a BOM can have history in either. Checking one would leave the other
+ * unguarded.
+ *
+ * TERMINAL IS EXACTLY completed/cancelled. Deliberately NOT `TERMINAL_STATUSES` from
+ * routes/session-guards.ts, which also counts `incomplete` for the FIFO-close rule — that answers a
+ * different question (may the next changeover start) and must not be reused here. Note that a modern
+ * `changeover_sessions` row can never REACH completed or cancelled: nothing in the codebase sets
+ * either, so in practice every modern row blocks. That is the honest state of the flow, and the 409
+ * says so rather than pretending a release valve exists.
+ *
+ * A `warned` session is terminal but still reads live — a cancelled session always does (the report
+ * only honours a snapshot for `completed`), and a completed one does if its snapshot is missing.
+ * After the backfill that second case should be empty.
+ */
+async function findSessionsAffectingReimport(bomId: number): Promise<{
+  blocking: Array<{ id: string; status: string; model: "changeover" | "legacy" }>;
+  warned: Array<{ id: string; status: string; model: "legacy" }>;
+}> {
+  const [modern, legacyBlocking, legacyWarned] = await Promise.all([
+    db
+      .select({ id: changeoverSessionsTable.id, status: changeoverSessionsTable.status })
+      .from(changeoverSessionsTable)
+      .where(
+        and(
+          eq(changeoverSessionsTable.bomId, bomId),
+          notInArray(changeoverSessionsTable.status, [...TERMINAL_SESSION_STATUSES]),
+        ),
+      ),
+    db
+      .select({ id: sessionsTable.id, status: sessionsTable.status })
+      .from(sessionsTable)
+      .where(
+        and(
+          eq(sessionsTable.bomId, bomId),
+          notInArray(sessionsTable.status, [...TERMINAL_SESSION_STATUSES]),
+        ),
+      ),
+    db
+      .select({ id: sessionsTable.id, status: sessionsTable.status })
+      .from(sessionsTable)
+      .where(
+        and(
+          eq(sessionsTable.bomId, bomId),
+          or(
+            // Cancelled reads live whatever its snapshot says.
+            eq(sessionsTable.status, "cancelled"),
+            // Completed only reads its snapshot when it has one.
+            and(eq(sessionsTable.status, "completed"), isNull(sessionsTable.bomSnapshot)),
+          ),
+        ),
+      ),
+  ]);
+
+  return {
+    blocking: [
+      ...modern.map((row) => ({ id: String(row.id), status: String(row.status), model: "changeover" as const })),
+      ...legacyBlocking.map((row) => ({ id: String(row.id), status: String(row.status), model: "legacy" as const })),
+    ],
+    warned: legacyWarned.map((row) => ({
+      id: String(row.id),
+      status: String(row.status),
+      model: "legacy" as const,
+    })),
+  };
+}
+
+/**
+ * Which feeder numbers the BOM's recorded history still references that an incoming file no
+ * longer contains (Feature 1.5).
+ *
+ * Nothing is deleted or rewritten. There is no foreign key from history to `bom_items`, so there
+ * is nothing to "re-link" — scans are recorded against a feeder NUMBER and a session, and they
+ * survive a replace untouched. This is a report: how many feeders would be left with no BOM row
+ * behind them. Sessions also snapshot their BOM at close, so closed changeovers are unaffected
+ * either way.
+ */
+async function findOrphanedFeederNumbers(
+  bomId: number,
+  incoming: string[]
+): Promise<{ total: number; feeders: string[] }> {
+  const keep = new Set(incoming.map((value) => normalizeFeederNumber(value)).filter(Boolean));
+
+  const [modernSessions, legacySessions] = await Promise.all([
+    db.select({ id: changeoverSessionsTable.id }).from(changeoverSessionsTable).where(eq(changeoverSessionsTable.bomId, bomId)),
+    db.select({ id: sessionsTable.id }).from(sessionsTable).where(eq(sessionsTable.bomId, bomId)),
+  ]);
+
+  const modernIds = modernSessions.map((session) => session.id);
+  const legacyIds = legacySessions.map((session) => session.id);
+
+  // Both session models, because both are live: changeover_sessions is the modern flow and
+  // sessions is the legacy one, and history from either can point at this BOM.
+  const [scans, records, splices] = await Promise.all([
+    modernIds.length
+      ? db.selectDistinct({ feederNumber: feederScansTable.feederNumber }).from(feederScansTable).where(inArray(feederScansTable.sessionId, modernIds))
+      : Promise.resolve([]),
+    legacyIds.length
+      ? db.selectDistinct({ feederNumber: scanRecordsTable.feederNumber }).from(scanRecordsTable).where(inArray(scanRecordsTable.sessionId, legacyIds))
+      : Promise.resolve([]),
+    modernIds.length
+      ? db.selectDistinct({ feederNumber: spliceRecordsTable.feederNumber }).from(spliceRecordsTable).where(inArray(spliceRecordsTable.changeoverId, modernIds))
+      : Promise.resolve([]),
+  ]);
+
+  const orphaned = new Set<string>();
+  const historyRows: Array<{ feederNumber: string | null }> = [...scans, ...records, ...splices];
+  for (const row of historyRows) {
+    const feeder = normalizeFeederNumber(row.feederNumber);
+    if (feeder && !keep.has(feeder)) orphaned.add(feeder);
+  }
+
+  return { total: orphaned.size, feeders: [...orphaned] };
 }
 
 router.get("/bom", requireRole("operator", "qa", "supervisor", "admin"), async (req: AuthRequest, res) => {
@@ -344,6 +837,14 @@ router.post("/bom", requireRole("qa", "supervisor", "admin"), requireStepUp, asy
 router.get("/bom/:bomId", requireRole("operator", "qa", "supervisor", "admin"), async (req: AuthRequest, res) => {
   try {
     const bomId = Number(req.params.bomId);
+    // 2a-1 — a non-numeric id handed straight to a query against an integer column answered 500,
+    // an unhandled failure for what is plainly bad input. `Number.isInteger` rejects NaN, 12.5 and
+    // Infinity in one test; the `> 0` rejects 0 and negatives, which previously fell through to a
+    // confusing 404. /api/sessions has guarded this since it was written; this route never did.
+    if (!Number.isInteger(bomId) || bomId <= 0) {
+      res.status(400).json({ error: "Invalid BOM id" });
+      return;
+    }
     const role = req.actor?.role ?? "anon";
 
     const cacheKey = buildKey("bom", role, { kind: "item", id: bomId });
@@ -625,75 +1126,27 @@ router.post("/bom/:bomId/import", requireRole("qa", "supervisor", "admin"), requ
   try {
     const bomId = Number(req.params.bomId);
     if (!(await assertBomEditable(bomId, res))) return;
-    // Support both CSV string and JSON array of items from frontend
-    let items: any[] = [];
-    
-    if (Array.isArray(req.body)) {
-      // Frontend sends array of parsed items
-      items = req.body.filter((item: any) => item && item.feederNumber);
-    } else if (typeof req.body?.csv === "string") {
-      // Legacy: raw CSV string support
-      const csv = req.body.csv;
-      if (!csv.trim()) {
-        res.status(400).json({ error: "csv is required", imported: 0, skipped: 0, errors: ["Missing csv payload"] });
-        return;
-      }
-      const rows = parseCsvRows(csv);
-      if (rows.length < 2) {
-        res.status(400).json({ error: "CSV must contain at least header row", imported: 0, skipped: 0, errors: ["Insufficient rows"] });
-        return;
-      }
-      
-      const headerRow = rows[rows.length > 1 ? 1 : 0] ?? [];
-      const headerIndex = buildHeaderIndex(headerRow);
-      
-      if (headerIndex.feederNumber === undefined) {
-        res.status(400).json({ error: "Feeder Number column not found", imported: 0, skipped: 0, errors: ["Missing required column"] });
-        return;
-      }
-      
-      for (let i = (rows.length > 1 ? 2 : 1); i < rows.length; i++) {
-        const row = rows[i] ?? [];
-        const isBlankRow = row.every((value) => !String(value ?? "").trim());
-        if (isBlankRow) continue;
-        
-        items.push({
-          feederNumber: cell(row, headerIndex.feederNumber),
-          srNo: cell(row, headerIndex.srNo),
-          internalPartNumber: cell(row, headerIndex.internalPartNumber),
-          requiredQty: cell(row, headerIndex.requiredQty),
-          referenceLocation: cell(row, headerIndex.referenceLocation),
-          description: cell(row, headerIndex.description),
-          values: cell(row, headerIndex.values),
-          packageDescription: cell(row, headerIndex.packageDescription),
-          make1: cell(row, headerIndex.make1),
-          mpn1: cell(row, headerIndex.mpn1),
-          make2: cell(row, headerIndex.make2),
-          mpn2: cell(row, headerIndex.mpn2),
-          make3: cell(row, headerIndex.make3),
-          mpn3: cell(row, headerIndex.mpn3),
-          make4: cell(row, headerIndex.make4),
-          mpn4: cell(row, headerIndex.mpn4),
-          make5: cell(row, headerIndex.make5),
-          mpn5: cell(row, headerIndex.mpn5),
-          make6: cell(row, headerIndex.make6),
-          mpn6: cell(row, headerIndex.mpn6),
-          make7: cell(row, headerIndex.make7),
-          mpn7: cell(row, headerIndex.mpn7),
-          make8: cell(row, headerIndex.make8),
-          mpn8: cell(row, headerIndex.mpn8),
-          remarks: cell(row, headerIndex.remarks),
-        });
-      }
-    } else {
-      res.status(400).json({ error: "Invalid request format", imported: 0, skipped: 0, errors: ["Expected array or csv field"] });
+    // Three accepted shapes — the wizard's parsed array, a legacy raw CSV string, and an .xlsx
+    // workbook as base64 — resolved by the same reader the re-import route uses.
+    const parsed = await readItemsFromRequest(req.body);
+    if (parsed.error) {
+      res.status(400).json({ error: parsed.error, imported: 0, skipped: 0, errors: [parsed.error] });
       return;
     }
+    let items = parsed.items;
 
     if (!items.length) {
       res.status(400).json({ error: "No valid items to import", imported: 0, skipped: 0, errors: ["No items parsed"] });
       return;
     }
+
+    // Feature 2: every row carries a Sr No. Blank ones are generated in file order; duplicates in
+    // the file are reported rather than silently repaired unless renumbering was asked for.
+    const srNo = assignSrNo(
+      items.map((item) => item.srNo),
+      req.body?.renumberSrNo === true
+    );
+    items = items.map((item: Record<string, string>, i: number) => ({ ...item, srNo: srNo.srNumbers[i] }));
 
     const [bom] = await db.select({ id: bomsTable.id }).from(bomsTable).where(eq(bomsTable.id, bomId));
     if (!bom) {
@@ -709,27 +1162,12 @@ router.post("/bom/:bomId/import", requireRole("qa", "supervisor", "admin"), requ
     await db.transaction(async (tx) => {
       for (let i = 0; i < items.length; i++) {
         const item = items[i];
-        const feederNumber = (item.feederNumber || "").trim();
-        
-        if (!feederNumber) continue;
-        
-        const internalPartNumber = normalizeInternalPartNumber((item.internalPartNumber || "").trim());
-        const hasMpnData = [internalPartNumber, item.mpn1, item.mpn2, item.mpn3, item.mpn4, item.mpn5, item.mpn6, item.mpn7, item.mpn8].some(hasMeaningfulBomValue);
-        
-        if (!hasMpnData) {
-          errors.push(`Row ${i + 1}: feeder "${feederNumber}" has no MPN/part number`);
+        const mapped = toBomItemValues(item, bomId);
+        if (mapped.error) {
+          errors.push(`Row ${i + 1}: ${mapped.error}`);
           continue;
         }
-
-        // Validate the quantity BEFORE the insert. An unparseable value used to
-        // be silently stored as 1, and an oversized one overflowed numeric(12,2)
-        // and killed the batch. Neither is acceptable silently.
-        const rawQty = String(item.requiredQty ?? "").trim();
-        const qty = rawQty === "" ? 1 : Number.parseInt(rawQty, 10);
-        if (!Number.isInteger(qty) || qty < 1 || qty > MAX_BOM_QUANTITY) {
-          errors.push(`Row ${i + 1}: feeder "${feederNumber}" has an invalid quantity "${rawQty}"`);
-          continue;
-        }
+        const feederNumber = mapped.values.feederNumber as string;
 
         // Check for duplicates: same feederNumber + any matching MPN (BUG-17 fix)
         const existingItem = await tx
@@ -754,50 +1192,16 @@ router.post("/bom/:bomId/import", requireRole("qa", "supervisor", "admin"), requ
           continue;
         }
 
-        const fallbackPart = internalPartNumber || item.mpn1 || item.mpn2 || item.mpn3 || item.description || feederNumber;
-
-        // Savepoint per row. A bare try/catch was not enough: once any statement
-        // in a Postgres transaction fails the transaction is aborted, so the
-        // NEXT row's duplicate SELECT above threw 25P02 straight out of this
-        // callback and the whole import came back 500 with imported: 0. A nested
-        // tx.transaction() emits SAVEPOINT / ROLLBACK TO (drizzle node-postgres),
-        // so a bad row rolls back only itself and the rest still commit.
-        // ponytail: one savepoint round-trip per row — fine at 300, batch the
-        // rows into a single multi-VALUES insert if programs get much bigger.
+        // Savepoint per row. A bare try/catch was not enough: once any statement in a Postgres
+        // transaction fails the transaction is aborted, so the NEXT row's duplicate SELECT above
+        // threw 25P02 straight out of this callback and the whole import came back 500 with
+        // imported: 0. A nested tx.transaction() emits SAVEPOINT / ROLLBACK TO (drizzle
+        // node-postgres), so a bad row rolls back only itself and the rest still commit.
+        // ponytail: one savepoint round-trip per row — fine at 300, batch the rows into a single
+        // multi-VALUES insert if programs get much bigger.
         try {
           await tx.transaction(async (row) => {
-            await row.insert(bomItemsTable).values({
-              bomId,
-              feederNumber,
-              partNumber: fallbackPart,
-              itemName: fallbackPart,
-              srNo: item.srNo,
-              internalPartNumber,
-              requiredQty: item.requiredQty,
-              referenceLocation: item.referenceLocation,
-              description: item.description,
-              values: item.values,
-              packageDescription: item.packageDescription,
-              make1: item.make1,
-              mpn1: item.mpn1,
-              make2: item.make2,
-              mpn2: item.mpn2,
-              make3: item.make3,
-              mpn3: item.mpn3,
-              make4: item.make4,
-              mpn4: item.mpn4,
-              make5: item.make5,
-              mpn5: item.mpn5,
-              make6: item.make6,
-              mpn6: item.mpn6,
-              make7: item.make7,
-              mpn7: item.mpn7,
-              make8: item.make8,
-              mpn8: item.mpn8,
-              remarks: item.remarks,
-              quantity: qty,
-              location: item.referenceLocation,
-            });
+            await row.insert(bomItemsTable).values(mapped.values as any);
           });
           imported++;
         } catch (error) {
@@ -811,7 +1215,14 @@ router.post("/bom/:bomId/import", requireRole("qa", "supervisor", "admin"), requ
     if (imported > 0) {
       await auditLog({ event: "BOM_IMPORTED", operatorId: req.actor?.id, detail: `BOM #${bomId}: imported ${imported} item(s)`, ip: req.ip });
     }
-    res.json({ imported, skipped: skipped.length, errors, skippedReasons: skipped });
+    res.json({
+      imported,
+      skipped: skipped.length,
+      errors,
+      skippedReasons: skipped,
+      srNoGenerated: srNo.generated.filter(Boolean).length,
+      srNoDuplicates: srNo.duplicates,
+    });
   } catch (err) {
     req.log.error(err);
     res.status(500).json({ error: "Failed to import items", imported: 0, skipped: 0, errors: ["Internal server error"] });
@@ -1062,5 +1473,182 @@ router.patch(
     }
   }
 );
+
+/**
+ * Re-import: replace this BOM's line items with an updated file, in place (Feature 1).
+ *
+ * The BOM's identity — id, name, project, created date — is kept. Its items are replaced and
+ * revision_number is bumped. The previous items are HARD-DELETED inside the transaction, by
+ * explicit decision, so they cannot be recovered afterwards: the BOM_REIMPORTED audit entry below
+ * is the only surviving record of what they were.
+ *
+ * `preview` defaults to TRUE. Everything before the transaction is a SELECT, so a caller that
+ * forgets the flag gets the diff and writes nothing, rather than silently replacing a BOM.
+ */
+router.post("/bom/:bomId/reimport", requireRole("qa", "supervisor", "admin"), requireStepUp, async (req: AuthRequest, res) => {
+  try {
+    const bomId = Number(req.params.bomId);
+    if (!Number.isInteger(bomId) || bomId <= 0) {
+      res.status(400).json({ error: "Invalid BOM id" });
+      return;
+    }
+    // A locked or held revision must be released before its contents can change.
+    if (!(await assertBomEditable(bomId, res))) return;
+
+    const [bom] = await db.select().from(bomsTable).where(eq(bomsTable.id, bomId));
+    if (!bom) {
+      res.status(404).json({ error: "BOM not found" });
+      return;
+    }
+
+    const parsed = await readItemsFromRequest(req.body);
+    if (parsed.error) {
+      res.status(400).json({ error: parsed.error });
+      return;
+    }
+    if (!parsed.items.length) {
+      res.status(400).json({ error: "The file contained no usable rows." });
+      return;
+    }
+
+    const srNo = assignSrNo(parsed.items.map((item) => item.srNo), req.body?.renumberSrNo === true);
+    // Annotated: spreading a Record into an object literal drops its index signature, which would
+    // hide every other column from the rest of this handler.
+    const incoming: Record<string, string>[] = parsed.items.map((item, i) => ({
+      ...item,
+      srNo: srNo.srNumbers[i],
+    }));
+
+    // Map and validate EVERY row before touching anything. A re-import is a replace, and a
+    // half-applied one would be worse than a refusal — so one bad row fails the whole batch, which
+    // is the opposite of what the ordinary import does (and deliberately so).
+    const mapped: Record<string, unknown>[] = [];
+    const rowErrors: string[] = [];
+    for (let i = 0; i < incoming.length; i += 1) {
+      const result = toBomItemValues(incoming[i], bomId);
+      if (result.error) rowErrors.push(`Row ${i + 1}: ${result.error}`);
+      else mapped.push(result.values);
+    }
+    if (rowErrors.length > 0) {
+      res.status(400).json({ error: "The file has invalid rows.", errors: rowErrors });
+      return;
+    }
+
+    const currentItems = await db.select().from(bomItemsTable).where(liveBomItemsWhere(bomId));
+    const diff = diffBomItems(
+      currentItems.map((row) => toDiffRow(row as unknown as Record<string, unknown>)),
+      mapped.map((row) => toDiffRow(row)),
+    );
+    const orphans = await findOrphanedFeederNumbers(bomId, incoming.map((item) => item.feederNumber));
+    const affecting = await findSessionsAffectingReimport(bomId);
+
+    const currentRevision = bom.revisionNumber ?? 1;
+    const nextRevision = currentRevision + 1;
+
+    // REFUSE, not warn. A running session's report would be rewritten underneath it. The check runs
+    // before the preview too, so the caller learns about it without having to attempt a write.
+    // Fail-closed by construction: if the query throws, the outer catch answers 500 and nothing is
+    // written, so a failed safety check can never be mistaken for a clean one.
+    if (affecting.blocking.length > 0) {
+      const names = affecting.blocking.map((s) => `${s.id} (${s.status})`).join(", ");
+      res.status(409).json({
+        error:
+          `This BOM is in use by ${affecting.blocking.length} unfinished session(s): ${names}. ` +
+          `Their reports read the live BOM, so replacing it would change what they show — including ` +
+          `scans already recorded. A changeover session cannot be closed or cancelled from the app, ` +
+          `so contact the developer to resolve these before re-importing.`,
+        blockingSessions: affecting.blocking,
+      });
+      return;
+    }
+
+    if (req.body?.preview !== false) {
+      res.json({
+        preview: true,
+        bomId,
+        bomName: bom.name,
+        currentRevision,
+        nextRevision,
+        oldCount: currentItems.length,
+        newCount: mapped.length,
+        added: diff.added.map((row) => ({ srNo: row.srNo, feederNumber: row.feederNumber })),
+        removed: diff.removed.map((row) => ({ srNo: row.srNo, feederNumber: row.feederNumber })),
+        changed: diff.changed,
+        unchanged: diff.unchanged,
+        duplicateFeeders: diff.duplicates,
+        srNoGenerated: srNo.generated.filter(Boolean).length,
+        srNoDuplicates: srNo.duplicates,
+        ignoredTrailing: parsed.ignoredTrailing ?? [],
+        orphanedHistory: orphans,
+        warnedSessions: affecting.warned,
+        irreversible: true,
+        irreversibleNote:
+          "Confirming replaces this BOM's line items permanently. The current rows are deleted, not moved to Trash.",
+      });
+      return;
+    }
+
+    // Re-check inside the write path rather than trusting the preview's earlier answer: a session
+    // can start between the two requests, and the one that matters is the state at the moment the
+    // rows are actually replaced.
+    if ((await findSessionsAffectingReimport(bomId)).blocking.length > 0) {
+      res.status(409).json({
+        error:
+          "A session started using this BOM while the re-import was being prepared. Retry once it is finished.",
+      });
+      return;
+    }
+
+    await db.transaction(async (tx) => {
+      // Live rows only, so anything already parked in this BOM's Trash stays there.
+      await tx.delete(bomItemsTable).where(liveBomItemsWhere(bomId));
+      await tx.insert(bomItemsTable).values(mapped as any);
+      await tx
+        .update(bomsTable)
+        .set({ updatedAt: new Date(), revisionNumber: nextRevision })
+        .where(eq(bomsTable.id, bomId));
+    });
+
+    invalidateBomCache();
+
+    await auditLog({
+      event: "BOM_REIMPORTED",
+      operatorId: req.actor?.id,
+      detail:
+        `BOM #${bomId}: re-imported — revision ${currentRevision} -> ${nextRevision}, ` +
+        `${currentItems.length} item(s) replaced by ${mapped.length} ` +
+        `(added ${diff.added.length}, removed ${diff.removed.length}, changed ${diff.changed.length})`,
+      ip: req.ip,
+    });
+
+    await pushNotification({
+      type: "warning",
+      message: `BOM replaced: ${bom.name}`,
+      detail: `revision ${currentRevision} -> ${nextRevision} by ${req.actor?.username ?? "system"}`,
+      entityId: String(bomId),
+      createdBy: req.actor?.username,
+      eventClass: "bom",
+      targetRole: "qa",
+      relatedEntityType: "bom",
+      relatedEntityId: String(bomId),
+      createdByUserId: req.actor?.id,
+    });
+
+    res.json({
+      preview: false,
+      bomId,
+      revisionNumber: nextRevision,
+      replaced: currentItems.length,
+      imported: mapped.length,
+      added: diff.added.length,
+      removed: diff.removed.length,
+      changed: diff.changed.length,
+      orphanedHistory: orphans,
+    });
+  } catch (err) {
+    req.log.error(err);
+    res.status(500).json({ error: "Failed to re-import the BOM" });
+  }
+});
 
 export default router;

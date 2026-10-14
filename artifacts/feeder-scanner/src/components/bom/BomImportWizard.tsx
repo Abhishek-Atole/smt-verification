@@ -81,9 +81,14 @@ export function BomImportWizard({ onSuccess }: { onSuccess: (bomId?: number) => 
   })();
   const [csvData, setCsvData] = useState<any[]>([]);
   const [fileName, setFileName] = useState("");
+  // A .xlsx cannot be parsed in the browser without another dependency, so it is sent to the
+  // server as base64 and parsed there with the SAME parser the re-import path uses. When this is
+  // set the client-side preview is empty by design — see the note in step 3.
+  const [serverFile, setServerFile] = useState<{ fileName: string; fileBase64: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isImporting, setIsImporting] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const hasSource = csvData.length > 0 || serverFile !== null;
   const previewRows = csvData;
   const validationIssues = csvData
     .map((row, index) => ({
@@ -103,6 +108,23 @@ export function BomImportWizard({ onSuccess }: { onSuccess: (bomId?: number) => 
     if (!file) return;
 
     setFileName(file.name);
+
+    if (!file.name.toLowerCase().endsWith(".csv")) {
+      // .xlsx: hand the bytes to the server, which parses them with the same reader re-import uses.
+      setCsvData([]);
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = String(reader.result ?? "");
+        const comma = result.indexOf(",");
+        setServerFile({ fileName: file.name, fileBase64: comma === -1 ? result : result.slice(comma + 1) });
+        toast({ title: "Workbook loaded", description: `${file.name} will be parsed when you import.` });
+      };
+      reader.onerror = () => toast({ title: "Error", description: "Could not read that file", variant: "destructive" });
+      reader.readAsDataURL(file);
+      return;
+    }
+
+    setServerFile(null);
     Papa.parse(file, {
       header: true,
       skipEmptyLines: true,
@@ -213,16 +235,16 @@ export function BomImportWizard({ onSuccess }: { onSuccess: (bomId?: number) => 
 
   // Validate up front, then require password confirmation before importing.
   const requestImport = () => {
-    if (!bomData.name.trim() || !bomData.version.trim() || csvData.length === 0) {
-      toast({ title: "Error", description: "Please complete all fields and upload a CSV file", variant: "destructive" });
+    if (!bomData.name.trim() || !bomData.version.trim() || !hasSource) {
+      toast({ title: "Error", description: "Please complete all fields and upload a file", variant: "destructive" });
       return;
     }
     setConfirmOpen(true);
   };
 
   const handleImport = async () => {
-    if (!bomData.name.trim() || !bomData.version.trim() || csvData.length === 0) {
-      toast({ title: "Error", description: "Please complete all fields and upload a CSV file", variant: "destructive" });
+    if (!bomData.name.trim() || !bomData.version.trim() || !hasSource) {
+      toast({ title: "Error", description: "Please complete all fields and upload a file", variant: "destructive" });
       return;
     }
 
@@ -280,10 +302,12 @@ export function BomImportWizard({ onSuccess }: { onSuccess: (bomId?: number) => 
         remarks: readCell(row, ["Remarks", "Remark", "Comments"]),
       }));
 
+      // The server accepts the mapped array or the workbook itself; either way it applies the same
+      // header detection, column mapping and Sr No rules.
       const itemsResponse = await fetch(`/api/bom/${createdBom.id}/import`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(items),
+        body: JSON.stringify(serverFile ?? items),
       });
 
       if (!itemsResponse.ok) {
@@ -300,7 +324,18 @@ export function BomImportWizard({ onSuccess }: { onSuccess: (bomId?: number) => 
       }
       const importResult = await itemsResponse.json();
 
-      toast({ title: "Success", description: `BOM "${bomData.name}" imported with ${importResult.imported} items${importResult.errors.length > 0 ? ` (${importResult.errors.length} skipped)` : ""}` });
+      const srNotes: string[] = [];
+      if (importResult.srNoGenerated > 0) srNotes.push(`${importResult.srNoGenerated} Sr No generated`);
+      if (Array.isArray(importResult.srNoDuplicates) && importResult.srNoDuplicates.length > 0) {
+        srNotes.push(`duplicate Sr No: ${importResult.srNoDuplicates.join(", ")}`);
+      }
+      toast({
+        title: "Success",
+        description:
+          `BOM "${bomData.name}" imported with ${importResult.imported} items` +
+          (importResult.errors.length > 0 ? ` (${importResult.errors.length} skipped)` : "") +
+          (srNotes.length > 0 ? ` — ${srNotes.join("; ")}` : ""),
+      });
       onSuccess(createdBom.id);
     } catch (error) {
       // The header is created before the items, so a failed item import used to
@@ -479,6 +514,7 @@ export function BomImportWizard({ onSuccess }: { onSuccess: (bomId?: number) => 
                 <div className="font-semibold text-blue-900">CSV Format Guide</div>
                 <div className="text-sm text-blue-800">
                   Required column: Feeder Number. All other columns (including MPN 1) are optional.
+                  A workbook (.xlsx) is parsed on the server; a CSV is previewed here first.
                 </div>
               </div>
             </div>
@@ -499,11 +535,11 @@ export function BomImportWizard({ onSuccess }: { onSuccess: (bomId?: number) => 
           >
             <Upload className="w-12 h-12 text-gray-400 mx-auto mb-3" />
             <div className="font-semibold text-gray-700">Click to select or drag & drop</div>
-            <div className="text-sm text-gray-600">CSV file format only</div>
+            <div className="text-sm text-gray-600">.xlsx or .csv</div>
             <input
               ref={fileInputRef}
               type="file"
-              accept=".csv"
+              accept=".xlsx,.csv"
               onChange={handleFileUpload}
               className="hidden"
             />
@@ -512,7 +548,9 @@ export function BomImportWizard({ onSuccess }: { onSuccess: (bomId?: number) => 
           {fileName && (
             <div className="bg-green-50 border border-green-200 p-3 rounded-lg">
               <div className="font-semibold text-green-900">✓ File uploaded: {fileName}</div>
-              <div className="text-sm text-green-800">{csvData.length} items ready</div>
+              <div className="text-sm text-green-800">
+                {serverFile ? "Workbook ready — parsed on the server" : `${csvData.length} items ready`}
+              </div>
             </div>
           )}
 
@@ -554,7 +592,7 @@ export function BomImportWizard({ onSuccess }: { onSuccess: (bomId?: number) => 
             <Button
               className="bg-white text-navy border-navy border-2 hover:bg-gray-50 font-semibold shadow-md hover:shadow-lg transition-all duration-200 px-5 py-2.5"
               onClick={() => setStep(3)}
-              disabled={csvData.length === 0}
+              disabled={!hasSource}
             >
               Next: Review & Import
             </Button>
@@ -586,10 +624,20 @@ export function BomImportWizard({ onSuccess }: { onSuccess: (bomId?: number) => 
 
           <div className="border-t pt-4">
             <div className="font-semibold text-gray-700 mb-2">Components Summary</div>
-            <div className="bg-blue-50 border border-blue-200 rounded-lg p-4">
-              <div className="text-2xl font-bold text-navy mb-1">{csvData.length}</div>
-              <div className="text-sm text-gray-600">Components will be imported</div>
-            </div>
+            {serverFile ? (
+              <div className="bg-blue-50 border border-blue-200 rounded-lg p-4">
+                <div className="font-semibold text-blue-900">{serverFile.fileName}</div>
+                <div className="text-sm text-blue-800">
+                  Parsed on the server when you import. The row count, any skipped rows, and whether
+                  Sr Nos had to be generated are reported straight afterwards.
+                </div>
+              </div>
+            ) : (
+              <div className="bg-blue-50 border border-blue-200 rounded-lg p-4">
+                <div className="text-2xl font-bold text-navy mb-1">{csvData.length}</div>
+                <div className="text-sm text-gray-600">Components will be imported</div>
+              </div>
+            )}
           </div>
 
           <div className="grid gap-6 lg:grid-cols-2">

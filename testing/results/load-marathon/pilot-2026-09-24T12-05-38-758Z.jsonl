@@ -1,0 +1,6 @@
+{"ts":"2026-09-24T12:05:43.986Z","run":"pilot-2026-09-24T12-05-38-758Z","seq":"login","kind":"op","step":"login_operator1","ok":true,"ms":4263}
+{"ts":"2026-09-24T12:05:48.278Z","run":"pilot-2026-09-24T12-05-38-758Z","seq":"login","kind":"qa","step":"login_qa1","ok":true,"ms":4291}
+{"ts":"2026-09-24T12:05:57.608Z","run":"pilot-2026-09-24T12-05-38-758Z","seq":1,"kind":"normal","step":"created","ok":true,"ms":9329,"sessionId":1112,"note":"line=Line - 01 machine=YSM-20R bom=D104"}
+{"ts":"2026-09-24T12:06:01.705Z","run":"pilot-2026-09-24T12-05-38-758Z","seq":1,"kind":"normal","step":"done_deleted","ok":true,"ms":4097,"sessionId":1112}
+{"ts":"2026-09-24T12:06:10.775Z","run":"pilot-2026-09-24T12-05-38-758Z","seq":2,"kind":"normal","step":"created","ok":true,"ms":9069,"sessionId":1113,"note":"line=Line - 01 machine=YSM-20R bom=D104"}
+{"ts":"2026-09-24T12:06:15.004Z","run":"pilot-2026-09-24T12-05-38-758Z","seq":2,"kind":"normal","step":"done_deleted","ok":true,"ms":4229,"sessionId":1113}

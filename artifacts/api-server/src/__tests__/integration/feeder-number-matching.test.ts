@@ -188,6 +188,54 @@ describe.runIf(runIntegration)("feeder-number formatting does not decide complet
     expect(res.status).toBe(200);
     expect(res.body.summary.missingCount).toBe(1);
   });
+
+  test("one feeder covering two BOM rows still reads 100% complete", async () => {
+    // Its own BOM and session: the tests above mutate every row of theirs, so this neither
+    // depends on nor disturbs that chain.
+    //
+    // A scan is per FEEDER; a BOM row is not — one feeder can carry two components. The old
+    // `okScans / bomRows` formula mixed those units and reported "50% complete" alongside
+    // "missing: 0" on the same report, two figures contradicting each other. This is the
+    // assertion that formula fails, and the reason completion is now derived from missingCount.
+    const [bom] = await db
+      .insert(bomsTable)
+      .values({ name: `fn-multi-${stamp}` })
+      .returning({ id: bomsTable.id });
+    createdBomIds.push(bom.id);
+    await db.insert(bomItemsTable).values([
+      { bomId: bom.id, srNo: "1", feederNumber: "MULTI-01", internalPartNumber: `IPN-M1-${stamp}`, quantity: 1 },
+      { bomId: bom.id, srNo: "2", feederNumber: "MULTI-01", internalPartNumber: `IPN-M2-${stamp}`, quantity: 1 },
+    ]);
+
+    const [multiSession] = await db
+      .insert(sessionsTable)
+      .values({
+        bomId: bom.id,
+        companyName: "FN Co",
+        panelName: `FN-MULTI-${stamp}`,
+        supervisorName: "FN Supervisor",
+        operatorName: "FN Operator",
+        shiftName: "A",
+        shiftDate: "2026-01-01",
+        status: "active",
+      })
+      .returning({ id: sessionsTable.id });
+    createdSessionIds.push(multiSession.id);
+    // ONE scan, because there is one feeder — and two BOM rows it has to satisfy.
+    await db.insert(scanRecordsTable).values({
+      sessionId: multiSession.id,
+      feederNumber: "MULTI-01",
+      status: "ok",
+    });
+
+    const res = await request(app)
+      .get(`/api/sessions/${multiSession.id}/report`)
+      .set("Cookie", supervisorCookie);
+
+    expect(res.status).toBe(200);
+    expect(res.body.summary.missingCount).toBe(0);
+    expect(res.body.summary.completionPercent).toBe(100);
+  });
 });
 
 test.skipIf(runIntegration)("feeder-number matching requires DATABASE_URL_TEST", () => {

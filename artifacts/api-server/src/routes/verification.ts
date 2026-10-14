@@ -25,6 +25,8 @@ import { findEarlierUnfinished } from "./session-guards";
 import { parsePagination, paginate } from "../lib/pagination";
 import { isUniqueViolation } from "../lib/dbErrors";
 import { normalizeFeederNumber, sqlFeederExpr } from "../lib/feederNumber";
+import { internalPartNumberCandidates, matchesBomValue } from "../lib/scanMatch";
+import { autoSubmitLabel } from "../lib/autoSubmitLabel";
 import {
   attachActor,
   requireOperatorSessionOwnership,
@@ -44,12 +46,17 @@ function toNumber(value: unknown): number {
 
 // `qa_name` means "the QA engineer on this changeover" — it is what the final report
 // prints under QA Engineer (the PDF approvals block and the XLSX "QA" row) and what the
-// on-screen report shows. Every QA confirmation route also admits supervisors and admins
-// (`requireRole("qa", "supervisor", "admin")`), and they used to stamp the ACTING user's
-// name into qa_name, so a supervisor's confirmation made the report show a supervisor as
-// the QA engineer. Only a QA login replaces the assigned QA; a supervisor's or admin's
-// confirmation keeps the QA chosen at creation and is recorded in the audit entry's
-// `verifiedBy` instead.
+// on-screen report shows. The QA DECISION routes are qa-only as of 2.2
+// (lock / unlock / manual-confirm / rescan / complete / mark-incomplete), matching the nav, which
+// has always shown the QA queue to qa alone, and matching the deviation decide routes, which were
+// already `requireRole("qa")`. Supervisors and admins keep READ access to the queue for oversight.
+//
+// They used to admit supervisors and admins, who stamped the ACTING user's name into qa_name — so a
+// supervisor's confirmation made the report show a supervisor as the QA engineer. That is why only a
+// QA login replaces the assigned QA and anyone else's confirmation keeps the QA chosen at creation,
+// recorded in the audit entry's `verifiedBy` instead. The non-QA arm of this function is now
+// unreachable from those routes; it is left in place because the function is a general helper and
+// removing it belongs to whoever next touches the call sites.
 function qaNamePatch(actor: { role: string; name: string }): { qaName?: string } {
   return actor.role === "qa" ? { qaName: actor.name } : {};
 }
@@ -445,9 +452,18 @@ router.get("/verification/sessions/active", requireAuth, async (req: AuthRequest
     }[] = [];
 
     // Legacy sessions carry the production/trial split. Operators see only their
-    // OWN production sessions — mirror requireLegacySessionOwnership (operator_name
-    // match OR co-ownership) and hide trial (skip-BOM) sessions, which are
+    // OWN production sessions — by the changeover_operators join, exactly as
+    // requireLegacySessionOwnership decides it — and trial (skip-BOM) sessions stay
     // supervisor/QA-only. supervisor/qa/admin see everything.
+    //
+    // 2.3 — the name arm is gone: this used to be `or(eq(operator_name, actor.name), <join>)`, and
+    // the comment claimed it mirrored requireLegacySessionOwnership. It did not; that guard dropped
+    // its own name arm and decides by the join alone. Because the arm was OR'd in, it could only
+    // ever WIDEN access — so an operator whose display name matched a colleague's saw that
+    // colleague's production sessions. Measured on the dev database: four duplicate-name groups
+    // (including two operators sharing "Suraj Gurav", and an operator sharing a name with a
+    // supervisor), while 28 of 59 sessions carry an operator_name that matches no user at all and
+    // 6 look like bare employee IDs — so the arm was both leaky and inert, depending on the row.
     const legacyConditions = [
       notInArray(sessionsTable.status, ["completed", "cancelled"]),
       isNull(sessionsTable.endTime),
@@ -455,21 +471,18 @@ router.get("/verification/sessions/active", requireAuth, async (req: AuthRequest
     ];
     if (isOperator) {
       legacyConditions.push(
-        or(
-          eq(sessionsTable.operatorName, actor.name),
-          inArray(
-            sessionsTable.id,
-            db
-              .select({ sessionId: changeoverOperatorsTable.sessionId })
-              .from(changeoverOperatorsTable)
-              .where(
-                and(
-                  eq(changeoverOperatorsTable.operatorId, actor.id),
-                  eq(changeoverOperatorsTable.status, "accepted"),
-                ),
+        inArray(
+          sessionsTable.id,
+          db
+            .select({ sessionId: changeoverOperatorsTable.sessionId })
+            .from(changeoverOperatorsTable)
+            .where(
+              and(
+                eq(changeoverOperatorsTable.operatorId, actor.id),
+                eq(changeoverOperatorsTable.status, "accepted"),
               ),
-          ),
-        )!,
+            ),
+        ),
         eq(sessionsTable.bomVerificationSkipped, false),
       );
     }
@@ -934,60 +947,31 @@ router.post("/verification/validate-mpn", attachActor, async (req: AuthRequest, 
       return;
     }
 
-    // STRICT EXACT MATCH — case-insensitive, trimmed
+    // Exact match, or a match after stripping one configured vendor prefix/suffix (lib/scanMatch).
+    // The scanned value still has to be the whole part number — never a substring of it.
     const scanned = scannedValue.toUpperCase();
-    const mpn1 = bomItem.mpn1?.trim().toUpperCase() ?? "";
-    const mpn2 = bomItem.mpn2?.trim().toUpperCase() ?? "";
-    const mpn3 = bomItem.mpn3?.trim().toUpperCase() ?? "";
-    const mpn4 = bomItem.mpn4?.trim().toUpperCase() ?? "";
-    const mpn5 = bomItem.mpn5?.trim().toUpperCase() ?? "";
-    const mpn6 = bomItem.mpn6?.trim().toUpperCase() ?? "";
-    const mpn7 = bomItem.mpn7?.trim().toUpperCase() ?? "";
-    const mpn8 = bomItem.mpn8?.trim().toUpperCase() ?? "";
+    const mpnValues = [bomItem.mpn1, bomItem.mpn2, bomItem.mpn3, bomItem.mpn4, bomItem.mpn5, bomItem.mpn6, bomItem.mpn7, bomItem.mpn8]
+      .map((value) => value?.trim().toUpperCase() ?? "");
+    const makeValues = [bomItem.make1, bomItem.make2, bomItem.make3, bomItem.make4, bomItem.make5, bomItem.make6, bomItem.make7, bomItem.make8]
+      .map((value) => value ?? null);
 
-    // Also check internal part number tokens
-    const internalTokens = (bomItem.internalPartNumber || "")
-      .split(/\s+/)
-      .map((t) => t.trim().toUpperCase())
-      .filter(Boolean);
+    // Also check the internal part number — the ONE tokenization, shared with every other path
+    // (lib/scanMatch). This used to split on whitespace only, so a scan of a token from a
+    // slash-separated internal P/N was refused here and accepted on the live changeover path.
+    const internalTokens = internalPartNumberCandidates(bomItem.internalPartNumber);
 
     let matchedField: string | null = null;
     let matchedMake: string | null = null;
     let isAlternate = false;
 
-    if (mpn1 && scanned === mpn1) {
-      matchedField = "mpn1";
-      matchedMake = bomItem.make1;
-      isAlternate = false;
-    } else if (mpn2 && scanned === mpn2) {
-      matchedField = "mpn2";
-      matchedMake = bomItem.make2;
-      isAlternate = true;
-    } else if (mpn3 && scanned === mpn3) {
-      matchedField = "mpn3";
-      matchedMake = bomItem.make3;
-      isAlternate = true;
-    } else if (mpn4 && scanned === mpn4) {
-      matchedField = "mpn4";
-      matchedMake = bomItem.make4;
-      isAlternate = true;
-    } else if (mpn5 && scanned === mpn5) {
-      matchedField = "mpn5";
-      matchedMake = bomItem.make5;
-      isAlternate = true;
-    } else if (mpn6 && scanned === mpn6) {
-      matchedField = "mpn6";
-      matchedMake = bomItem.make6;
-      isAlternate = true;
-    } else if (mpn7 && scanned === mpn7) {
-      matchedField = "mpn7";
-      matchedMake = bomItem.make7;
-      isAlternate = true;
-    } else if (mpn8 && scanned === mpn8) {
-      matchedField = "mpn8";
-      matchedMake = bomItem.make8;
-      isAlternate = true;
-    } else if (internalTokens.includes(scanned)) {
+    // MPN 1 first, then MPN 2..8 — the precedence this endpoint has always used.
+    const mpnIndex = mpnValues.findIndex((value) => value && matchesBomValue(scanned, value));
+
+    if (mpnIndex >= 0) {
+      matchedField = `mpn${mpnIndex + 1}`;
+      matchedMake = makeValues[mpnIndex];
+      isAlternate = mpnIndex !== 0;
+    } else if (internalTokens.some((token) => matchesBomValue(scanned, token))) {
       matchedField = "internalPartNumber";
       matchedMake = null;
       isAlternate = false;
@@ -997,12 +981,12 @@ router.post("/verification/validate-mpn", attachActor, async (req: AuthRequest, 
         valid: false,
         error: "MPN_MISMATCH",
         scanned: scannedValue,
-        expected: [mpn1, mpn2, mpn3, mpn4, mpn5, mpn6, mpn7, mpn8].filter(Boolean),
+        expected: mpnValues.filter(Boolean),
       });
     }
 
     // MATCH FOUND
-    const alternateCount = [mpn1, mpn2, mpn3, mpn4, mpn5, mpn6, mpn7, mpn8].filter(Boolean).length;
+    const alternateCount = mpnValues.filter(Boolean).length;
 
     res.json({
       valid: true,
@@ -1236,6 +1220,10 @@ router.get(
           bomId: changeoverSessionsTable.bomId,
           bomName: bomsTable.name,
           verificationMode: changeoverSessionsTable.verificationMode,
+          // Shape parity with the legacy branch. A modern changeover is never auto-submitted — the
+          // stale-session job only looks at `sessions` — so these are always null here.
+          autoSubmittedAt: sql<Date | null>`NULL`,
+          autoSubmittedMissingCount: sql<number | null>`NULL`,
         })
         .from(changeoverSessionsTable)
         .leftJoin(usersTable, eq(changeoverSessionsTable.operatorId, usersTable.id))
@@ -1262,6 +1250,10 @@ router.get(
           bomId: sessionsTable.bomId,
           bomName: bomsTable.name,
           verificationMode: sessionsTable.verificationMode,
+          // Phase 1.4 — only the legacy model can be auto-submitted; the stale-session job queries
+          // `sessions` alone, and the modern flow never reaches a terminal status anyway.
+          autoSubmittedAt: sessionsTable.autoSubmittedAt,
+          autoSubmittedMissingCount: sessionsTable.autoSubmittedMissingCount,
         })
         .from(sessionsTable)
         .leftJoin(bomsTable, eq(sessionsTable.bomId, bomsTable.id))
@@ -1456,6 +1448,22 @@ router.get(
           unverifiedSplices,
           hasPendingSplices: unverifiedSplices > 0,
           sortRank: statusRank[s.status] ?? 9,
+          // Phase 1.4. `null` means a human submitted it, which is the overwhelming majority — so
+          // the flag is a marker on the exception, not a field every row carries a value for.
+          // `missingCount` is frozen at auto-submit time and never recomputed: QA working this queue
+          // afterwards would drive a live count to zero and the badge would read as a clean submit.
+          autoSubmitted: (s as { autoSubmittedAt?: Date | null }).autoSubmittedAt
+            ? {
+                at: (s as { autoSubmittedAt: Date }).autoSubmittedAt,
+                missingCount: (s as { autoSubmittedMissingCount?: number | null })
+                  .autoSubmittedMissingCount ?? 0,
+                // The rendered sentence, so the client badge displays the server's wording rather
+                // than keeping a second copy of it that can drift from the report's.
+                label: autoSubmitLabel(
+                  (s as { autoSubmittedMissingCount?: number | null }).autoSubmittedMissingCount
+                ),
+              }
+            : null,
         };
       });
 
@@ -1464,7 +1472,12 @@ router.get(
         return new Date(b.startedAt).getTime() - new Date(a.startedAt).getTime();
       });
 
-      res.json(paginate(enriched, total, pg));
+      // Phase 1.4 — let QA pull up just the auto-submitted ones. Filtered AFTER the sort but BEFORE
+      // pagination, so the page size still means what it says.
+      const autoSubmittedOnly = String(req.query.autoSubmitted ?? "") === "true";
+      const rows = autoSubmittedOnly ? enriched.filter((row) => row.autoSubmitted !== null) : enriched;
+
+      res.json(paginate(rows, autoSubmittedOnly ? rows.length : total, pg));
     } catch (err) {
       req.log.error(err);
       res.status(500).json({ error: "Failed to load QA queue" });
@@ -1507,6 +1520,10 @@ router.get(
             bomId: sessionsTable.bomId,
             bomName: bomsTable.name,
             verificationMode: sessionsTable.verificationMode,
+            // Phase 1.4 — the changeover branch has no such columns, which is why the response
+            // field below is computed defensively rather than spread from the row.
+            autoSubmittedAt: sessionsTable.autoSubmittedAt,
+            autoSubmittedMissingCount: sessionsTable.autoSubmittedMissingCount,
           })
           .from(sessionsTable)
           .leftJoin(bomsTable, eq(sessionsTable.bomId, bomsTable.id))
@@ -1531,6 +1548,11 @@ router.get(
           bomId: legacySession.bomId,
           bomName: legacySession.bomName,
           verificationMode: legacySession.verificationMode,
+          // Phase 1.4 — carried through this reshaping literal, or the response field computed
+          // below reads undefined and the flag silently disappears. Only the legacy model can be
+          // auto-submitted at all.
+          autoSubmittedAt: legacySession.autoSubmittedAt ?? null,
+          autoSubmittedMissingCount: legacySession.autoSubmittedMissingCount ?? null,
         };
 
         const rawScans = await db
@@ -1716,7 +1738,21 @@ router.get(
         unverified: splices.filter((s) => !s.qaResult || s.qaResult === "pending").length,
       };
 
-      res.json({ session, scans: enrichedScans, splices, spliceStats });
+      // Phase 1.4 — null for a session a human submitted, so the UI renders nothing for the
+      // overwhelming majority. Computed from whichever branch supplied `session`, because only the
+      // legacy model can be auto-submitted at all.
+      const detailAutoSubmitted = (session as { autoSubmittedAt?: Date | null }).autoSubmittedAt
+        ? {
+            at: (session as { autoSubmittedAt: Date }).autoSubmittedAt,
+            missingCount:
+              (session as { autoSubmittedMissingCount?: number | null }).autoSubmittedMissingCount ?? 0,
+            label: autoSubmitLabel(
+              (session as { autoSubmittedMissingCount?: number | null }).autoSubmittedMissingCount
+            ),
+          }
+        : null;
+
+      res.json({ session, scans: enrichedScans, splices, spliceStats, autoSubmitted: detailAutoSubmitted });
     } catch (err) {
       req.log.error(err);
       res.status(500).json({ error: "Failed to load session detail" });
@@ -2153,44 +2189,24 @@ router.post(
         return;
       }
 
-      // Check MPN match (including alternates on mpn2/mpn3)
+      // Check MPN match (including alternates on mpn2..mpn8). A label carrying a configured
+      // vendor prefix matches here too (lib/scanMatch).
       const scanned = scannedValue.trim().toUpperCase();
-      const mpn1 = bomItem.mpn1?.trim().toUpperCase() ?? "";
-      const mpn2 = bomItem.mpn2?.trim().toUpperCase() ?? "";
-      const mpn3 = bomItem.mpn3?.trim().toUpperCase() ?? "";
-      const mpn4 = bomItem.mpn4?.trim().toUpperCase() ?? "";
-      const mpn5 = bomItem.mpn5?.trim().toUpperCase() ?? "";
-      const mpn6 = bomItem.mpn6?.trim().toUpperCase() ?? "";
-      const mpn7 = bomItem.mpn7?.trim().toUpperCase() ?? "";
-      const mpn8 = bomItem.mpn8?.trim().toUpperCase() ?? "";
+      const mpnValues = [bomItem.mpn1, bomItem.mpn2, bomItem.mpn3, bomItem.mpn4, bomItem.mpn5, bomItem.mpn6, bomItem.mpn7, bomItem.mpn8]
+        .map((value) => value?.trim().toUpperCase() ?? "");
 
       let qaResult: "pass" | "fail" | "alternate_accepted";
       let matchedField: string | null = null;
 
-      if (mpn1 && scanned === mpn1) {
+      // MPN 1 is a pass; MPN 2..8 are approved alternates.
+      const mpnIndex = mpnValues.findIndex((value) => value && matchesBomValue(scanned, value));
+
+      if (mpnIndex === 0) {
         qaResult = "pass";
         matchedField = "mpn1";
-      } else if (mpn2 && scanned === mpn2) {
+      } else if (mpnIndex > 0) {
         qaResult = "alternate_accepted";
-        matchedField = "mpn2";
-      } else if (mpn3 && scanned === mpn3) {
-        qaResult = "alternate_accepted";
-        matchedField = "mpn3";
-      } else if (mpn4 && scanned === mpn4) {
-        qaResult = "alternate_accepted";
-        matchedField = "mpn4";
-      } else if (mpn5 && scanned === mpn5) {
-        qaResult = "alternate_accepted";
-        matchedField = "mpn5";
-      } else if (mpn6 && scanned === mpn6) {
-        qaResult = "alternate_accepted";
-        matchedField = "mpn6";
-      } else if (mpn7 && scanned === mpn7) {
-        qaResult = "alternate_accepted";
-        matchedField = "mpn7";
-      } else if (mpn8 && scanned === mpn8) {
-        qaResult = "alternate_accepted";
-        matchedField = "mpn8";
+        matchedField = `mpn${mpnIndex + 1}`;
       } else if (bomItem.componentId) {
         // Check component_alternates table for approved substitutes
         const [{ count: altCount }] = await db

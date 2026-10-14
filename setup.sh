@@ -334,14 +334,24 @@ info "Ops migrations applied"
 # tables from the schema, but these scripts also add the pieces push does not
 # generate — the single-row CHECK on report_output_settings and its seed row, so
 # the settings endpoints never return null on a fresh install.
+#
+# This loop is also where a NEW add-* column migration must be listed. push is a DIFF against the
+# schema, and on a database with drift a non-interactive push (`< /dev/null`) is exactly where a
+# column silently does not get added — which is why `add-auto-submit-columns` is here. Miss it and
+# the API refuses to boot (lib/schemaGuard.ts) with the migration unrun: a hard outage rather than a
+# silent gap. scripts/package-release.sh now verifies this list against its keep-list.
+#
+# NOTE: install-local.sh and deploy-client.sh are NOT the shipped installers —
+# package-release.sh deletes both from the tarball. Wiring a migration into them does nothing for a
+# client deploy.
 sudo -u "$ORIG_USER" env APP_DIR="$APP_DIR" DATABASE_URL="$DATABASE_URL" bash <<'BOOTSTRAP'
 set -euo pipefail
 cd "$APP_DIR/lib/db"
-for s in create-reels-table add-report-archive-record create-report-output-settings-table; do
+for s in create-reels-table add-report-archive-record create-report-output-settings-table add-auto-submit-columns; do
   npx --no-install tsx "src/$s.ts"
 done
 BOOTSTRAP
-info "Table bootstraps applied (reels, report archive, report output settings)"
+info "Table bootstraps and column migrations applied (reels, report archive, report output settings, auto-submit columns)"
 
 # Seed users
 pnpm --filter @workspace/api-server run seed:users 2>&1 | grep -E "(created user|updated existing|Done)" || true

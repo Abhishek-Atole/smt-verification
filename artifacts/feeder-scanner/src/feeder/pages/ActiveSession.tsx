@@ -43,6 +43,7 @@ import { useNotificationStore } from "@/store/useNotificationStore";
 import type { FeederScan, SplicingRecord } from "@/types";
 import { AppLogo } from "@/components/AppLogo";
 import { buildCandidates, normalizeMpn } from "@/utils/mpnUtils";
+import { matchesBomValue } from "@/utils/scanMatch";
 import { compareBomOrder, pickNextLegacyFeeder } from "@/utils/bomOrder";
 import { normalizeFeederNumber, sameFeederNumber } from "@/utils/feederNumber";
 import { logger } from "@/lib/logger";
@@ -562,7 +563,6 @@ export default function SessionActive() {
   const upsertVerifiedFeeder = useVerificationStore((state) => state.upsertVerifiedFeeder);
   const verificationBomEntries = useVerificationStore((state) => state.bomEntries);
   const scannedFeeders = useVerificationStore((state) => state.scannedFeeders);
-  const verificationScans = useMemo(() => Array.from(scannedFeeders.values()), [scannedFeeders]);
   const verificationProgress = useMemo(() => {
     // After QA confirmation, loading verification is already complete — enable
     // splicing. Stays true through the splicing phase (active_splicing /
@@ -1186,7 +1186,7 @@ export default function SessionActive() {
     const normalizedValue = scannedValue.trim().toUpperCase();
     const matchedAlternative =
       bomEntry?.alternatives.find(
-        (alt) => alt.mpn.toUpperCase() === normalizedValue || alt.partId.toUpperCase() === normalizedValue,
+        (alt) => matchesBomValue(scannedValue, alt.mpn) || matchesBomValue(scannedValue, alt.partId),
       ) || {
         mpn: normalizedValue || (sourcePartNumber || feederId).trim().toUpperCase(),
         partId: normalizedValue || feederId,
@@ -1553,6 +1553,18 @@ export default function SessionActive() {
   const totalRequiredFeeders = verificationProgress.totalRequired;
   const allRequiredFeedersVerified = verificationProgress.isComplete;
 
+  // The loading interlock. END closes the changeover, so it stays inert until every
+  // required feeder is verified — otherwise an unfinished load is recorded as
+  // finished and its missing count is frozen into the report. Same signal, and the
+  // same disabled/opacity/tooltip treatment, as the SPLICING tab, so the two cannot
+  // disagree. Cancel remains the way out while END is locked.
+  //
+  // Free Scan Mode is exempt: it has no BOM, so `totalRequired` stays 0 and
+  // `isComplete` is false for ever — gating it would leave the operator with no way
+  // to finish, and the session's work stranded.
+  const canEndSession = allRequiredFeedersVerified || isFreeScan;
+  const feedersRemaining = Math.max(0, totalRequiredFeeders - requiredFeedsVerifiedCount);
+
   useEffect(() => {
     const s = String(session?.status);
     if (
@@ -1645,10 +1657,14 @@ export default function SessionActive() {
     }
   });
   
-  const okScans = verificationScans;
-
-  const uniqueOkScans = new Set(okScans.map((s) => s.feederId)).size;
-  const totalBomItems = bomDetail?.items.length || 0;
+  // Counted in FEEDERS, not BOM rows. A feeder can span several rows (multiple
+  // reference designators, or a primary plus alternates), so a row-based
+  // denominator can never reach 100% on such a BOM — and "END unlocks at 100%"
+  // would be unreachable. These are the same two numbers the END interlock and
+  // the SPLICING tab read, so the bar cannot disagree with what END does: when it
+  // reads 100%, the gate is open.
+  const bomProgressTotal = totalRequiredFeeders;
+  const bomProgressPercent = bomProgressTotal > 0 ? Math.round((requiredFeedsVerifiedCount / bomProgressTotal) * 100) : 0;
 
   const handleResetSessionState = async () => {
     // Call backend to delete scan records from database
@@ -1869,8 +1885,19 @@ export default function SessionActive() {
                 >
                   UNLOCK
                 </Button>
-                <Button variant="destructive" className="font-bold tracking-widest text-xs sm:text-sm py-1 sm:py-2 px-2 sm:px-4 h-auto" onClick={handleEndSession}>
+                <Button
+                  variant="destructive"
+                  className={`font-bold tracking-widest text-xs sm:text-sm py-1 sm:py-2 px-2 sm:px-4 h-auto ${
+                    !canEndSession ? "opacity-50 cursor-not-allowed" : ""
+                  }`}
+                  disabled={!canEndSession}
+                  title={!canEndSession ? "Complete all required feeder verification first" : ""}
+                  onClick={handleEndSession}
+                >
                   END
+                  {!canEndSession && feedersRemaining > 0 && (
+                    <span className="ml-2 text-xs font-medium">({feedersRemaining} remaining)</span>
+                  )}
                 </Button>
                 <Button
                   variant="outline"
@@ -1878,6 +1905,10 @@ export default function SessionActive() {
                   onClick={handleCancelSession}
                 >
                   <X className="w-3 h-3 sm:w-4 sm:h-4" />
+                  {/* While END is locked this is the only way out, so it stops being
+                      icon-only: an operator looking at a dead END needs to see what
+                      they can actually press. */}
+                  {!canEndSession && <span className="ml-2">CANCEL</span>}
                 </Button>
               </div>
             ) : isSpliceEligible ? (
@@ -2247,8 +2278,18 @@ export default function SessionActive() {
                   </div>
                   {scanStep === "spool" && !needsAlternateSelection && !pendingVerification && (
                     <div className="w-full space-y-1 sm:space-y-2">
-                      <div className="bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 p-1.5 sm:p-2 lg:p-3 rounded text-center">
-                        <p className="text-xs sm:text-sm text-muted-foreground line-clamp-2">Feeder <strong className="text-foreground font-mono">{pendingFeeder}</strong> selected</p>
+                      <div className="bg-slate-50 dark:bg-slate-900 border border-primary/40 p-2 sm:p-3 lg:p-4 rounded text-center">
+                        {/* The feeder number is the one thing the operator must confirm from a
+                            distance, so it carries the size — matching the PASS/FAIL banner
+                            below. The "selected" caption stays small: it is scaffolding, not
+                            the datum being read. Shown at both the MPN and LOT steps. */}
+                        <p className="text-xs sm:text-sm text-muted-foreground line-clamp-2">
+                          Feeder{" "}
+                          <strong className="block font-mono font-black text-foreground text-2xl sm:text-3xl lg:text-4xl tracking-wider mt-1">
+                            {pendingFeeder}
+                          </strong>
+                          selected
+                        </p>
                       </div>
                       
                       <div className="bg-blue-50 dark:bg-blue-900/30 border border-blue-300 dark:border-blue-700 p-2 sm:p-3 rounded-lg">
@@ -2267,8 +2308,18 @@ export default function SessionActive() {
                   )}
                   {scanStep === "lot" && !needsAlternateSelection && !pendingVerification && (
                     <div className="w-full space-y-1 sm:space-y-2">
-                      <div className="bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 p-1.5 sm:p-2 lg:p-3 rounded text-center">
-                        <p className="text-xs sm:text-sm text-muted-foreground line-clamp-2">Feeder <strong className="text-foreground font-mono">{pendingFeeder}</strong> selected</p>
+                      <div className="bg-slate-50 dark:bg-slate-900 border border-primary/40 p-2 sm:p-3 lg:p-4 rounded text-center">
+                        {/* The feeder number is the one thing the operator must confirm from a
+                            distance, so it carries the size — matching the PASS/FAIL banner
+                            below. The "selected" caption stays small: it is scaffolding, not
+                            the datum being read. Shown at both the MPN and LOT steps. */}
+                        <p className="text-xs sm:text-sm text-muted-foreground line-clamp-2">
+                          Feeder{" "}
+                          <strong className="block font-mono font-black text-foreground text-2xl sm:text-3xl lg:text-4xl tracking-wider mt-1">
+                            {pendingFeeder}
+                          </strong>
+                          selected
+                        </p>
                       </div>
 
                       <div className="bg-blue-50 dark:bg-blue-900/30 border border-blue-300 dark:border-blue-700 p-2 sm:p-3 rounded-lg">
@@ -2465,10 +2516,32 @@ export default function SessionActive() {
         {/* Right Panel: BOM Checklist - Hidden on mobile, shown on lg, hidden if free scan mode */}
         {!isFreeScan && (
           <div className="w-80 hidden lg:flex flex-col bg-card shrink-0 shadow-[-4px_0_15px_-5px_rgba(0,0,0,0.1)] z-10 border-l border-border overflow-hidden">
-            <div className="p-3 border-b border-border bg-secondary/30 flex justify-between items-center gap-2 shrink-0">
-              <h2 className="font-bold tracking-wider uppercase text-xs truncate">BOM</h2>
-              <div className="text-xs font-bold bg-background px-2 py-1 rounded-full border border-border shadow-sm shrink-0">
-                <span className="text-success">{uniqueOkScans}</span> / {totalBomItems}
+            <div className="p-3 border-b border-border bg-secondary/30 shrink-0">
+              <div className="flex justify-between items-center gap-2">
+                <h2 className="font-bold tracking-wider uppercase text-xs truncate">BOM</h2>
+                <div className="text-xs font-bold bg-background px-2 py-1 rounded-full border border-border shadow-sm shrink-0">
+                  <span className="text-success">{requiredFeedsVerifiedCount}</span> / {bomProgressTotal}
+                </div>
+              </div>
+
+              {/* Progress lives in the BOM panel header, not the page header and not the
+                  panel footer. The footer sat below the ScrollArea, so the page scrolling
+                  as one column pushed it off-screen — which was the original complaint. */}
+              <div className="mt-2.5">
+                <div className="flex justify-between items-baseline mb-1.5">
+                  <span className="text-[10px] font-bold tracking-widest text-muted-foreground">
+                    PROGRESS
+                  </span>
+                  <span className="font-mono text-base font-black text-primary">
+                    {bomProgressPercent}%
+                  </span>
+                </div>
+                <div className="h-2.5 bg-background rounded-full overflow-hidden shadow-inner">
+                  <div
+                    className="h-full bg-primary transition-all duration-500 ease-out"
+                    style={{ width: `${bomProgressPercent}%` }}
+                  />
+                </div>
               </div>
             </div>
 
@@ -2615,19 +2688,9 @@ export default function SessionActive() {
               </div>
             )}
 
-            {/* Progress bar */}
-            <div className="p-2 border-t border-border bg-background shrink-0">
-              <div className="flex justify-between text-xs font-bold mb-2 tracking-wider text-muted-foreground">
-                <span>PROGRESS</span>
-                <span className="text-foreground">{totalBomItems > 0 ? Math.round((uniqueOkScans / totalBomItems) * 100) : 0}%</span>
-              </div>
-              <div className="h-2 bg-secondary rounded-full overflow-hidden shadow-inner">
-                <div
-                  className="h-full bg-primary transition-all duration-500 ease-out"
-                  style={{ width: `${totalBomItems > 0 ? (uniqueOkScans / totalBomItems) * 100 : 0}%` }}
-                />
-              </div>
-            </div>
+            {/* The progress bar that used to sit here moved to a sticky bar under the
+                page header. Keeping both would show the same number twice, and this one
+                was below the fold (and hidden below lg) anyway. */}
           </div>
         )}
         </div>

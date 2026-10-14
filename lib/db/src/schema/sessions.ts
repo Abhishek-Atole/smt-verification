@@ -61,6 +61,14 @@ export const sessionsTable = pgTable("sessions", {
   productionCount: integer("production_count").default(0),
   verificationMode: text("verification_mode").notNull().default("AUTO"),
   status: text("status").notNull().default("active"),
+  // Phase 1.4 — set when the stale-session background job promotes this changeover to QA, so a
+  // session can never be promoted without the mark. NULL means a human submitted it (or it predates
+  // this column). Never cleared.
+  autoSubmittedAt: timestamp("auto_submitted_at"),
+  // How many feeders were missing AT THE MOMENT of auto-submission. A historical fact, never
+  // recomputed: QA working the queue afterwards would drive a live count to zero and make the flag
+  // read as a clean submission. NULL exactly when autoSubmittedAt is NULL.
+  autoSubmittedMissingCount: integer("auto_submitted_missing_count"),
   startTime: timestamp("start_time").defaultNow().notNull(),
   endTime: timestamp("end_time"),
   // Splicing 200% QA deadline. Stamped when the operator submits splicing to QA

@@ -243,3 +243,6 @@ graphify-out/
 
 # Local copies of client backups — kept off-repo on purpose
 backups/client-pre-upgrade-*/
+
+# Arena tournament scratch (local only)
+.arena/

@@ -191,7 +191,11 @@ describe.runIf(runIntegration)("operator my-work endpoints report only the calle
     expect(res.status).toBe(200);
     expect(res.body.dailyTrend).toHaveLength(7);
     const total = res.body.dailyTrend.reduce((n: number, d: { sessions: number }) => n + d.sessions, 0);
-    expect(total).toBe(1);
+    // Include the response in the failure message: this assertion silently depends on the
+    // DATABASE clock and the app process clock agreeing, so a bare "expected 0 to be 1" costs
+    // a bisect to interpret. (Measured once at 5h30m apart in a sandbox with a drifting clock —
+    // NOT a write/read timezone bug: `sessions.start_time` round-trips with a 0.0-minute delta.)
+    expect(total, `trend: ${JSON.stringify(res.body.dailyTrend)} stats: ${JSON.stringify(res.body.stats)}`).toBe(1);
     // accuracyRate is Alice's 1 ok / 1 reject — the trashed session's "ok" excluded.
     expect(res.body.stats.accuracyRate).toBe(50);
   });

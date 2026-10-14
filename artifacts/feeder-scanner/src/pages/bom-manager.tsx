@@ -13,8 +13,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Upload, Plus, Search, History, BadgeCheck } from "lucide-react";
+import { Upload, Plus, Search, History, BadgeCheck, ClipboardList, Pencil, Trash2 } from "lucide-react";
 import { BomCard } from "@/components/bom/BomCard";
+import { BomReimportDialog } from "@/components/bom/BomReimportDialog";
 import { BomImportWizard } from "@/components/bom/BomImportWizard";
 import { ManualEntryForm } from "@/components/bom/ManualEntryForm";
 import { PasswordConfirmModal } from "@/components/PasswordConfirmModal";
@@ -41,6 +42,10 @@ export default function BomManager() {
   const [pendingStatus, setPendingStatus] = useState<{ bom: any; status: "active" | "locked" | "hold" } | null>(null);
   const [trashedBoms, setTrashedBoms] = useState<any[]>([]);
   const [trashedLoading, setTrashedLoading] = useState(false);
+  // Feature 1: which BOM the re-import dialog is open for (null = closed).
+  const [reimportBom, setReimportBom] = useState<any>(null);
+
+  const handleReimportBom = useCallback((bom: any) => setReimportBom(bom), []);
 
   // Fetch deleted BOMs for trash section
   const fetchTrashedBoms = useCallback(async () => {
@@ -188,21 +193,21 @@ export default function BomManager() {
         <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
           <TabsList className="mb-6 flex gap-2 bg-transparent border-b border-gray-200 rounded-none p-0 h-auto">
             {[
-              { id: "list", label: "BOM List", icon: "📋" },
-              { id: "import", label: "Import BOM", icon: "⬆️" },
-              { id: "manual", label: "Manual Entry", icon: "✏️" },
-              { id: "trash", label: "Trash", icon: "🗑️" },
+              { id: "list", label: "BOM List", icon: ClipboardList },
+              { id: "import", label: "Import BOM", icon: Upload },
+              { id: "manual", label: "Manual Entry", icon: Pencil },
+              { id: "trash", label: "Trash", icon: Trash2 },
             ].map(tab => (
               <TabsTrigger
                 key={tab.id}
                 value={tab.id}
                 className={`px-6 py-3 rounded-t-lg font-semibold text-sm transition-all ${
                   activeTab === tab.id
-                    ? "bg-navy text-white border-b-2 border-navy"
+                    ? "data-[state=active]:bg-navy data-[state=active]:text-white border-b-2 border-navy"
                     : "bg-gray-100 text-gray-700 hover:bg-gray-200"
                 }`}
               >
-                {tab.icon} {tab.label}
+                <tab.icon className="w-4 h-4" /> {tab.label}
               </TabsTrigger>
             ))}
           </TabsList>
@@ -218,14 +223,14 @@ export default function BomManager() {
               <div className="flex gap-3">
                 <Button
                   onClick={() => setActiveTab("manual")}
-                  className="bg-navy hover:bg-blue-900 text-black hover:text-black flex items-center gap-2 shadow-md hover:shadow-xl transition-all duration-200 font-semibold px-5 py-2.5 hover:scale-105 hover:-translate-y-0.5"
+                  className="bg-navy hover:bg-blue-900 text-white hover:text-white flex items-center gap-2 shadow-md hover:shadow-xl transition-all duration-200 font-semibold px-5 py-2.5 hover:scale-105 hover:-translate-y-0.5"
                 >
                   <Plus className="w-5 h-5" /> Create Manual BOM
                 </Button>
                 <Button
                   onClick={() => setActiveTab("import")}
                   variant="outline"
-                  className="border-2 border-navy text-black hover:bg-navy hover:text-black flex items-center gap-2 shadow-sm hover:shadow-xl transition-all duration-200 font-semibold px-5 py-2.5 hover:scale-105 hover:-translate-y-0.5"
+                  className="border-2 border-navy text-navy hover:bg-navy hover:text-white flex items-center gap-2 shadow-sm hover:shadow-xl transition-all duration-200 font-semibold px-5 py-2.5 hover:scale-105 hover:-translate-y-0.5"
                 >
                   <Upload className="w-5 h-5" /> Import CSV
                 </Button>
@@ -277,6 +282,7 @@ export default function BomManager() {
                     bom={bom}
                     onDelete={handleDeleteBom}
                     onSetStatus={handleSetStatus}
+                    onReimport={handleReimportBom}
                   />
                 ))}
               </div>
@@ -447,6 +453,19 @@ export default function BomManager() {
         destructive
         onConfirmed={confirmHardDelete}
       />
+
+      {/* Feature 1: replace a BOM's line items from an updated file, in place. */}
+      {reimportBom && (
+        <BomReimportDialog
+          bomId={Number(reimportBom.id)}
+          bomName={reimportBom.name ?? "this BOM"}
+          open={reimportBom !== null}
+          onOpenChange={(next) => {
+            if (!next) setReimportBom(null);
+          }}
+          onSuccess={refetch}
+        />
+      )}
     </div>
   );
 }

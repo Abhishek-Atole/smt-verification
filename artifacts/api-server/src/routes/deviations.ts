@@ -1,10 +1,10 @@
 import express, { Router, type IRouter, type Response } from "express";
 import { db } from "@workspace/db";
 import { componentDeviationsTable, deviationAttachmentsTable, sessionsTable, bomItemsTable } from "@workspace/db/schema";
-import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, ilike, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import { normalizeFeederNumber, sqlFeederExpr } from "../lib/feederNumber";
 import { z } from "zod";
-import { attachActor, requireRole, type AuthRequest } from "../middleware/auth";
+import { attachActor, requireAuth, requireRole, type AuthRequest } from "../middleware/auth";
 import { auditLog } from "../lib/auditLogger";
 import { pushNotification } from "../lib/notify";
 import { logger } from "../lib/logger";
@@ -16,7 +16,10 @@ router.use(attachActor);
 // Deviation components: the BOM calls for one part and a different one is used, deliberately
 // and under approval. Raised per feeder scan — the operator hits the substitution at one
 // feeder and carries on — and the changeover cannot CLOSE while any deviation on it is
-// still pending (see requireNoPendingDeviations in routes/sessions.ts).
+// still pending. That gate is the inline `countPendingDeviations` check in the close path of
+// routes/sessions.ts (PATCH /sessions/:id), not a named middleware — an earlier version of
+// this comment pointed at a `requireNoPendingDeviations` that was never written under that
+// name, which cost a search.
 //
 // Deliberately NOT the BOM-verification bypass (an approval to skip BOM checking for a
 // whole changeover) and not qa_rejections (a QA refusing a scan). Those are untouched.
@@ -61,6 +64,12 @@ export async function countPendingDeviations(sessionId: number): Promise<number>
   return Number(row?.n ?? 0);
 }
 
+// Reading a deviation is qa + supervisor; DECIDING one is qa alone (see mayManage below).
+// A supervisor oversees the substitution record — what was swapped, by whom, and what was
+// written about it — without holding the quality gate itself. Defined once so the read and
+// write boundaries cannot drift apart.
+const mayRead = requireRole("qa", "supervisor");
+
 router.get("/sessions/:sessionId/deviations", async (req: AuthRequest, res: Response) => {
   const sessionId = Number(req.params.sessionId);
   if (!Number.isInteger(sessionId)) {
@@ -76,7 +85,7 @@ router.get("/sessions/:sessionId/deviations", async (req: AuthRequest, res: Resp
 });
 
 // QA queue: everything awaiting a decision, oldest first so nothing starves.
-router.get("/deviations/pending", requireRole("qa", "supervisor", "admin"), async (_req: AuthRequest, res: Response) => {
+router.get("/deviations/pending", mayRead, async (_req: AuthRequest, res: Response) => {
   const rows = await db
     .select({
       id: componentDeviationsTable.id,
@@ -100,7 +109,108 @@ router.get("/deviations/pending", requireRole("qa", "supervisor", "admin"), asyn
   res.json({ deviations: rows });
 });
 
-router.post("/sessions/:sessionId/deviations", async (req: AuthRequest, res: Response) => {
+// The register: every deviation, not only the ones awaiting a decision. `/deviations/pending`
+// stays the QA work queue (oldest first, nothing starves); this is the searchable record behind
+// the History tab and the exported register, newest first.
+//
+// `status` defaults to `pending` so a caller that omits it gets the queue's meaning rather than
+// the whole table — the History tab passes `all` explicitly.
+const listInput = z.object({
+  status: z.enum(["pending", "approved", "rejected", "all"]).default("pending"),
+  from: z.string().trim().optional(),
+  to: z.string().trim().optional(),
+  feeder: z.string().trim().optional(),
+  line: z.string().trim().optional(),
+  sessionId: z.coerce.number().int().positive().optional(),
+  q: z.string().trim().optional(),
+  limit: z.coerce.number().int().min(1).max(200).default(25),
+  offset: z.coerce.number().int().min(0).default(0),
+});
+
+router.get("/deviations", mayRead, async (req: AuthRequest, res: Response) => {
+  const parsed = listInput.safeParse(req.query);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Invalid filters", issues: parsed.error.issues });
+    return;
+  }
+  const { status, from, to, feeder, line, sessionId, q, limit, offset } = parsed.data;
+
+  const conditions: SQL[] = [];
+  if (status !== "all") conditions.push(eq(componentDeviationsTable.qaStatus, status));
+  if (sessionId !== undefined) conditions.push(eq(componentDeviationsTable.sessionId, sessionId));
+  // Date bounds are compared inside the DATABASE, and `to` covers the whole day. `raised_at` is a
+  // naive timestamp written with the DB's local wall clock, so handing Postgres a JS Date (UTC)
+  // compares two different clock domains — the same trap that once silenced the handover reminder.
+  if (from) conditions.push(sql`${componentDeviationsTable.raisedAt} >= ${from}::date`);
+  if (to) conditions.push(sql`${componentDeviationsTable.raisedAt} < (${to}::date + interval '1 day')`);
+  if (line) conditions.push(ilike(sessionsTable.lineName, `%${line}%`));
+  if (feeder) {
+    // Normalised on both sides. Comparing the raw column spelling is the bug sqlFeederExpr exists
+    // to prevent — "F01" and "f-01" are the same slot.
+    conditions.push(
+      sql`${sqlFeederExpr(componentDeviationsTable.feederNumber)} = ${normalizeFeederNumber(feeder)}`,
+    );
+  }
+  if (q) {
+    const like = `%${q}%`;
+    const search = or(
+      ilike(componentDeviationsTable.deviationComponent, like),
+      ilike(componentDeviationsTable.standardComponent, like),
+      ilike(componentDeviationsTable.reason, like),
+      ilike(componentDeviationsTable.referenceNumber, like),
+    );
+    if (search) conditions.push(search);
+  }
+  const where = conditions.length > 0 ? and(...conditions) : undefined;
+
+  const columns = {
+    id: componentDeviationsTable.id,
+    sessionId: componentDeviationsTable.sessionId,
+    feederNumber: componentDeviationsTable.feederNumber,
+    standardComponent: componentDeviationsTable.standardComponent,
+    deviationComponent: componentDeviationsTable.deviationComponent,
+    reason: componentDeviationsTable.reason,
+    remarks: componentDeviationsTable.remarks,
+    referenceNumber: componentDeviationsTable.referenceNumber,
+    raisedByName: componentDeviationsTable.raisedByName,
+    raisedAt: componentDeviationsTable.raisedAt,
+    // The decision — what makes this a record rather than a queue.
+    qaStatus: componentDeviationsTable.qaStatus,
+    qaApproverName: componentDeviationsTable.qaApproverName,
+    qaApprovedAt: componentDeviationsTable.qaApprovedAt,
+    qaRemarks: componentDeviationsTable.qaRemarks,
+    qaDetail: componentDeviationsTable.qaDetail,
+    includeInReport: componentDeviationsTable.includeInReport,
+    panelName: sessionsTable.panelName,
+    lineName: sessionsTable.lineName,
+    machineName: sessionsTable.machineName,
+  };
+
+  const [rows, totalRows] = await Promise.all([
+    db
+      .select(columns)
+      .from(componentDeviationsTable)
+      .leftJoin(sessionsTable, eq(sessionsTable.id, componentDeviationsTable.sessionId))
+      .where(where)
+      .orderBy(desc(componentDeviationsTable.raisedAt))
+      .limit(limit)
+      .offset(offset),
+    db
+      .select({ n: sql<number>`count(*)::int` })
+      .from(componentDeviationsTable)
+      .leftJoin(sessionsTable, eq(sessionsTable.id, componentDeviationsTable.sessionId))
+      .where(where),
+  ]);
+
+  res.json({ deviations: rows, total: Number(totalRows[0]?.n ?? 0), limit, offset });
+});
+
+// 2d sweep — this one had NO middleware at all: not a role guard, not even attachActor. It parses
+// the body, checks the changeover is open, and writes. The device allow-list is network position,
+// so anyone on the shop-floor LAN could raise deviations against a live changeover without logging
+// in. Its only caller is the Deviations page, which is behind the normal auth guard, so requiring
+// auth here changes nothing for the app.
+router.post("/sessions/:sessionId/deviations", requireAuth, async (req: AuthRequest, res: Response) => {
   const sessionId = Number(req.params.sessionId);
   if (!Number.isInteger(sessionId)) {
     res.status(400).json({ error: "Invalid sessionId" });
@@ -188,37 +298,42 @@ router.post("/sessions/:sessionId/deviations", async (req: AuthRequest, res: Res
   res.status(201).json({ deviation });
 });
 
-async function decide(req: AuthRequest, res: Response, next: "approved" | "rejected"): Promise<void> {
-  const id = String(req.params.id);
-  const parsed = decisionInput.safeParse(req.body ?? {});
-  if (!parsed.success) {
-    res.status(400).json({ error: parsed.error.issues[0]?.message ?? "Invalid decision" });
-    return;
-  }
+type DecisionOutcome =
+  | { ok: true; deviation: typeof componentDeviationsTable.$inferSelect }
+  | { ok: false; status: number; error: string };
 
+/**
+ * Apply one decision. Shared by the single approve/reject routes and by bulk-decide, so the
+ * compare-and-set, the audit entry and the raiser's notification cannot drift between them —
+ * bulk deciding must leave exactly the same trail as deciding one at a time, or the audit is
+ * worth less precisely where it matters most.
+ */
+async function applyDecision(
+  id: string,
+  next: "approved" | "rejected",
+  input: { remarks?: string; qaDetail?: string; includeInReport?: boolean },
+  actor: { id?: string; name?: string } | undefined,
+  ip: string | undefined,
+): Promise<DecisionOutcome> {
   const [existing] = await db
     .select()
     .from(componentDeviationsTable)
     .where(eq(componentDeviationsTable.id, id));
-  if (!existing) {
-    res.status(404).json({ error: "Deviation not found" });
-    return;
-  }
+  if (!existing) return { ok: false, status: 404, error: "Deviation not found" };
   if (existing.qaStatus !== "pending") {
-    res.status(409).json({ error: `This deviation was already ${existing.qaStatus}` });
-    return;
+    return { ok: false, status: 409, error: `This deviation was already ${existing.qaStatus}` };
   }
 
   const [updated] = await db
     .update(componentDeviationsTable)
     .set({
       qaStatus: next,
-      qaApproverId: req.actor?.id ?? null,
-      qaApproverName: req.actor?.name ?? null,
+      qaApproverId: actor?.id ?? null,
+      qaApproverName: actor?.name ?? null,
       qaApprovedAt: new Date(),
-      qaRemarks: parsed.data.remarks ?? null,
-      ...(parsed.data.qaDetail !== undefined ? { qaDetail: parsed.data.qaDetail || null } : {}),
-      ...(parsed.data.includeInReport !== undefined ? { includeInReport: parsed.data.includeInReport } : {}),
+      qaRemarks: input.remarks ?? null,
+      ...(input.qaDetail !== undefined ? { qaDetail: input.qaDetail || null } : {}),
+      ...(input.includeInReport !== undefined ? { includeInReport: input.includeInReport } : {}),
     })
     // The pending check is IN the update, not just above it: the read at the top is a separate
     // query, so two decisions arriving together — a double-click, or two QA logins on the same
@@ -229,51 +344,99 @@ async function decide(req: AuthRequest, res: Response, next: "approved" | "rejec
 
   // No row matched: someone else decided it first. Return BEFORE the audit entry and the
   // notification, so the losing request leaves no trace of a decision it did not make.
-  if (!updated) {
-    res.status(409).json({ error: "This deviation was already decided" });
-    return;
-  }
+  if (!updated) return { ok: false, status: 409, error: "This deviation was already decided" };
 
   await auditLog({
     event: next === "approved" ? "DEVIATION_APPROVED" : "DEVIATION_REJECTED",
-    operatorId: req.actor?.id,
+    operatorId: actor?.id,
     sessionId: String(existing.sessionId),
-    detail: `feeder=${existing.feederNumber} deviation=${existing.deviationComponent} by=${req.actor?.name ?? "?"}${
-      parsed.data.remarks ? ` remarks=${parsed.data.remarks}` : ""
+    detail: `feeder=${existing.feederNumber} deviation=${existing.deviationComponent} by=${actor?.name ?? "?"}${
+      input.remarks ? ` remarks=${input.remarks}` : ""
     }`,
-    ip: req.ip,
+    ip,
   });
 
   // Tell whoever raised it — a rejection in particular only matters to them.
   if (existing.raisedBy) {
     await pushNotification({
       type: next === "approved" ? "success" : "error",
-      message: `Deviation on changeover #${existing.sessionId} (feeder ${existing.feederNumber}) was ${next} by ${req.actor?.name ?? "QA"}`,
+      message: `Deviation on changeover #${existing.sessionId} (feeder ${existing.feederNumber}) was ${next} by ${actor?.name ?? "QA"}`,
       detail: next === "approved" ? undefined : "The changeover stays blocked until this is resolved.",
       entityId: String(existing.sessionId),
       eventClass: "deviation",
       targetUserId: String(existing.raisedBy),
       relatedEntityType: "session",
       relatedEntityId: String(existing.sessionId),
-      createdByUserId: req.actor?.id,
+      createdByUserId: actor?.id,
     });
   }
 
-  res.json({ deviation: updated });
+  return { ok: true, deviation: updated };
 }
 
-router.post("/deviations/:id/approve", requireRole("qa", "supervisor", "admin"), (req: AuthRequest, res: Response) =>
+async function decide(req: AuthRequest, res: Response, next: "approved" | "rejected"): Promise<void> {
+  const id = String(req.params.id);
+  const parsed = decisionInput.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message ?? "Invalid decision" });
+    return;
+  }
+
+  const outcome = await applyDecision(id, next, parsed.data, req.actor, req.ip);
+  if (!outcome.ok) {
+    res.status(outcome.status).json({ error: outcome.error });
+    return;
+  }
+  res.json({ deviation: outcome.deviation });
+}
+
+router.post("/deviations/:id/approve", requireRole("qa"), (req: AuthRequest, res: Response) =>
   decide(req, res, "approved"),
 );
 
-router.post("/deviations/:id/reject", requireRole("qa", "supervisor", "admin"), (req: AuthRequest, res: Response) =>
+router.post("/deviations/:id/reject", requireRole("qa"), (req: AuthRequest, res: Response) =>
   decide(req, res, "rejected"),
 );
+
+// Decide several at once — the common case being a batch of rejections with one shared reason.
+//
+// Decided one at a time through the same helper, so each row still gets its own audit entry and
+// its own notification to whoever raised it: a bulk endpoint that wrote a single summary entry
+// would quietly weaken the trail for exactly the actions taken in the largest batches.
+//
+// Per-row outcomes are returned rather than a single pass/fail, because a partial result — three
+// decided, one already decided by someone else — is the normal case when two QA logins share a
+// queue, and the caller needs to see which.
+const bulkInput = decisionInput.extend({
+  ids: z.array(z.string().trim().min(1)).min(1).max(200),
+  decision: z.enum(["approved", "rejected"]),
+});
+
+router.post("/deviations/bulk-decide", requireRole("qa"), async (req: AuthRequest, res: Response) => {
+  const parsed = bulkInput.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message ?? "Invalid bulk decision" });
+    return;
+  }
+  const { ids, decision, ...shared } = parsed.data;
+
+  const results: Array<{ id: string; ok: boolean; error?: string }> = [];
+  for (const id of ids) {
+    const outcome = await applyDecision(id, decision, shared, req.actor, req.ip);
+    results.push(outcome.ok ? { id, ok: true } : { id, ok: false, error: outcome.error });
+  }
+
+  const decided = results.filter((r) => r.ok).length;
+  res.json({ decided, failed: results.length - decided, results });
+});
 
 // Rejection must not be a dead end: the operator re-raises with better information, or
 // scans the right part instead. Clearing the rejected row would lose that history, so a
 // re-raise simply adds a new one.
-router.get("/deviations/:id", async (req: AuthRequest, res: Response) => {
+// Guarded now, though it was not before: this returns one deviation record with its write-up,
+// and its only caller is the Deviations page (qa/supervisor). An unguarded read of QA data is
+// the same "the UI hides it, the API serves it" gap closed elsewhere.
+router.get("/deviations/:id", mayRead, async (req: AuthRequest, res: Response) => {
   const [row] = await db
     .select()
     .from(componentDeviationsTable)
@@ -300,8 +463,35 @@ const rawAttachment = express.raw({
   limit: "8mb",
 });
 
-/** QA, supervisor or admin — the same people who may decide the deviation. */
-const mayManage = requireRole("qa", "supervisor", "admin");
+// QA only. Deviations are raised by the operator mid-scan (the raise route below is
+// deliberately left open for that, and session-scoped by the session access guard),
+// but deciding one is QA's judgement and nobody else's — matching the Deviations page,
+// which the nav and route guard now grant to qa alone. Supervisor keeps oversight of
+// the trend through the Dashboard / Real-Time Dashboard / Analytics instead.
+// That covers the pending list, approve, reject, the attachment writes and
+// PATCH /deviations/:id.
+/**
+ * 2c-1 — would storing this upload leave a script the browser will execute?
+ *
+ * The upload route re-encodes any `image/*` to WebP via sharp, which rasterises an SVG and so
+ * neutralises anything scripted inside it. That is the ONLY safe outcome for an SVG, which is a
+ * document format rather than a picture: served from this origin it can run script with the
+ * viewer's cookies (a stored XSS reachable by anyone who can upload a deviation photo).
+ *
+ * So a re-encode that did not happen is not a fallback to accept. Sharp is a native dependency that
+ * can fail to build, and the route deliberately keeps working when it does — that path must refuse
+ * an SVG rather than store one verbatim.
+ *
+ * Pure, so the decision is unit-testable without making sharp fail.
+ */
+export function isStoredInlineScriptRisk(mimeType: string | null | undefined, converted: boolean): boolean {
+  if (converted) return false;
+  const type = String(mimeType ?? "").split(";")[0].trim().toLowerCase();
+  // "image/svg" is not a registered type but appears in the wild; treat it the same.
+  return type === "image/svg+xml" || type === "image/svg";
+}
+
+const mayManage = requireRole("qa");
 
 router.post(
   "/deviations/:id/attachments",
@@ -356,6 +546,18 @@ router.post(
       }
     }
 
+    // 2c-1 — the catch above stores the upload VERBATIM when sharp is unavailable, and for an SVG
+    // that means keeping a document the browser will execute in this origin. Re-encoding is the only
+    // safe outcome for one, so a failed re-encode is a refusal rather than a fallback. Checked here
+    // rather than inside the try so it covers every route to "not converted".
+    if (isStoredInlineScriptRisk(mimeType, converted)) {
+      res.status(415).json({
+        error:
+          "SVG attachments can only be accepted when they can be re-encoded, which is unavailable on this server. Please upload a PNG or JPEG.",
+      });
+      return;
+    }
+
     const [row] = await db
       .insert(deviationAttachmentsTable)
       .values({
@@ -393,7 +595,7 @@ router.post(
 );
 
 // Metadata only — the bytes are large and a list never needs them.
-router.get("/deviations/:id/attachments", async (req: AuthRequest, res: Response) => {
+router.get("/deviations/:id/attachments", mayRead, async (req: AuthRequest, res: Response) => {
   const id = String(req.params.id);
   const rows = await db
     .select({
@@ -411,7 +613,7 @@ router.get("/deviations/:id/attachments", async (req: AuthRequest, res: Response
   res.json({ attachments: rows });
 });
 
-router.get("/deviations/:id/attachments/:attachmentId", async (req: AuthRequest, res: Response) => {
+router.get("/deviations/:id/attachments/:attachmentId", mayRead, async (req: AuthRequest, res: Response) => {
   const id = String(req.params.id);
   const attachmentId = String(req.params.attachmentId);
   const [row] = await db
@@ -422,8 +624,14 @@ router.get("/deviations/:id/attachments/:attachmentId", async (req: AuthRequest,
     res.status(404).json({ error: "Attachment not found" });
     return;
   }
+  // 2c-1 — served as an ATTACHMENT, never inline. `inline` plus a stored `image/svg+xml` let the
+  // browser RENDER an uploaded SVG in this origin, where an embedded <script> runs with the
+  // viewer's session cookies — a stored XSS reachable by anyone who can upload a deviation photo.
+  // An attachment payload is downloaded, not executed. `nosniff` stops the browser overriding the
+  // type set here, which would put us back where we started.
   res.setHeader("Content-Type", row.mimeType);
-  res.setHeader("Content-Disposition", `inline; filename="${row.filename.replace(/"/g, "")}"`);
+  res.setHeader("Content-Disposition", `attachment; filename="${row.filename.replace(/"/g, "")}"`);
+  res.setHeader("X-Content-Type-Options", "nosniff");
   res.send(row.data);
 });
 

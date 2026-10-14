@@ -1,0 +1,5 @@
+{"ts":"2026-09-24T11:54:03.031Z","run":"pilot-2026-09-24T11-53-57-370Z","seq":"login","kind":"op","step":"login_operator1","ok":true,"ms":4647}
+{"ts":"2026-09-24T11:54:08.380Z","run":"pilot-2026-09-24T11-53-57-370Z","seq":"login","kind":"qa","step":"login_qa1","ok":true,"ms":5348}
+{"ts":"2026-09-24T11:54:39.898Z","run":"pilot-2026-09-24T11-53-57-370Z","seq":1,"kind":"normal","step":"failed","ok":false,"error":"locator.click: Timeout 30000ms exceeded.\nCall log:\n\u001b[2m  - waiting for getByRole('combobox').filter({ hasText: /Select line number/ }).first()\u001b[22m\n"}
+{"ts":"2026-09-24T11:55:10.998Z","run":"pilot-2026-09-24T11-53-57-370Z","seq":2,"kind":"normal","step":"failed","ok":false,"error":"locator.click: Timeout 30000ms exceeded.\nCall log:\n\u001b[2m  - waiting for getByRole('combobox').filter({ hasText: /Select line number/ }).first()\u001b[22m\n"}
+{"ts":"2026-09-24T11:55:41.999Z","run":"pilot-2026-09-24T11-53-57-370Z","seq":3,"kind":"normal","step":"failed","ok":false,"error":"locator.click: Timeout 30000ms exceeded.\nCall log:\n\u001b[2m  - waiting for getByRole('combobox').filter({ hasText: /Select line number/ }).first()\u001b[22m\n"}

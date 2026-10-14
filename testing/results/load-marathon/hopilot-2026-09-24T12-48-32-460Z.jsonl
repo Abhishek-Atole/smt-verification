@@ -1,0 +1,4 @@
+{"ts":"2026-09-24T12:48:44.819Z","run":"hopilot-2026-09-24T12-48-32-460Z","seq":1,"kind":"handover","step":"created","ok":true,"ms":9617,"sessionId":1148}
+{"ts":"2026-09-24T12:48:55.635Z","run":"hopilot-2026-09-24T12-48-32-460Z","seq":1,"kind":"handover","step":"initiated","ok":true,"ms":10815,"sessionId":1148}
+{"ts":"2026-09-24T12:49:08.725Z","run":"hopilot-2026-09-24T12-48-32-460Z","seq":1,"kind":"handover","step":"accepted","ok":true,"ms":13089,"sessionId":1148}
+{"ts":"2026-09-24T12:49:14.106Z","run":"hopilot-2026-09-24T12-48-32-460Z","seq":1,"kind":"handover","step":"done_deleted","ok":true,"ms":5381,"sessionId":1148}

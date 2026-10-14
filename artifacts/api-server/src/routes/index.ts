@@ -45,7 +45,22 @@ router.use(feedersRouter);
 router.use(componentsRouter);
 router.use(traceabilityRouter);
 router.use(auditRouter);
-router.use(testRouter);
+// Test-only seeding routes. They mutate the database and carry no auth of any kind, and they were
+// mounted unconditionally — so a client build served /api/test/seed and /api/test/clear to anyone
+// who could reach the API. The device allow-list is network POSITION, not identity, so that is
+// anyone on the shop-floor LAN with a script and one header.
+//
+// Mounted only on an EXPLICIT development/test value, never on "not production": NODE_ENV is not a
+// required env var (see lib/validateEnv.ts), so an unset value on a client box would otherwise mount
+// the seeding routes — fail-open, which is the wrong way round for a route that clears tables.
+//
+// The file is deliberately NOT pruned from the release: package-release.sh packages the source and
+// the client builds it, and `index.ts` imports this router statically, so deleting the file would
+// break every install. `*.test.ts` does not match `test.ts`, and it is a live router, not a suite —
+// worth knowing, because the glob looks like it covers it.
+if (process.env.NODE_ENV === "development" || process.env.NODE_ENV === "test") {
+  router.use(testRouter);
+}
 router.use(trashRouter);
 router.use(dashboardRouter);
 router.use(timestampRouter);

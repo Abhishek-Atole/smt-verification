@@ -3,5 +3,24 @@
   "skills": {
     "paths": [".opencode/skills"]
   },
-  "instructions": ["AGENTS.md", "CLAUDE.md"]
+  "instructions": [
+    "AGENTS.md",
+    "CLAUDE.md"
+  ],
+  "mcp": {
+    "servers": {
+      "playwright": {
+        "type": "local",
+        "command": [
+          "npx",
+          "-y",
+          "@playwright/mcp@latest",
+          "--executable-path",
+          "/usr/bin/brave-browser",
+          "--headless",
+          "--isolated"
+        ]
+      }
+    }
+  }
 }

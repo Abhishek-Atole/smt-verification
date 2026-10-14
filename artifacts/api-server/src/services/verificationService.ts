@@ -2,6 +2,7 @@ import { db } from "@workspace/db";
 import { bomItemsTable, changeoverSessionsTable, feederScansTable } from "@workspace/db/schema";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { normalizeFeederNumber, sqlFeederExpr } from "../lib/feederNumber";
+import { internalPartNumberCandidates, matchesBomValue } from "../lib/scanMatch";
 
 export type VerifyMatchedField = "internalPartNumber" | "mpn1" | "mpn2" | "mpn3" | "mpn4" | "mpn5" | "mpn6" | "mpn7" | "mpn8";
 export type VerifyErrorCode = "FEEDER_NOT_FOUND" | "COMPONENT_MISMATCH" | "ALREADY_SCANNED";
@@ -46,15 +47,6 @@ function isNonEmpty(value: string | null | undefined): value is string {
   return Boolean(value && value.trim());
 }
 
-function tokenizeInternalPartNumber(value: string | null): string[] {
-  if (!isNonEmpty(value)) return [];
-  return value
-    .replace(/[\r\n]+/g, " ")
-    .split(/\s+/)
-    .map((token) => token.trim())
-    .filter(Boolean);
-}
-
 function buildBaseResult(feederNumber: string, item: BomItemForVerification): Omit<VerifyResult, "valid" | "errorCode"> {
   return {
     feederNumber,
@@ -67,99 +59,36 @@ function buildBaseResult(feederNumber: string, item: BomItemForVerification): Om
 }
 
 export function verifyMPN(scanned: string, bomRow: BomItemForVerification): VerifyResult {
-  const normalizedScannedValue = normalize(scanned);
   const base = buildBaseResult(bomRow.feederNumber, bomRow);
 
-  if (isNonEmpty(bomRow.mpn1) && normalize(bomRow.mpn1) === normalizedScannedValue) {
+  // MPN 1 first, then 2..8 — the precedence this function has always used, kept so `matchedField`
+  // does not move for historical scans.
+  //
+  // Each comparison goes through the shared matcher now. This function used to do a bare
+  // `normalize(x) === normalize(scanned)`, which is exact-only: it accepted NONE of the vendor-
+  // prefixed labels the rest of the app accepts, so the same label verified on the changeover scan
+  // path and failed here. Phase 1.2 unified it.
+  for (let n = 1; n <= 8; n += 1) {
+    const field = `mpn${n}` as VerifyMatchedField;
+    const value = bomRow[field];
+    if (!isNonEmpty(value) || !matchesBomValue(scanned, value)) continue;
+
+    const make = bomRow[`make${n}` as keyof BomItemForVerification];
     return {
       ...base,
       valid: true,
-      matchedField: "mpn1",
-      matchedMake: isNonEmpty(bomRow.make1) ? bomRow.make1.trim() : null,
-      isPrimary: true,
+      matchedField: field,
+      matchedMake: isNonEmpty(make) ? make.trim() : null,
+      isPrimary: n === 1,
       errorCode: null,
     };
   }
 
-  if (isNonEmpty(bomRow.mpn2) && normalize(bomRow.mpn2) === normalizedScannedValue) {
-    return {
-      ...base,
-      valid: true,
-      matchedField: "mpn2",
-      matchedMake: isNonEmpty(bomRow.make2) ? bomRow.make2.trim() : null,
-      isPrimary: false,
-      errorCode: null,
-    };
-  }
-
-  if (isNonEmpty(bomRow.mpn3) && normalize(bomRow.mpn3) === normalizedScannedValue) {
-    return {
-      ...base,
-      valid: true,
-      matchedField: "mpn3",
-      matchedMake: isNonEmpty(bomRow.make3) ? bomRow.make3.trim() : null,
-      isPrimary: false,
-      errorCode: null,
-    };
-  }
-
-  if (isNonEmpty(bomRow.mpn4) && normalize(bomRow.mpn4) === normalizedScannedValue) {
-    return {
-      ...base,
-      valid: true,
-      matchedField: "mpn4",
-      matchedMake: isNonEmpty(bomRow.make4) ? bomRow.make4.trim() : null,
-      isPrimary: false,
-      errorCode: null,
-    };
-  }
-
-  if (isNonEmpty(bomRow.mpn5) && normalize(bomRow.mpn5) === normalizedScannedValue) {
-    return {
-      ...base,
-      valid: true,
-      matchedField: "mpn5",
-      matchedMake: isNonEmpty(bomRow.make5) ? bomRow.make5.trim() : null,
-      isPrimary: false,
-      errorCode: null,
-    };
-  }
-
-  if (isNonEmpty(bomRow.mpn6) && normalize(bomRow.mpn6) === normalizedScannedValue) {
-    return {
-      ...base,
-      valid: true,
-      matchedField: "mpn6",
-      matchedMake: isNonEmpty(bomRow.make6) ? bomRow.make6.trim() : null,
-      isPrimary: false,
-      errorCode: null,
-    };
-  }
-
-  if (isNonEmpty(bomRow.mpn7) && normalize(bomRow.mpn7) === normalizedScannedValue) {
-    return {
-      ...base,
-      valid: true,
-      matchedField: "mpn7",
-      matchedMake: isNonEmpty(bomRow.make7) ? bomRow.make7.trim() : null,
-      isPrimary: false,
-      errorCode: null,
-    };
-  }
-
-  if (isNonEmpty(bomRow.mpn8) && normalize(bomRow.mpn8) === normalizedScannedValue) {
-    return {
-      ...base,
-      valid: true,
-      matchedField: "mpn8",
-      matchedMake: isNonEmpty(bomRow.make8) ? bomRow.make8.trim() : null,
-      isPrimary: false,
-      errorCode: null,
-    };
-  }
-
-  const internalTokens = tokenizeInternalPartNumber(bomRow.internalPartNumber).map(normalize);
-  if (internalTokens.includes(normalizedScannedValue)) {
+  // Then the internal part number — the whole value, each whitespace token, and each token with its
+  // edge slashes trimmed. Unified with every other path (lib/scanMatch), so a slash-separated
+  // internal P/N verifies the same way here as it does on screen.
+  const internalCandidates = internalPartNumberCandidates(bomRow.internalPartNumber);
+  if (internalCandidates.some((candidate) => matchesBomValue(scanned, candidate))) {
     return {
       ...base,
       valid: true,
@@ -173,7 +102,7 @@ export function verifyMPN(scanned: string, bomRow: BomItemForVerification): Veri
   return {
     ...base,
     valid: false,
-    errorCode: normalizedScannedValue ? "COMPONENT_MISMATCH" : "COMPONENT_MISMATCH",
+    errorCode: "COMPONENT_MISMATCH",
   };
 }
 

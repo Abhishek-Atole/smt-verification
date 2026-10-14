@@ -10,7 +10,11 @@ if (testDatabaseUrl) {
   process.env.DATABASE_URL = testDatabaseUrl;
 }
 
-process.env.JWT_SECRET ??= "integration-test-secret";
+// Must be >= 32 chars. At 23 it produced a valid-shaped JWT that every guard rejected, so every
+// authed request in this file came back 401 — and because this is `??=`, it also poisoned the
+// shared worker env for whichever file ran next. Matches the default the other integration
+// files use.
+process.env.JWT_SECRET ??= "integration-test-secret-0123456789";
 process.env.ALLOWED_ORIGINS ??= "http://localhost:5173";
 
 const runIntegration = Boolean(process.env.DATABASE_URL_TEST);
@@ -222,26 +226,43 @@ describe.runIf(runIntegration)("AUTO_LEGACY ordering, progress count and multi-r
     expect(res.body.status).toBe("reject");
   });
 
-  test("a slash-separated internal part number token is accepted", async () => {
-    // The client's buildCandidates splits on [\s/]+; the server only split on whitespace.
+  // INVERTED, deliberately. This test used to assert that `RDSCAP0312` — the second half of
+  // `RDSCAP0353/RDSCAP0312`, split on the slash — was ACCEPTED, because the client's
+  // `buildCandidates` split on `/[\s/]+/` and the server had to agree with it. Phase 1.2 changed the
+  // rule the other way, with the user's decision: candidates are the whole value, each WHITESPACE
+  // token, and each token with its edge `/` trimmed — a token is never split further. So the client
+  // stopped offering slash-split fragments, and this now pins the strict side.
+  //
+  // The cost is real and worth stating where the next reader will find it: `RDSCAP0353/RDSCAP0312`
+  // reads like two alternative part numbers, so an operator who scans just the second one off a
+  // label is now refused. That is the accepted trade for never accepting `R1.1`, `R&D` or `INTBUZ`
+  // as scans of `INTBUZ/R&D/R1.1 /T-206506` — see tokenizer tests in lib/__tests__/scanMatch.test.ts.
+  test("a slash-split fragment is REJECTED, and the whole whitespace token is accepted", async () => {
     const bomId = await createBom("ipnslash", [
       { feederNumber: "F22", internalPartNumber: "RDSCAP0353/RDSCAP0312 YAGEO" },
     ]);
     const sessionId = await createSession(bomId);
 
-    const res = await request(app)
-      .post(`/api/sessions/${sessionId}/scans`)
-      .set("Cookie", qaCookie)
-      .set(XHR)
-      .send({
-        sessionId,
-        feederNumber: "F22",
-        mpnOrInternalId: "RDSCAP0312",
-        internalIdType: "internal_id",
-        verificationMode: "AUTO",
-      });
+    const scan = (value: string) =>
+      request(app)
+        .post(`/api/sessions/${sessionId}/scans`)
+        .set("Cookie", qaCookie)
+        .set(XHR)
+        .send({
+          sessionId,
+          feederNumber: "F22",
+          mpnOrInternalId: value,
+          internalIdType: "internal_id",
+          verificationMode: "AUTO",
+        });
 
-    expect(res.status).toBe(200);
-    expect(res.body.status).toBe("ok");
+    // The fragment: not a candidate any more.
+    const fragment = await scan("RDSCAP0312");
+    expect(fragment.body?.status).not.toBe("ok");
+
+    // The whitespace token, which IS a candidate — so the row still verifies by its real value.
+    const whole = await scan("RDSCAP0353/RDSCAP0312");
+    expect(whole.status).toBe(200);
+    expect(whole.body.status).toBe("ok");
   });
 });

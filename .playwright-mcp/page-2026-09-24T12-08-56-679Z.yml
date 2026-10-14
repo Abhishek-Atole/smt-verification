@@ -1,0 +1,105 @@
+- generic:
+  - generic [aria-hidden]:
+    - generic: TRIAL VERSION — 14 day(s) remaining. Contact Infizent Technology to activate a full license.
+    - generic:
+      - banner:
+        - generic:
+          - generic:
+            - generic:
+              - heading [level=1]: UCAL — SMT Changeover Verification System
+              - paragraph: UCAL ELECTRONICS PVT.LTD.
+          - generic:
+            - generic:
+              - time: 5:38:56 PM
+            - generic:
+              - paragraph: "Latest: SMT_20260924_001114"
+      - main:
+        - generic: Ready
+        - generic:
+          - complementary:
+            - generic:
+              - generic: SMT Changeover Verification System
+              - generic:
+                - generic:
+                  - button:
+                    - generic: "30"
+                - button
+                - button
+            - generic:
+              - generic:
+                - generic: operator1
+                - generic: operator
+            - navigation:
+              - link:
+                - /url: /
+                - generic: Dashboard
+              - link:
+                - /url: /feeder/sessions/new
+                - generic: New Session
+              - link:
+                - /url: /feeder/sessions/active
+                - generic: Active Sessions
+              - link:
+                - /url: /feeder/sessions/history
+                - generic: Session History
+            - generic:
+              - generic: TRIAL 14d
+              - button:
+                - generic: Logout
+          - main:
+            - generic:
+              - generic:
+                - generic:
+                  - generic:
+                    - generic:
+                      - paragraph: Welcome • UCAL
+                      - heading [level=1]: Ready to Scan
+                  - paragraph: Start a new verification session or resume an active one to begin quality assurance checks.
+                  - generic:
+                    - link:
+                      - /url: /session/new
+                      - text: ⚡ Start New Session
+                - generic:
+                  - generic:
+                    - heading [level=2]: Active Sessions
+                  - generic:
+                    - generic:
+                      - generic:
+                        - generic:
+                          - generic: D104
+                          - generic: Active
+                        - paragraph: Afternoon
+                      - generic:
+                        - generic: "BOM: D104"
+                        - link:
+                          - /url: /session/1114
+                          - text: ▶ RESUME
+      - contentinfo:
+        - generic:
+          - generic:
+            - generic:
+              - generic: Operator Mode
+              - generic: operator1 — operator
+            - generic:
+              - generic: Last Action
+              - time: 5:38:52 PM
+          - generic: BOM Loaded
+    - list
+  - dialog [ref=f4e6]:
+    - generic [ref=f4e7]:
+      - heading "Continue this changeover" [level=2] [ref=f4e8]
+      - paragraph [ref=f4e9]: "Line - 01 · Changeover #85 · REVERSE BUZZER"
+    - generic [ref=f4e10]:
+      - paragraph [ref=f4e12]: "Handed over by: Suraj Gurav"
+      - generic [ref=f4e13]:
+        - text: Supervisor *
+        - combobox "Supervisor *" [active] [ref=f4e14]:
+          - generic: Select supervisor
+      - generic [ref=f4e17]:
+        - text: QA *
+        - combobox "QA *" [ref=f4e18]:
+          - generic: Select QA
+    - generic [ref=f4e21]:
+      - button "Cancel" [ref=f4e22]
+      - button "Continue changeover" [disabled]
+    - button "Close" [ref=f4e23]

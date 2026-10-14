@@ -4,6 +4,26 @@ A running log of decisions taken on this system, each with its *why* — the rea
 the approach chosen, and which alternatives were rejected and why. Append, don't overwrite.
 Dev-only; excluded from client deployments.
 
+## How to read an entry: CLAIMED vs VERIFIED
+
+Every factual statement in here is one of two things, and they are not interchangeable. When an
+entry does not say, assume **CLAIMED**.
+
+* **VERIFIED** — measured or reproduced, and the entry shows the output, the query, or the test
+  name that proves it. Someone can re-run it. Example: "26 snapshots written; `still_null = 0`;
+  scratch dropped."
+* **CLAIMED** — inferred from reading the code, or asserted from memory, and *not* demonstrated.
+  Useful, but it has not been checked against a running system.
+
+Why this is written down: this log has been wrong before precisely because an inference was recorded
+in the same voice as a measurement, and later relied on. Two entries in the record now contradict
+each other for that reason. If you are about to act on an entry, the minimum is to confirm it is
+tagged VERIFIED — and if it is not, treat it as a lead rather than a fact.
+
+**Superseded text** keeps its place in the file, marked inline with
+`> **SUPERSEDED (<date>).** …` and a pointer to what replaced it. Do not delete a wrong entry; a wrong
+entry that is still visible is what stops the next person repeating it.
+
 ---
 
 ## 2026-08-26 — Trial (skip-BOM) sessions: supervisor-only, no QA approval, separate view
@@ -6881,3 +6901,1616 @@ anchors — invalid HTML, logged by React as a DOM error. Fixed to the repo's co
 (`<Link className=...>content</Link>`); no other file nests them. Worth noting the earlier OP-4
 verification missed it: the probe collected console errors but the output was truncated, so nobody
 ever read them.
+
+---
+
+## Shop-floor readability — progress to the top, and text sized to be read from a distance
+
+Three complaints from an operator working a changeover on a shop-floor PC, all fixed in
+`feeder/pages/ActiveSession.tsx` plus the two pop-up surfaces.
+
+**The progress bar was structurally unreachable, not just misplaced.** It sat as the last child of
+the right BOM sidebar (`w-80 hidden lg:flex flex-col`, `ActiveSession.tsx:2467`) — after a `flex-1`
+ScrollArea — and the page scrolls as one column, so it fell below the fold.
+
+It is now in the **BOM panel header**, directly under the existing `BOM  x / y` row, so it sits at
+the top of the section it describes and is in view without scrolling. Bar `h-2.5`, percentage
+`text-base font-black`.
+
+**Placement history, because it went back and forth:** first a `sticky top-0` bar under the page
+header, rendering at every width. That was rejected as looking unprofessional — a full-width strip
+above the scan form duplicated a number the BOM panel already owned. Hence the panel header, which
+is where the operator looks and where the counts already live.
+
+**The consequence, stated plainly:** because the bar now lives inside the BOM panel, and that panel
+is `hidden lg:flex`, **below 1024px there is no progress bar**. Below `lg` the only progress is the
+`LOADING (x / y)` count on the tab bar — and that renders only when splicing is unlocked. Putting
+the bar in the BOM section was an explicit choice; if progress is needed on a tablet, it needs a
+second, small-screen home.
+
+The old sidebar *footer* copy was deleted rather than kept: two indicators showing the same number
+is clutter, and `bomProgressPercent` is computed once so they could never have disagreed anyway.
+The panel-header bar renders whenever the panel does — a free-scan session has `totalBomItems === 0`
+and reads `0%`, which is accurate rather than misleading there.
+
+**The "Feeder X selected" confirmation was 12-14px** — the smallest text on a screen whose scan
+inputs are already `text-xl lg:text-2xl`. The value now carries `text-2xl sm:text-3xl lg:text-4xl
+font-black font-mono tracking-wider`, matching the PASS/FAIL banner so the two read as one system;
+the surrounding caption stays small because it is scaffolding, not the datum. Applied to **both**
+occurrences (`scanStep === "spool"` and `"lot"`) — same confirmation, shown at two steps.
+
+**Both pop-up surfaces were small, and there are two of them.** `ScanNotification` (top-right, scan
+results) was 320px with 15/13px text; `NotificationToast` in `NotificationSystem.tsx` (bottom-right,
+the notification feed) was 360px with 14/14px. Both enlarged. Note `NotificationToast` is the shared
+surface for *every* notification, so scan-duplicate and server-feed pop-ups grew too — intended.
+
+Verified in a browser against an isolated stack, measured rather than eyeballed: the bar is inside
+the BOM panel (`div.w-80`) and in the viewport without scrolling at 1920×1080, and stays in view
+after scrolling; the selected feeder reads **36px / weight 900**; the scan toast is **420px with
+18/16px** text. Console errors printed last and in full — the previous pass missed a real React
+error because that output was truncated.
+
+At 800×600 the bar reports `rendered: false` — the panel is `hidden lg:flex`. Worth recording that
+a naive `getBoundingClientRect()` check *passed* there, because a `display:none` element returns an
+all-zero rect that satisfies `top >= 0 && bottom <= innerHeight`. The check had to be `getClientRects().length > 0`.
+
+**Not verified by measurement:** `NotificationToast` itself was not triggered in the browser (its
+call sites are server-feed driven); its size change is by class only, same values as the measured
+`ScanNotification`.
+
+---
+
+# Role-honest navigation, and guards that stop answering for hidden roles
+
+**Context.** A supervisor (`engineer1`) and a QA user saw almost the same sidebar, including entries
+neither works in. Two separate causes, and only one of them was a bug.
+
+`engineer1` is a **username**, not a role — it is in the seed list
+(`routes/auth.ts:149`, `const seeded = ["operator1", "operator2", "qa1", "engineer1", "admin1", "storekeeper1"]`)
+and `seed:users` creates it with role `supervisor`. Confirmed by running the seed. The five roles are
+`operator | qa | supervisor | admin | storekeeper` (`middleware/auth.ts:29`); no new role was needed.
+
+**Cause 1 — the sidebar and the route guards were two hand-maintained lists, and they had drifted.**
+`layout.tsx`'s `NAV_GROUPS` granted wider roles than `App.tsx`'s `ProtectedRoute`, so **four nav
+entries were dead links**: `New Session` for QA and admin, `Active Sessions` and `Session History`
+for admin. Each bounced to `/` — which admin is *also* denied (`App.tsx:160`) — so the user landed
+on a blank page. Admin additionally had no Dashboard at all.
+
+**Fix: one table, read by both.** New `artifacts/feeder-scanner/src/lib/access.ts` exports
+`PAGE_ACCESS` (page → roles). `layout.tsx` and `App.tsx` both spread from it, so a page's roles are
+stated once. This is the part that stops the recurrence; hiding a link without it would have fixed
+the symptom and left the next drift to be found by an operator.
+
+**Cause 2 — QA and supervisor overlap because the API overlaps.** `requireRole("qa","supervisor","admin")`
+appears at 75 call sites and `requireRole("admin")` at only 4, so the nav was faithfully mirroring
+the server. Separating the roles was therefore a **policy decision, made in both layers at once**:
+
+| Page | Roles (nav **and** route guard) |
+|---|---|
+| Dashboard | supervisor, qa, operator, **+admin** |
+| New Session | **supervisor, operator** (was +qa, +admin) |
+| Active Sessions / Session History | supervisor, operator, qa (**−admin**) |
+| QA Queue / Deviations / QA Rejections / Bypass Tracking | **qa** (was +supervisor, +admin) |
+| Reports | supervisor, qa — **new nav entry under Records**; the route existed but nothing linked to it |
+| Trash Bin | **qa, supervisor, admin** (was supervisor only) |
+| Manage Approvers / Monitoring & Audit | unchanged |
+
+Resulting sidebar: operator 6 items, supervisor 10, qa 12, admin 4, storekeeper 0.
+
+**Storekeeper needed no change and must not be "fixed".** They have their own portal at `/store`
+(`store/config.ts`, `StoreGate` at `App.tsx:131`) whose surface is the reels module
+(`routes/reels.ts`, read `storekeeper|supervisor|admin`, write `storekeeper|admin`). An empty main
+nav is correct for them. `/sessions` (`App.tsx:299`) had **no `ProtectedRoute` at all**, so any
+authenticated user — storekeeper included — could open the full session list by URL; it is now
+guarded as `sessionHistory`. Its two in-app callers (`Splicing.tsx:418`, `ActiveSession.tsx:1542`
+both `setLocation("/sessions")`) are open to exactly those roles, so nothing broke.
+
+## The API narrowing — and one place it was tried and reverted
+
+Narrowed to match the nav: `trash.ts` (all six), `deviations.ts` (`:79` pending, `:265` approve,
+`:269` reject, `:304` `mayManage`), `qa-rejections.ts` (three reads that were `requireAuth`, three
+writes), `bypass.ts` (both), `sessions.ts:1101` (`POST /sessions`). `dashboard.ts` needed **no
+change**: every endpoint the Dashboard actually calls already permitted admin.
+
+**`verification.ts` was narrowed to `qa` and then reverted.** The QA Queue *page* is qa-only, but
+the confirmation routes deliberately also admit supervisors and admins,
+and `qa-name-attribution.test.ts` exists precisely to pin what a supervisor's confirmation records
+(its header: "the confirmation routes also admit supervisors and admins, and used to stamp the ACTING
+user's name"). Narrowing to `qa` broke that test, which is the design asserting itself. Reverted —
+`git diff` on the file is empty. This is the concrete case of the API being **wider than the nav on
+purpose**; the nav hides the screen, the endpoint keeps the authority.
+
+**Deliberately left multi-role, and why:** the live-changeover runtime paths — `POST /sessions/:id/scans`
+(`:2280`), `/splices` (`:2895`), `/splice-failure` (`:4511`), `/splice-clear` (`:4556`),
+`/submit-qa` (`:2093`), `PATCH /sessions/:id` (`:1833`), the four `requireSessionReadAccess` reads,
+and `POST|GET /sessions/:id/deviations` (`deviations.ts:103,64` — **the operator raises a deviation
+mid-scan**, which has no role guard on purpose). Narrowing any of these could stop work mid-session.
+So **API parity with the nav is partial by design** — do not describe it as "the API now matches the nav".
+
+## The one security fix in the set
+
+`trash.ts` was `requireAuth` on **all six** endpoints — every signed-in role, operator and
+storekeeper included, could list, recover and **permanently delete** (`DELETE /trash/:type/:id`,
+`POST /trash/empty`) — while the Trash Bin page and its route guard allowed only a supervisor. The
+UI was hiding a surface the API still served. It is now `trashRoles = requireRole("qa","supervisor","admin")`,
+per the user's direction that qa and admin hold it too. Worth recording that this **gives QA a
+destructive capability** while every other change here removes one.
+
+Audit finding, recorded rather than deleted: the Dashboard's four `/api/trash/*` calls
+(`pages/dashboard.tsx:128,141,272,293`) and `/api/sessions/deleted` (`:118`) are behind
+`enabled: showTrashBin`, and **`setShowTrashBin` is never called anywhere** — the toggle no longer
+exists, so those queries never fire for any role. That is why narrowing trash to qa/supervisor/admin
+does not regress the operator Dashboard.
+
+## Verification
+
+`src/__tests__/integration/role-access-matrix.test.ts` (new) pins the matrix in both directions:
+every listed case 403s each excluded role **and** is reachable by each allowed one, plus a
+"deliberately left open" block asserting the runtime endpoints above are *not* role-blocked — so the
+next person narrowing guards can see those were a decision, not an oversight. It seeds no rows:
+`attachActor` resolves the actor from the signed cookie with no DB lookup and a `requireRole`
+rejection precedes the handler, so the verdict needs no data.
+
+Two things it caught:
+
+- **CSRF.** `requireXmlHttpRequest` (`middleware/csrf.ts`) 403s state-changing requests without
+  `X-Requested-With: XMLHttpRequest`, and it runs globally *before* the router guards. The first run
+  failed every POST/PATCH/DELETE and passed every GET — the header is now set on all unsafe calls.
+- **The `single-active-changeover` test created changeovers as a QA login** (`const qaId = …;
+  // actor A — QA who can create + close`). That is no longer permitted, so actor A is now a
+  **supervisor**, which can both create and confirm; B stays an operator. The rule under test — one
+  open changeover per login, FIFO close — is role-agnostic, so the test's purpose is unchanged.
+
+**Browser pass, per role** (Playwright against the real frontend at :5173, with `/api/auth/me`
+intercepted to hydrate each role and every other API call stubbed, so it needs no credentials and
+no real data): all five roles **PASS**. The rendered sidebar equals the matrix row exactly for each
+of operator (6), qa (12), supervisor (10), admin (4), and storekeeper (empty, correct), and
+**0 dead links** — every advertised nav href loads without being redirected. That last assertion is
+the one that would have caught the original four, and it reads only the final URL, so stubbed data
+that crashes a page's React tree cannot make it pass.
+
+**Not asserted here:** that every page renders *content*. The harness stubs the API, and two pages
+(`BypassTracking`, `AdminMonitoring`) legitimately throw on the empty shapes it returns. What is
+proven is that no nav link is redirected to a route the guard rejects — the blank-page mechanism
+itself. Full suite: 26 files, 331 passed / 11 skipped / 0 failed (baseline 152 passed + the 179 new
+matrix assertions), so no regression.
+
+**Environment note, recorded because it cost a run:** the first full-suite attempt failed with
+60s hook timeouts across 22 files and was not a code problem — load average reached 22 on this NTFS
+mount and Vitest's transform time went from 9.6s to 142s. Re-running at `--maxWorkers=2` was clean.
+If the suite "fails" everywhere at once with hook timeouts, check `uptime` before reading the diff.
+
+---
+
+# The loading interlock, and auto-submitting abandoned changeovers
+
+**Context.** An operator could close a changeover that had not finished loading: the loading-phase
+`END` button (`ActiveSession.tsx`) carried **no `disabled` prop at all**, while the `SPLICING` tab
+ten lines below it was already gated on `allRequiredFeedersVerified`. The signal and the visual
+convention both existed; they had simply never been applied to END. Closing early records an
+unfinished changeover as finished and freezes its `missingCount` into the report.
+
+**Two progress numbers existed and they measure different things — and that matters.** The progress
+bar computed `uniqueOkScans / totalBomItems` where `totalBomItems = bomDetail.items.length`, i.e.
+**BOM rows**. The interlock counts **distinct feeders**: `session.bomItemCount` is literally
+`count(distinct feeder_number)` (`sessions.ts:1718`), and the client store groups BOM entries by
+feeder with alternates. Where one feeder spans several rows (multiple reference designators, or a
+primary plus alternates), a row-based denominator can never reach 100% — so "END unlocks at 100%"
+would be unreachable. The bar's denominator was moved to the feeder count, so the number the
+operator watches is the number the gate reads. (`uniqueOkScans` and `verifiedCount` are the same
+quantity — both `scannedFeeders.size` — so only the denominator was wrong.) The backend report's
+own `completionPercent` (`sessions.ts:773`) uses a **third** formula, ok scans over BOM rows; it is
+untouched because it feeds stored and printed reports.
+
+**Interlock, both layers.** `canEndSession = allRequiredFeedersVerified || isFreeScan`, with the
+SPLICING tab's existing `disabled` / `opacity-50` / tooltip treatment and the `(N remaining)`
+affordance; Cancel shows its label while END is locked because it is then the only way out.
+Server side, a **fourth inline 409 gate** in `PATCH /sessions/:id` alongside the three that already
+existed there (splices-must-go-through-QA, FIFO, pending deviations) — a disabled button is
+bypassable by PATCHing the status directly. It reuses `sessionBomItems` + `normalizeFeederNumber`,
+the same feeder comparison the report's `missingCount` uses, and its `current` projection had to be
+widened from two fields to six to carry `bomId`/`bomSnapshot`/the skip fields.
+
+**Two exemptions, both load-bearing.** Free Scan Mode has no BOM, so `totalRequired` stays 0 and
+`isComplete` is false for ever — gating it would leave the operator with no way to finish and the
+session's work stranded. And an **approved** `bomVerificationSkipped` is exempt because Module 1
+exists precisely so a QA officer or supervisor can authorise proceeding without full verification;
+the gate must not override its own escape hatch.
+
+**Auto-submit, and why it is the interlock's counterpart rather than a separate tidy-up.** With END
+now refusing to close an unfinished changeover, a session whose operator simply walked away would
+have no path forward at all. `autoSubmitStaleSessions()` in `services/admin-background-jobs.ts`
+promotes a changeover idle for 6h to QA by calling **the exported `completeLoadingStage`** — the
+exact transition the END button triggers — so an auto-submitted session is indistinguishable
+downstream, plus a `qa_request` notification and a `SESSION_AUTO_SUBMITTED_STALE` audit event
+(new member of the `AuditEvent` union) so it is never mistaken for a deliberate submission. It
+follows the existing job pattern (10-minute interval, `unref()`, `ADMIN_BACKGROUND_JOBS=false` in
+tests) and is exported so a test can call it directly, like `remindPendingHandovers`.
+
+**The inactivity signal is composed, and the window is computed in the database's clock domain.**
+`sessions` has **no `updatedAt`** (only `start_time`, `end_time`, `splicing_submitted_at`,
+`created_at`), so "inactive" is `GREATEST(start_time, max(scan_records.scanned_at),
+splicing_submitted_at)` compared with `now() - make_interval(hours => 6)`. Using `start_time` alone
+would promote a changeover that has been scanned continuously for seven hours — a data-integrity
+fault, not a tidy-up. Comparing a JS `Date` against a `defaultNow()` column is the trap recorded
+above for the handover reminder (5h30m skew, reminder never fired); a six-hour window is far more
+exposed to it. Splices are deliberately excluded: `splice_records.changeover_id` is a text column
+holding two formats and cannot be joined reliably, and a `status='active'` session is not in the
+splicing phase anyway. `active_splicing` is out of scope — its equivalent transition is
+`splicing_pending_qa`, a different path.
+
+**A race in the job that is documented rather than closed.** `completeLoadingStage` updates the
+status unconditionally, so the job re-reads the row immediately before calling it. That narrows the
+window in which a session closed between the candidate query and the update could be dragged back
+out of `completed` to microseconds; it does not close it. Marked with a `ponytail:` comment naming
+the upgrade path (a conditional `UPDATE ... WHERE status='active'` inside `completeLoadingStage`).
+
+**Test lesson worth keeping: `auditLog` is fire-and-forget.** It chains the insert onto a
+module-level promise and returns **without awaiting it** — deliberately, so "audit logging must not
+break the request path" (`lib/auditLogger.ts:181-183`). So an audit row lands *after* `await
+auditLog(...)` resolves, and a test that asserts on it immediately is racing. That is exactly how
+`auto-submit-stale.test.ts` passed on its own and failed when run alongside another file under load.
+The test now polls for the row rather than pretending the write is synchronous. Two other shape
+facts cost a round trip: the event name lives in the **`action`** column (not `event`), and
+`entityId` is the **bare session id**, not `session:<id>`.
+
+**Test isolation for the interlock.** The close path already had three 409 gates above the new one,
+so `loading-interlock.test.ts` asserts the specific `missingCount` body rather than a bare 409 —
+a bare 409 could be the FIFO gate firing and would pass for the wrong reason. FIFO is kept inert by
+construction: `findEarlierUnfinished` returns null when a session has no accepted
+`changeover_operators` row, so the fixtures create none. Free-scan-ness in the auto-submit fixtures
+is `bomId: null` throughout, since the job keys purely on status and inactivity.
+
+**The close gate broke one existing test, correctly, and the fix was in the fixture.**
+`deviations.test.ts` closed changeovers whose BOM was entirely unverified and expected 200 — that
+only passed because closing an unfinished changeover *was* the bug. Two closes in that file expect
+to succeed (the approved-deviation and rejected-deviation cases; the pending case is answered by the
+deviation gate above mine), so those two now call a `verifyFixtureFeeder` helper first. It is
+deliberately NOT in `makeSession`: the tests that scan `F01` through the API would then hit the
+duplicate-scan path and fail for an unrelated reason — which is exactly what happened on the first
+attempt, and is worth remembering before moving a fixture's setup up a level.
+
+**A flake I first explained wrongly, and the correction.**
+`operator-scope.test.ts` > "my-stats returns a chartable series without the trashed session" failed
+once, with the session's `start_time` reading back 5h30m ahead of the process clock — so its day
+bucket landed on *tomorrow*, outside the 7-day window. I recorded that here as the latent IST-naive
+skew on session rows. **That was wrong.** Measuring the round trip directly
+(`INSERT … RETURNING start_time, start_time::text, now()`) gives a **0.0-minute delta**: the column
+is written and read back as the same instant, and the connection's `TimeZone` is `Asia/Kolkata`
+throughout. Re-running the test passes unchanged. The real cause was the DB clock and the Node
+process clock disagreeing transiently — this machine's clock demonstrably drifts (uptime read
+`3:20`, then `2 days`, then `48 min` within one session).
+
+The lesson is the one worth keeping: I inferred a mechanism from a **single observation** of a
+number that *looked* like a timezone offset, and wrote it down as fact. `+5h30m` is exactly the IST
+offset, which made the wrong explanation feel obvious — the cheap disproof was one `RETURNING`
+clause away. Prefer measurement of the round trip over a plausible story about the offset. The
+assertion now prints the response so the next occurrence is diagnosable without a bisect; the test
+itself is unchanged.
+
+
+**Two mistakes worth keeping, both caught by running rather than reading.** `auditLog` is
+fire-and-forget (above), and my first instinct for `operator-scope` was to add
+`ADMIN_BACKGROUND_JOBS=false` — it changed nothing, because the new job was never the cause. The line
+was reverted rather than left in as decoration.
+
+---
+
+# Deviations: the register, analytics + export, reminders, and supervisor visibility
+
+**Context.** The deviation workflow was complete but one-directional: a QA officer saw only what was
+still `pending`, so once a decision was made the record left the UI entirely — it survived in the
+database and in one changeover's report, and nowhere else. No filter, search or export; no
+cross-changeover view; no reminder for a deviation that had stalled a closure (handovers had one);
+and since the role/nav change a supervisor could not see deviations at all. Four slices, no schema
+change and no migration — every field already existed.
+
+**Slice A — supervisor READ access. This reverses the earlier "supervisor drops all four Quality
+screens" decision, deliberately.** `mayRead = requireRole("qa","supervisor")` on the four reads;
+`mayManage = requireRole("qa")` on every write. A supervisor oversees the substitution record — what
+was swapped, by whom, what was written about it — without holding the quality gate. The page renders
+read-only for them (no editors, no upload, no report checkbox, no approve/reject) with a
+"Read-only — QA makes the decision" line; attachments stay viewable, because they are the evidence.
+The nav and route guard followed automatically from `PAGE_ACCESS` — the payoff of the single-table
+work. Three of those reads had **no guard at all** before this (`/deviations/:id` and both
+attachment GETs), so operator and storekeeper could fetch a deviation and its paperwork by id; they
+are now qa+supervisor.
+
+**Slice B — the register.** `GET /deviations` with status (`pending|approved|rejected|all`, default
+`pending` so a caller that omits it gets the queue's meaning), date range, feeder, line, session,
+free-text search over substituted/standard component, reason and reference, plus limit/offset and a
+`total`. Newest first. The page gained **Awaiting decision | History | Insights** tabs; the Pending
+tab is untouched — same endpoint, same oldest-first order, no filters. Two details that are easy to
+get wrong: the feeder filter normalises **both** sides through `sqlFeederExpr` (comparing the raw
+column spelling is described in that file as "the whole bug"), and the date bounds compare inside the
+database (`>= ${from}::date`, `< (${to}::date + interval '1 day')`) so `to` covers the whole day and
+no JS-Date/UTC mismatch creeps back in.
+
+**Slice C — analytics and export.** The register export is a `deviations` report type plugged into
+the pipeline that already existed: `ReportService.generateDeviationRegisterReport` + the allowlist
+and switch in `routes/reports.ts`, so it inherits pdf/xlsx/csv, `recordExport`, the export history
+and the archive policy for free. A `GET /reports/deviations` preview route was added too, mirroring
+the other types — without it the /reports page's fetch switch had no case and threw "Invalid report
+type" while the export worked, a mismatch that would have read as a broken preview. The Insights tab
+**aggregates in the browser** from rows the filter bar already returned (four recharts panels,
+`hsl(var(--primary))` bars over `hsl(var(--border))` grids, matching QAInhouseRejection): a server
+aggregate would have been a second query with its own filter logic to keep in step.
+
+**Slice D — reminders and bulk decide.** `remindPendingDeviations()` follows the handover reminder:
+interval + `unref()`, stateless (window derived from `raised_at` each tick, so no "last reminded"
+column), a **DB-clock-domain** window, `pushNotification` to qa, bounded at 2h→8h — 2h because the
+splicing QA gate already documents that as its deadline, 8h because past that the shift is gone. It
+is the one record that blocks a closure, so it will not resolve itself.
+`POST /deviations/bulk-decide` reuses an extracted `applyDecision` — the same compare-and-set, audit
+entry and notification the single routes use. A bulk endpoint that wrote one summary audit entry
+would weaken the trail precisely where the batches are largest. Per-row outcomes come back, because a
+partial result is the normal case when two QA logins share a queue. Approve-in-bulk is confirmed
+explicitly; it is the quality gate for every row in it.
+
+**Verification.** `deviation-register.test.ts` (new, 15 tests): the register (default status, status
+filter, normalised feeder, search, pagination, supervisor can read, operator 403), bulk decide
+(per-row audit entries, partial batch reported, supervisor 403), the reminder window (a 3h-old one
+chased; 10-minute and 9-hour ones not; a decided one never), and the export (the generator returns
+rows; `deviations` passes the allowlist — asserted via the *format* error, which proves the type got
+past the allowlist without writing a file). Fixtures back-date with SQL `now() - make_interval(...)`,
+because every window here is deliberately computed in the database's clock domain.
+
+**A test bug, not a code bug:** the partial-batch test initially sent the same row the reminder test
+depended on being pending, and approving it there consumed the fixture — which also made "never
+chases a decided one" pass on an empty list. Separate fixtures fixed it; the reminder now genuinely
+fires. Same class as the earlier empty-list false pass: an assertion that a list does NOT contain
+something is satisfied by an empty list.
+
+**A harness bug in the browser check:** `buttons` holds strings (mapped `textContent.trim()` in the
+page), but the negative assertions compared `b.textContent === "Reject"` — `undefined === "Reject"`,
+so "supervisor sees NO Reject control" passed for no reason. The positive assertion is what caught
+it. And the History assertion searched only the first 400 characters of the page, which is all
+header and nav, so it never reached the record.
+
+**Verified:** 29 files, 378 passed / 14 skipped / 0 failed — the count reconciles exactly (previous
+358 + 16 from the new file + 18 from three new matrix rows at 6 assertions each). Browser, per role,
+13/13: QA sees Approve/Reject/checkboxes and no read-only notice; a supervisor sees none of the
+controls, no checkboxes, is told it is read-only, has the Deviations nav link, and History shows the
+record with its decision. No console errors.
+
+---
+
+# Two real defects fixed, and two "known issues" that were not
+
+Working back through everything flagged as outstanding. Two were genuine; two were my own stale
+or mistaken claims, corrected here so they are not carried forward again.
+
+**FIXED — the auto-submit race is closed, not narrowed.** `completeLoadingStage` updated the status
+unconditionally, so a session closed between the stale-session job's read and its write could be
+dragged back out of `completed` into the QA queue. The job re-read first, which shrank the window
+but could not close it. Both of the function's UPDATEs are now conditional on
+`status = 'active'`, and it returns **`null`** when nothing matched. That is safe because all three
+callers already guard for `active` — the explicit submit-qa route and both after-scan
+auto-transitions — so no legitimate path changes; only the race does. The null is handled at each
+caller so none of them reports a transition that did not happen: submit-qa returns 409 rather than
+claiming `pending_qa`, the two auto-transitions leave the in-memory session alone, and the job skips
+its audit and notification. This also closes the same window for two concurrent submits.
+
+**FIXED — the report contradicted itself on completion.** `completionPercent` was
+`okScans / bomRows`: the numerator counted **scans** (one per FEEDER) and the denominator counted
+**BOM ROWS**, and one feeder can carry several rows. On a two-row BOM with one feeder scanned it
+read **"50% complete"** alongside **"missing: 0"** — verified, not asserted: the new test fails on
+the old expression with exactly `expected 50 to be 100`. It is now derived from `missingCount` via a
+shared `completionPercentFrom`, so the two figures cannot disagree by construction. Applied at both
+call sites (the report payload and the summary) because two copies of a formula is how they drifted
+in the first place. `feeder-number-matching.test.ts` gained the case that distinguishes them (one
+feeder, two BOM rows); the existing assertions used a one-row BOM, where both formulas give 100 and
+so proved nothing.
+
+**NOT A BUG — the free-scan progress bar.** I had flagged it as showing a misleading 0% while END
+stayed enabled. The whole BOM panel is already wrapped in `{!isFreeScan && …}`, so it never renders
+for a free-scan session at all. The flag came from the readability work's notes rather than from the
+code, and I repeated it without checking.
+
+**NOT A BUG — the `isValidIpOrCidr` trailing-slash allow-all.** I cited this from the memory INDEX,
+which still read "UNFIXED". The memory file itself, and the code, both say otherwise:
+`ipMatch.ts` routes both `matchesIp` and `isValidIpOrCidr` through one strict `parseEntry` that
+rejects a bare `192.168.1.0/` (`!prefixRaw`), non-digit prefixes (`PREFIX_RE`, deliberately not
+`Number()`, which is what read `""` as `/0`), `…/24/8`, and any whitespace. The index line was the
+stale part; corrected. **Lesson: an index is a summary, and a summary can rot while its file stays
+accurate — check the file.**
+
+**Also fixed:** the stale comment in `routes/deviations.ts` pointing at a `requireNoPendingDeviations`
+that was never written under that name; it now names the real inline `countPendingDeviations` check
+in the close path.
+
+**Checked and deliberately left:** `dashboard.tsx`'s `showTrashBin` queries are dead code
+(`setShowTrashBin` is never called), not a defect — deleting another author's dead code is not this
+change's job. The failed `smt-verification.service` unit points at a missing
+`/usr/local/bin/system-restart-recovery.sh`; that is machine configuration, not the repo.
+
+
+
+
+
+
+
+
+---
+
+# BOM re-import, mandatory Sr No, and prefix-tolerant spool matching (2026-10-12)
+
+Three features, requested together, that turned out to need very different amounts of work. Two of
+them were mostly *already there*; the third was the real defect.
+
+## 1. Prefix-tolerant matching — the actual bug
+
+**Symptom.** A spool label prints the vendor's own prefix in front of the part number it is: the BOM
+says `CQ05S8F5600T5E` (Royal Ohm CQ series, per `docs/samples/`), the label scans
+`30PCQ05S8F5600T5E`, and verification rejects it.
+
+**Root cause.** Every comparison was a bare exact string compare — `trim().toUpperCase() ===` —
+and it was duplicated across **five backend sites and three frontend ones**, each of which would
+have needed fixing separately:
+
+| Site | What it compared |
+|---|---|
+| `services/scan-validation-pipeline.ts` | 8 near-identical `matchMpnN` methods + a tokenized internal-PN check |
+| `routes/verification.ts:938`, `:2157` | two copies of the same mpn1..8 block |
+| `routes/sessions.ts` `verifyMPN`, `verifySpliceMpn`, and the report's inline block | three more, each with its own spelling |
+| `services/validation-service.ts:127` | `scannedMpn === expectedMpn`, not even case-folded |
+| `feeder-scanner`: `utils/mpnUtils.ts`, `data/bom.ts`, `Splicing.tsx`, `ActiveSession.tsx` | the client-side mirrors |
+
+**Decision: one shared matcher, exact-first, with hand-written prefix and suffix lists**
+(`lib/scanMatch.ts`). `normalizeScan` uppercases and drops whitespace/control/zero-width characters;
+`matchesBomValue` compares for equality, and only then tries removing **one listed prefix and one
+listed suffix**. `matchScanToBom` wraps it for a whole row, with **an exact match anywhere in the row
+beating any stripped one**, so a sibling value cannot shadow an MPN that legitimately starts with a
+prefix character.
+
+**A spec disagreement, resolved explicitly.** The request said "the prefix can be anything, up to 4
+letters, and the suffix up to 2". Read literally that overturns the same document's rule 4 ("Do NOT
+use contains, fuzzy, or partial matching… this prevents false positives that would wrongly accept the
+wrong component") and flips two of the eight test cases it mandates (`XX30PCQ05S8F5600T5E` and
+`CQ05S8F5600T5E123` must NOT match). On an SMT line a false positive loads the wrong reel and nothing
+downstream catches it, so the loose reading was rejected in favour of **enumerated** lists whose
+entries may be up to 4 chars (prefix) and 2 chars (suffix). The practical coverage is the same; the
+difference is that every accepted prefix is one a human wrote down. All eight mandated cases stay
+green, negatives included.
+
+**Deliberately NOT unified: precedence and tokenization.** `verification.ts` tries MPN1..8 *before*
+the internal part number; `sessions.ts` does the reverse; and the internal part number is tokenized
+on `/\s+/` in one place and `/[\s/]+/` in another (the latter pinned to the client by a comment).
+Those disagreements change which `matchedField` a scan reports, so unifying them would quietly move
+existing report output. The matcher unifies the **comparison** only. `matchesBomValue` exists as a
+separate export precisely so each site can keep its own order.
+
+**The trap that would have broken the real customer BOM.** `normalizeScan` strips whitespace, and the
+real file stores a multi-token internal part number (`INTBUZ/R&D/R1.1 /T-206506`). Normalizing the
+stored value *once* collapses it into a string that equals neither token, so every scan of that
+BOM's internal number would have started failing silently. `bomScanValues` therefore normalizes the
+whole value **and each token individually**, and there is a test that fails if it stops doing so.
+
+**Why the function exists twice.** `lib/shared` is not a workspace package, and
+`scripts/package-release.sh` **deletes it from every release tarball** while gating the rest of the
+tree behind a hardcoded keep-list. Adding a shared package would mean editing release tooling that
+this repo's own history says fails silently when missed. So `scanMatch.ts` is one deliberate copy per
+artifact, with the **same test table in both** `__tests__/scanMatch.test.ts` files. The client copy is
+advisory — the server is authoritative and stores the result — so drift costs a confusing message,
+not corrupt data. If that trade ever stops being worth it, revive `lib/shared` *and* fix
+`package-release.sh` in the same change.
+
+**Verified.** 26 tests per copy, including all eight mandated rows, the three negatives, exact-first
+ordering, ambiguity, and the multi-token case. Full api-server suite: **414 passed / 0 failed**.
+
+## 2. Sr No — enforcement, not construction
+
+`bom_items.sr_no` already existed, was already parsed by the wizard, already rendered first in the
+table, and the real customer file already carries `SR NO` as column 1. What was missing was
+*enforcement*, plus two latent bugs found on the way:
+
+- **`HEADER_ALIASES` had no `srNo` entry**, so `headerIndex.srNo` at the CSV branch was *always*
+  undefined and every server-parsed row stored a blank sequence number. Fixed (aliases `Sr No`,
+  `Sr. No.`, `S.No`, `Serial No`, `SL No`, …).
+- **`HEADER_ALIASES` had no `values` entry either**, and `headerIndex.values` was read at the same
+  place — the Values column of every customer sheet was being parsed into nothing. Fixed.
+
+**Header-row detection.** The customer's own workbook is not a clean table: its first rows are a
+title block (`BILL OF MATERIAL`, `Format No.: RF/`, `Rev No :- 00`, …) and the real header only
+appears after them (row 3 of 15, in the sample). Assuming row 0 was the header meant a raw customer
+file either failed or imported the title block as data. `findHeaderRow` scans the first 20 rows for
+the one naming a **Feeder Number** column — that specific anchor, so a stray title-block cell reading
+"Description" cannot win.
+
+**And the workbook carries its header row TWICE** (rows 3 and 4 of the sample). Importing the repeat
+created a feeder literally named "Feeder Number" and an item whose Sr No was "SR NO". `sheetRowsToItems`
+now skips a row that matches the header cell-for-cell. The test asserts **8** items from the real
+sample, not 9 — that number is the regression signal.
+
+**`assignSrNo`.** Blanks are filled by position, **skipping numbers the file already uses**, so a
+half-numbered sheet does not collide with itself. Duplicates in the file are **reported, not silently
+repaired** — a colliding Sr No is a real signal about the customer's workbook — and renumbering is
+opt-in via `renumberSrNo`, which numbers everything 1..N in file order.
+
+**Export.** `"Sr No"` is the first key of the BOM export row (`routes/reports.ts`). That one line is
+the whole change: `export-service` derives the xlsx columns, the PDF headers and the CSV header from
+`Object.keys(reportData[0])`, so insertion order *is* column order.
+
+**Verified against the real artifact.** `bom-sr-no.test.ts` reads
+`docs/samples/Intermittent Buzzer E-BOM-Rev-001_1 (1)1 (1).xlsx`, parses it end to end, and asserts
+the 8 feeders and the customer's own non-sequential Sr Nos (`1, 2, 13, 14, 15, 16, 17, 18`) are
+preserved verbatim. 16 tests.
+
+## 3. Re-import — replace in place, irreversibly
+
+**The spec's "re-link history to the new line items" does not apply here.** There is no foreign key
+from any history table to `bom_items`: `feeder_scans` and `scan_records` are keyed by a feeder
+**number** plus a session, `splice_records` by a changeover id, and `changeover_sessions.bom_id`
+points at `boms`. Keeping the BOM id therefore preserves history **automatically**, and closed
+sessions additionally read their own `bom_snapshot`. Feature 1.5 collapsed from a re-linking
+subsystem into a read-only orphan *report*: which feeder numbers the recorded history still
+references that the new file no longer contains. Nothing is deleted or rewritten.
+
+**Decision: replace in place, and hard-delete the old items.** The user chose the irreversible option
+explicitly, after the alternative was spelled out (soft-delete would have kept the previous revision
+in the BOM's Trash). Because the replaced rows cannot be recovered, the irreversibility is
+**mitigated rather than hidden**: a `BOM_REIMPORTED` audit entry inside the same transaction records
+the before/after counts and the new revision, the route stays behind `requireStepUp`, and the preview
+says in as many words that the confirm is permanent. `BOM_REIMPORTED` was added as its own event
+rather than reusing `BOM_IMPORTED`, so a destructive replace is findable by event name — the same
+reason `BOM_PERMANENTLY_DELETED` already exists.
+
+**`preview` defaults to TRUE.** Everything before the transaction is a `SELECT`, so a caller that
+forgets the flag gets the diff and writes nothing. Committing requires an explicit `preview: false`.
+
+**A bug the integration test caught, which is why it was worth writing.** The first version accepted
+the bare-array body the import wizard has always posted — but **an array cannot carry a second
+field**, so `preview: false` was unreachable: the commit path could never be entered. `readItemsFromRequest`
+now also accepts `{ items: [...], preview, renumberSrNo }`. The array form still works and still
+previews only, which fails closed.
+
+**Second bug, same run.** `hasMeaningfulBomValue(value)` did `value.trim()` on a `string`. A caller
+that omits an `mpnN` key (a partial array is a real request shape — the sheet parsers always emit
+every key, a hand-written payload need not) threw a TypeError, which surfaced as **500 on a request
+that should be a 400**. It now tolerates nullish. This was latent in the original import route too;
+it was simply unreachable there.
+
+**Diff key.** The spec said MPN/P/N with Sr No fallback. Feeder number is the right identity for
+*this* codebase — it is what scans match on, what the report joins on, and what the table is ordered
+by — and keying on MPN would mark every row removed-and-added the moment a customer reorders their
+sheet or corrects a part number, which is exactly the change the user is trying to see. So:
+`feeder_number` primary (compared with the existing `normalizeFeederNumber`, so `FL-32` and `fl32`
+match), `sr_no` fallback for a row whose feeder moved, and **every changed field is listed**, not
+just a count. A case/punctuation-only feeder change is still reported as a change, because the stored
+value genuinely does change and a preview that stayed silent would be lying about what the confirm
+button does.
+
+**Schema.** Two new columns on `boms`, via an idempotent one-off script
+(`lib/db/src/add-bom-revision-columns.ts`, mirroring `add-cavity-count-column.ts`):
+`updated_at` (nullable — a `created_at` default would assert someone touched it when it was made) and
+`revision_number` (integer, default 1, bumped in place). **`revision_number` is deliberately separate
+from `revision_label`**, which belongs to the new-row revision lineage (`parent_bom_id`/`is_latest`,
+still live at `bom-comprehensive.ts:165`). The app therefore has two meanings of "revision"; merging
+them is a larger change than this request and was not done.
+
+**Gotcha for anyone editing `lib/db`:** it is a `composite` project with `emitDeclarationOnly`, so
+api-server reads its **built** `dist/*.d.ts`. A schema edit is invisible to `tsc` until `npx tsc -b`
+is run in `lib/db`. That is what "`updatedAt` does not exist" meant.
+
+**Verified.** `integration/bom-reimport.test.ts` (9 tests, real database, `DATABASE_URL_TEST`-gated)
+proves the preview writes nothing, that a forgotten flag still writes nothing, that a confirm replaces
+atomically and bumps the revision exactly once while keeping id and `created_at`, that an invalid row
+refuses the whole batch leaving the BOM untouched, that a header-less file is refused with the
+parser's own message, that Sr No is generated, that a scan row survives the replace with its data
+intact while its feeder is reported orphaned, that a locked revision is refused, and that the audit
+entry records what was replaced.
+
+
+## A short JWT_SECRET made three integration files order-dependently red (2026-10-12)
+
+**Found while** verifying the BOM work against a scratch DB. Three integration files
+(`autolegacy-ordering`, `feederFlow`, `qa-name-attribution`) set
+`process.env.JWT_SECRET ??= "integration-test-secret"` — **23 characters**, below the 32-char
+minimum. Every token they signed was rejected by the auth guards, so every authed request in those
+files came back **401**, which reads exactly like a broken feature rather than a broken test
+fixture. (Same failure mode already recorded for the local dev env.)
+
+**Why it was intermittent rather than always-on.** `??=` only assigns when the variable is unset, and
+vitest runs several files per worker. Whichever file ran *first* in a worker decided the secret for
+the rest of that worker — so a long-secret file running first masked the bug entirely, and these
+three files passed. Adding one more integration file changed the file→worker distribution enough to
+put a short-secret file first, and the suite went red in files nobody had touched. That is the worst
+shape a test bug can take: it looks like a regression in whatever was changed last.
+
+**Decision: raise all three to the 32+ char default the other integration files already use**, with a
+comment naming the minimum and the `??=` hazard. Verified by forcing a long secret (`6 passed`) and
+by running each file alone (`feederFlow` 2, `qa-name-attribution` 3, `autolegacy-ordering` 6).
+
+**Checked and deliberately left:** the remaining integration-suite noise is *contention*, not
+correctness. With 30 files each cold-importing the whole API, `hookTimeout` (60s, raised from 10s
+when there were nine files) and `testTimeout` (30s) are both exceeded occasionally under parallel
+load. Every file that timed out passes when run alone. Raising the ceilings would hide a real
+throughput problem rather than fix it; the honest fix is fewer cold imports per worker, which is a
+separate decision.
+
+
+## Re-import read a CSV's header as seven rows, so editing an MPN was a no-op (2026-10-12)
+
+**Phase 0 of the remediation pass. Reproduced before changing anything.**
+
+**The report.** Re-import a BOM after editing `MPN 2` and `Make`: the preview said nothing had
+changed, confirm appeared to do nothing, and repeating the import reproduced the same nothing.
+
+**What was NOT wrong.** Measured, not assumed:
+
+* the diff compares and names **all 25** columns — each was mutated in turn and each reported
+  exactly one changed row naming that field;
+* the `.xlsx` path parses the customer's real workbook correctly, `MPN 2` and `Make 2` included;
+* `HEADER_ALIASES` covers every column of the real workbook;
+* CSRF is not involved — `main.tsx:26` patches global `fetch` to attach `X-Requested-With`, so the
+  dialog's two raw `fetch` calls (which look like they would 403) pass;
+* `PasswordConfirmModal` closes itself before firing `onConfirmed`, so there is no loop.
+
+**The cause.** The customer's own CSV has a **header row spanning physical lines 6–12**, because two
+of its header cells are quoted and contain a newline:
+
+```
+SR NO ,Feeder Number ,Item Name,RDEPL PART NO.,"
+Required Qty  
+",Reference,Values,"Package/
+Description",DNP Parts,"Make/
+Supplier 1",Part No. ,"Make/
+Supplier 2",Part No. ,"Make/
+Supplier 3",Part No. ,Remarks
+```
+
+`parseCsvRows` did `split("\n")` **before** `parseCsvLine` ran, so that one header became seven
+rows. Only the four columns on physical line 6 were ever indexed, and the file's 8 data rows came
+back as **20 fragments**. Every `mpn*` and `make*` column therefore parsed blank on *both* sides of
+the diff — so editing `MPN 2` or `Make` changed nothing that was being compared. Silent, stable, and
+therefore repeating forever. It is also invisible to a tidy synthetic fixture, which is exactly why
+it survived the original test suite.
+
+**Decision: parse the whole document at once**, tracking quotes and commas across the entire string
+rather than per line, and delete the now-orphaned `parseCsvLine`. One fix at the root — every CSV
+caller routes through `parseCsvRows`, so import and re-import both heal together. A CSV with no
+multi-line quoted field parses identically to before.
+
+**Evidence.** `artifacts/api-server/src/__tests__/bom-reimport-preview.test.ts` — **7 of 12 tests
+fail against the unfixed parser**, and the same 12 pass after. The file then pins the parser against
+the customer's real `.csv` and `.xlsx`, and runs the per-column change table over the real rows.
+
+**Found on the way, deliberately NOT fixed at first — the sheet's footer block is read as rows.**
+Below the last real row the customer's CSV carries a bare-PCB row (Sr 19, no feeder number) and a
+sign-off block (`Sr.No. | Rev. No. | …`, `PREPARED BY- MS. VAI`). `sheetRowsToItems` returned all
+three, because they are not blank, and the re-import route then refused the **whole file** with
+`missing feeder number`. That is the "errors" half of the report.
+
+> **SUPERSEDED (2026-10-12, same day).** Left unfixed pending a decision because it changes what
+> lands in a customer's BOM. **The decision was made and the fix is complete — see "Skip only
+> TRAILING non-BOM rows" below.** The paragraph above records the state at the time of writing; it
+> is no longer the behaviour.
+
+**Also decided here:** the commit failure now renders the server's own status + message inline in
+the dialog instead of only in a toast, since a toast that has scrolled away is indistinguishable
+from "it did nothing".
+
+**Test status.** api-server unit **426 passed / 0 failed** (414 before, +12 new). BOM re-import
+integration **10 passed / 0 failed** against a fresh scratch DB, including a new round-trip guard
+that re-imports a file twice and asserts the second preview reports zero changes — the test that
+would catch a phantom diff from a value that does not survive storage and read-back.
+
+
+## Skip only TRAILING non-BOM rows, and say which (2026-10-12)
+
+**Decision (user's).** A row with no feeder number is dropped **only if it trails**: it comes after
+the last row that *does* name a feeder. Every dropped row is listed in the preview
+("Ignored N trailing non-BOM rows: …"). A feeder-less row **between** feeder rows is a real defect
+in the sheet and still refuses the file, named in the dialog. Same rule in the CSV and `.xlsx`
+paths. Dropped rows never consume a Sr No.
+
+**Why trailing-only.** The customer's sheet puts its sign-off block *below* the data, so "after the
+last feeder" is exactly the sign-off. A gap in the middle is a different thing entirely — a row the
+customer forgot to number — and silently dropping it would renumber everything below it, changing
+the sheet's own Sr Nos without saying so.
+
+**Implementation.** One place, `sheetRowsToItems`, so both parse paths and both routes inherit it:
+find the last index holding a feeder number, keep everything up to it, report the rest. A sheet that
+names no feeder at all drops nothing — it is refused row by row rather than silently emptied into
+"no data rows".
+
+**Evidence.** `bom-reimport-preview.test.ts`, 16 tests: the real sample's sign-off block comes back
+as `ignoredTrailing: ["19", "Sr.No.", "PREPARED BY- MS. VAI"]` with 8 items and no generated Sr No;
+a feeder-less row in the middle is kept so the route can refuse it; a feeder-less sheet drops
+nothing. Integration: **the customer's real CSV re-imports end to end (8 items, 200)**, and a second
+preview of the same file reports zero changes.
+
+**Also pinned, awaiting a decision — the CSV's part numbers land in the wrong slot.** The workbook
+names its three supplier part columns `SPOOL Part No. / MPN 1..3` and maps them correctly. The CSV
+repeats a bare `Part No.` three times; `mpn1..8` only accepts the numbered forms, so none reaches an
+MPN slot. `internalPartNumber` (whose aliases do include a bare "Part No") claims the **first** one —
+so the KEMET part number is filed as the internal P/N — and the 2nd and 3rd are dropped. A
+CSV-imported BOM therefore verifies a spool by internal P/N but not by MPN. Fixing it moves which
+column is stored where, so it is a decision, not a silent fix; `KNOWN FINDING` test carries the
+evidence next to the workbook's correct mapping.
+
+
+## Phase 1.1 — what a re-import actually rewrites, measured (2026-10-12) — DECISION PENDING
+
+**Measured, not inferred.** The dev database was copied into a scratch database
+(`pg_dump` → restore, read-only on dev; dev confirmed unchanged afterwards) so the numbers are real
+and the backfill could be exercised without touching live data. Scratch dropped at the end.
+
+### The read rule, from the code
+
+`sessionBomItems` (`routes/sessions.ts:505`) is the only snapshot-aware reader:
+
+```
+if (status === "completed" && Array.isArray(bomSnapshot)) return snapshot;
+return live bom_items;
+```
+
+and `verificationService.validateScanAgainstBom` (`:207`) reads **live `bom_items` with no status
+filter and no snapshot at all**.
+
+**The finding that reframes this item: `bom_snapshot` exists on `sessions` ONLY.** The modern
+`changeover_sessions` table has no snapshot column — verified against `information_schema`, where
+the sole match is `sessions.bom_snapshot`. So a completed or QA-confirmed **modern** changeover
+reads the live BOM forever. That is exactly the bug `lib/bomSnapshot.ts` was written to fix for the
+legacy table, re-introduced by the newer one. Today's exposure is zero only because
+`changeover_sessions` is **empty in dev** (0 rows); it becomes real the first time the modern flow
+closes a session.
+
+### Sessions per status (dev, 52 sessions, 13 BOMs)
+
+| status | sessions | with snapshot | no BOM | reads LIVE |
+|---|---|---|---|---|
+| completed | 45 | 8 | 11 | **26** |
+| active | 4 | 3 | 0 | **4** |
+| qa_confirmed | 2 | 2 | 0 | **2** |
+| cancelled | 1 | 1 | 0 | **1** |
+
+Only statuses present in the data are listed; there is **no `rejected` session status** on either
+table — QA rejections live in `qa_rejections`, which holds no BOM read of its own.
+
+### Per-BOM exposure — the affected-session list a re-import would change
+
+| BOM | total | active | qa_confirmed | completed (live) | completed (frozen) | cancelled |
+|---|---|---|---|---|---|---|
+| 2 | 21 | 0 | 2 | 17 | 2 | 0 |
+| 3 | 4 | 1 | 0 | 2 | 1 | 0 |
+| 14 | 2 | 1 | 0 | 1 | 0 | 0 |
+| 1 | 1 | 1 | 0 | 0 | 0 | 0 |
+| 23 | 1 | 1 | 0 | 0 | 0 | 0 |
+| 16 | 7 | 0 | 0 | 2 | 5 | 0 |
+| 12 | 2 | 0 | 0 | 1 | 0 | 1 |
+| 13 | 1 | 0 | 0 | 1 | 0 | 0 |
+| 22 | 1 | 0 | 0 | 1 | 0 | 0 |
+| 21 | 1 | 0 | 0 | 1 | 0 | 0 |
+
+Every BOM carrying history has at least one live reader; none is currently safe.
+
+### Backfill, run against scratch only
+
+Dry run: **27 sessions across 9 BOMs** with no snapshot. Note `bom 2: 1 item -> 17 sessions` —
+that is the 300% case the script's own header describes.
+
+Applied to scratch: 27 written. Live readers fell from 26 to **0** completed sessions. Remaining
+live readers: 4 active, 2 qa_confirmed, 1 cancelled.
+
+**Output-preserving, checked rather than assumed:** all 34 completed sessions with a BOM now carry a
+snapshot whose array length equals their BOM's live item count (34/34).
+
+### Recommendation (NOT applied — awaiting the user's decision)
+
+**Prerequisite A — freeze the modern flow.** Add `bom_snapshot` to `changeover_sessions` and write
+it at close, mirroring `freezeBomSnapshot`. Without this no refuse/warn rule can be correct, because
+a finished modern changeover is indistinguishable from a running one.
+
+**Prerequisite B — run the backfill on real data** (explicit approval required; scratch dry-run and
+apply already verified).
+
+**The rule, two tiers:**
+
+* **Block — 409, not overridable.** A session doing work right now: legacy `active`; modern
+  `active`, `active_splicing`, `incomplete`. A scan already recorded can flip from verified to
+  FAILED after the fact, and that is the operator's live screen, not a report detail.
+* **Warn, name the sessions, require step-up again.** `qa_confirmed`, `pending_qa`, `qa_in_review`,
+  `handed_over`, and `completed` without a snapshot. Correcting a wrong BOM is the feature's whole
+  purpose, so refusing outright would block its main use — but the count and session ids go in the
+  preview and the confirm dialog.
+
+**`cancelled`:** terminal, no ongoing work, reads live today. Recommend the warn tier, and include
+it in the backfill so its report stops moving too.
+**`rejected`:** not a session status; nothing reads a BOM for it. Documented, no action.
+
+
+## BOM snapshot backfill — run on real data, terminal statuses only (2026-10-12)
+
+**Approved and applied to the dev database.** Backup first: `backups/smtverification-pre-bom-backfill-2026-10-12.dump` (615K, 57 table-data entries, `pg_restore --list` verified).
+
+**A defect the dry run caught, fixed before applying.** The script selected on `bom_snapshot IS NULL`
+alone, so it would have frozen **session 1109, status `active`** — the exact failure the snapshot
+exists to prevent: correcting a wrong feeder number mid-changeover is normal, the operator rescans,
+and a snapshot taken before close makes the report keep demanding the old feeder and call it missing.
+
+Fixed with an explicit allow-list, `TERMINAL_SESSION_STATUSES = ["completed", "cancelled"]`, exported
+from `lib/bomSnapshot.ts` and used by the script. Deliberately NOT the same list as
+`TERMINAL_STATUSES` in `routes/session-guards.ts` (which includes `incomplete`, for the FIFO-close
+rule) — the two answer different questions. `incomplete` is excluded here because the report only
+reads a snapshot when status is `completed`, so freezing an incomplete session would be ignored
+anyway.
+
+**Test:** `integration/backfill-bom-snapshots.test.ts` spawns the real script against a scratch DB
+seeded with one session per interesting status. **Reverting the filter makes it fail with
+`active must not be frozen: expected [ …3 items… ] to be null`** — verified, then restored.
+
+**Applied.** Dry run with the filter: 26 sessions across 8 BOMs (down from 27/9 — bom 23 dropped,
+which was session 1109). Applied inside a single transaction: 26 snapshots written.
+
+**Verified after:**
+* every completed session with a BOM has a snapshot — `still_null = 0`;
+* `length_mismatch = 0` — every snapshot's length equals its BOM's live item count;
+* **session 1109 has NO snapshot**, and the four `active` sessions are untouched;
+* **report rows identical for 34/34 frozen sessions**, compared on the fields the report renders
+  (feeder number, Sr No, internal P/N, qty, reference, values, package, make1-8, mpn1-8, remarks).
+  The first two attempts at this check both reported 0/34 and both were wrong — first the snapshot's
+  camelCase keys against `to_jsonb`'s snake_case columns, then an integer `id` serialised as `4`
+  against `"4"`. The data was correct throughout; the comparison was not. Recorded because a
+  measurement that silently answers "different" for the wrong reason is worse than no measurement.
+
+**WHAT THIS DOES NOT DO — the original state is unrecoverable.** The backfill freezes each session's
+BOM **as it is today**, not as it was when the changeover ran. Any BOM edit made before today is
+already baked into both the live table and the audit log's ability to reconstruct it (the log records
+"BOM item #4 edited" with no before/after). So the 300% report bom 2's sessions show today is
+preserved, not corrected — the point is that those reports stop changing from here on. This was the
+explicit decision when the script was written; restating it here because applying it made it real.
+
+**Still open:** the modern `changeover_sessions` table has no snapshot column and nothing ever sets
+it to `completed`/`cancelled`, so every modern changeover reads the live BOM permanently. See the
+guard measurement below.
+
+
+## Re-import guard — all non-terminal sessions block (2026-10-12)
+
+**The rule (user's).** A re-import is refused with **409** while any session on that BOM is
+non-terminal. Terminal is exactly `completed` / `cancelled`. Terminal-but-still-live sessions warn
+instead: the preview lists them and the confirm dialog names them. The 409 names every blocking row.
+
+**Why it blocks rather than warns.** Sessions read the **live** `bom_items` unless finished, so
+replacing the line items rewrites what they report — a scan already recorded can flip from verified
+to FAILED because the feeder it matched no longer exists. That is the operator's live screen.
+
+**Both session models.** `changeover_sessions` (modern) and `sessions` (legacy) both carry `bom_id`;
+the guard queries both. Checking one would have left the other open.
+
+**TERMINAL is not `TERMINAL_STATUSES`.** `routes/session-guards.ts:47` has
+`["completed","cancelled","incomplete"]` for the FIFO-close rule; `verification.ts:430` uses
+`NOT IN ('completed','cancelled')`. This guard uses a **third**, shared constant —
+`TERMINAL_SESSION_STATUSES` in `lib/bomSnapshot.ts` — because it answers a third question (does this
+session still read the live BOM?). The three are deliberately not merged: unifying them would move
+report output and the FIFO rule, which is a separate decision.
+
+**Fail-closed.** The check runs before the preview AND again inside the write path, so a session that
+starts between the two requests is still caught. If the query throws, the handler's catch answers 500
+and nothing is written — a failed safety check can never be read as a clean one.
+
+**Measured first — the reason no release valve was built.** Every INSERT/UPDATE path into
+`changeover_sessions` was enumerated: one production INSERT (`verification.ts:219`, in
+`POST /api/verification/sessions`), 8 UPDATEs, all in `verification.ts`, writing only `active`,
+`pending_qa`, `qa_in_review`, `qa_confirmed`, `incomplete`. **Nothing sets `completed` or
+`cancelled`.** Row counts: dev `smtverification` = 0; scratch only what a test creates; production
+was **not measurable from this machine** (no prod DB reachable — the client runs remotely). The
+endpoint is registered and live but has **no UI caller**: the frontend only calls
+`GET /api/verification/sessions/active`. So the table is **dormant, not legacy** — callable, empty,
+and with no route in from the app.
+
+**Consequence, stated rather than hidden:** because no modern session can reach a terminal status,
+every modern changeover blocks a re-import of its BOM permanently, and there is no close/cancel
+action to clear it. The 409 says exactly that and tells the user to contact the developer, rather
+than pointing at an action that does not exist. Building an admin-only cancel action (step-up +
+audit event) is a **separate item pending the user's approval** — deliberately not folded in here.
+
+**Tests.** `integration/bom-reimport.test.ts`, 24 tests. A refusal is asserted for each non-terminal
+status on the legacy model (`active`, `qa_confirmed`, `pending_qa`, `qa_in_review`, `handed_over`,
+`active_splicing`, `incomplete`, `splicing_pending_qa`) and for an unfinished modern changeover; the
+409 is asserted to name **every** blocking row with its status and model; the warn tier is asserted
+to list a cancelled session and a completed-without-snapshot one, and to omit a completed-with-
+snapshot one; and a completed session's frozen BOM is asserted byte-identical after a re-import that
+really did replace the live rows. **Neutering the helper fails 11 of them** — verified, then
+restored.
+
+
+## Phase 1.2 — one tokenization for the internal part number (2026-10-12)
+
+**Measured first, then decided.** The internal part number was tokenized THREE ways, and the choice
+changed which scans were accepted:
+
+| Tokenizer | Where it ran |
+|---|---|
+| `/\s+/` | live changeover scan submit (`scan-validation-pipeline`), `verificationService.verifyMPN`, the report |
+| `/[\s/]+/` | `POST /sessions/:id/scans` (`sessions.ts`), and the **client** (`mpnUtils.buildCandidates`) |
+| `/[\s,;/|]+/` | dead code — `ActiveSession.tsx:165`, defined and never called |
+
+For the customer's real value `INTBUZ/R&D/R1.1 /T-206506`, **9 of 10 plausible scans disagreed
+across paths**, and the two live scan endpoints accepted different scans for the same BOM. Four
+distinct failures: the client offered tokens every whitespace path refused; `verifyMPN` rejected the
+BOM's OWN stored value (it compared tokens only, never the whole normalized value); prefix tolerance
+was unreachable in the main path because the separator stayed glued to the token (`/T-206506`, so
+stripping `30P` from `30PT-206506` landed on nothing); and the sessions endpoint accepted fragments
+the rest rejected.
+
+**Decision (user's): strict whitespace tokens plus the whole value — no slash splitting.**
+
+Candidates are: the whole value whitespace-stripped, each whitespace-separated token, and each token
+with its leading/trailing `/` trimmed. A token is **never split further**, so `R1.1`, `R&D` and
+`INTBUZ` are not candidates — and a prefix does not rescue them (`30PR1.1` strips the listed `30P`,
+lands on `R1.1`, finds nothing). One helper, `internalPartNumberCandidates` in `lib/scanMatch.ts`,
+used by every path. The client offers exactly these candidates, so the screen and the server agree.
+
+Rejected: adopting `/[\s/]+/` everywhere, which would have made `R1.1` — a revision number — a valid
+scan of that row.
+
+**Verdict-change list, per path (the user asked for this before applying).**
+
+* **Newly passing** — every one is the stored value, the edge-trimmed token, or a listed prefix on
+  one: the whole value, `30P`+whole, `P`+whole, `T-206506`, `30PT-206506`, `PT-206506`. On the scan
+  submit path only `T-206506`, `30PT-206506` and `PT-206506` are new; on verification and the report
+  all six are. **No scan newly passes without a listed prefix or suffix.**
+* **Newly failing** — `INTBUZ`, `PINTBUZ`, `R1.1`, `30PR1.1`, `R&D`, and only on
+  `POST /sessions/:id/scans`, which was the one path accepting them. These are exactly the fail rows
+  the user specified. Fragments and a revision number stop verifying a reel.
+* **Unchanged** — the adversarial rows still fail: `XX30PT-206506`, `QINTBUZ`, `30P30PT-206506`,
+  `T-2065061`, `20650`, `206506`, `INTBUZ/R&D`, `INTBUZ R&D R1.1 T-206506`.
+
+**`verificationService.verifyMPN` was also converted**, incidentally fixing a real defect: it
+compared with a bare `normalize(x) === normalize(scanned)` and so had NO prefix tolerance at all —
+it accepted none of the vendor-prefixed labels the rest of the app accepted. Its mpn1..8 precedence
+and `isPrimary` semantics are unchanged, so `matchedField` does not move.
+
+**Evidence.** `__tests__/internal-part-number-tokenization.test.ts` — the mandated table (whole,
+`30P`+whole, `P`+whole, `T-206506`, `30PT-206506`, `PT-206506` pass; `INTBUZ`, `PINTBUZ`, `R1.1`,
+`30PR1.1`, `R&D` fail) asserted independently on the scan-submit path, the verification service, and
+the report composition, plus an explicit "no path disagrees with any other" assertion and a set of
+loose-match guards a `contains`/fuzzy matcher would have failed. The same table is pinned into the
+client copy's test. The eight mandated `CQ05S8F5600T5E` rows stay green.
+
+**Reverting the helper fails 8 tests** — the six pass rows, the candidate-list assertion, and the
+drift check — verified, then restored.
+
+**New: `__tests__/scanMatch-parity.test.ts`** (the Phase 1.3 drift check). The two `scanMatch.ts`
+copies are deliberate — `scripts/package-release.sh` deletes `lib/shared` from every tarball — so the
+files are compared directly: everything below the preamble must be byte-identical and the exported
+surface must match. It reports the first differing line rather than dumping two files. Proven to fire
+by the temporary revert above.
+
+**Left alone deliberately:** `ActiveSession.tsx:165` `tokenizeInternalPartNumber` is dead code —
+defined, never called, so it is not a verdict path. Mentioned rather than deleted.
+
+
+## Phase 1.3 — cross-row prefix ambiguity, and the drift check (2026-10-12)
+
+**The trap.** Two BOM rows hold `ABC123` and `PABC123`. Scanning `PABC123` matches **both** —
+outright on the second, and on the first only after stripping the listed `P`. A
+`rows.find(row => matches(row))` loop returns whichever comes first, so the same scan verifies a
+different feeder depending on how the sheet was sorted.
+
+**Measured reachability first: no production path resolves a scan by VALUE across rows.** Every one
+keys the row on the scanned feeder number before comparing: `scan-validation-pipeline` resolves the
+row and then matches `bomScanValues` for that one row; `verification.ts:132` builds a `bomMap` keyed
+by `normalizeFeederNumber`; `sessions.ts` iterates `feederRows` for a single feeder. So this is a
+**contract guard for a public helper, not the fix for a live wrong-reel** — stated plainly rather
+than dressed up as a bug fix. It is pinned now because the next flow that resolves by value would
+otherwise inherit the trap silently.
+
+**Decision: exact beats stripped, across rows** — the rule `matchScanToBom` already applies *within*
+a row, where a listed prefix must not make an exact MPN unreachable. A stripped hit on a sibling is
+therefore **not** ambiguity when some row holds the value outright; it is shadowed, exactly as it
+would be within one row. Only when nothing matches exactly do stripped hits compete.
+
+New: `resolveScanAcrossRows(scanned, rows)` in `lib/scanMatch.ts` (both copies). It returns
+`{ row, ambiguous, matches }`, and **`row` is null when the match is ambiguous**, so a caller cannot
+silently take the first hit — the shape makes the wrong thing impossible rather than discouraged.
+
+**Evidence.** `__tests__/scan-ambiguity.test.ts`, 14 tests, the same contract pinned into the client
+copy's test:
+* the exact row wins **whichever order the rows come in** (both orders asserted);
+* a `rows.find(...)` loop is shown to return `prefixed` in one order and `plain` in the other — the
+  defect, demonstrated rather than described;
+* two rows matching only after stripping is `ambiguous: true` with `row: null`;
+* a single stripped hit is accepted without ambiguity;
+* an unlisted prefix (`XX`) creates no ambiguity at all;
+* empty/absent scan, no rows, and no match all yield nothing rather than a guess.
+
+**Honest limit:** because the helper is new, there is no old code for its tests to fail against. The
+"fails on the old code" demonstration here is the naive-loop test above, which encodes what the old
+approach does and asserts it is order-dependent.
+
+**The drift check (Phase 1.3's second half) is `__tests__/scanMatch-parity.test.ts`** — landed with
+Phase 1.2 and proven to fire by the temporary revert recorded there. It compares the two
+`scanMatch.ts` copies below their preambles byte-for-byte, reports the first differing line, and
+checks the exported surface matches. It caught a real drift during this phase: an edit applied to the
+frontend copy's test but not the server copy's.
+
+
+## Phase 1.4 — auto-submitted changeovers are marked and visible (2026-10-12)
+
+**The gap.** The stale-session job promotes an abandoned changeover to QA through the SAME
+transition the operator's END button uses — deliberately, so the two are identical downstream. That
+identity was the problem: nothing on the session said a human had not done it, and nothing said how
+much was missing when it went. QA saw an ordinary pending changeover. The fact existed ONLY as an
+audit entry, which is append-only and not a queryable per-row flag.
+
+**Decision (user's): two nullable columns on `sessions`** — `auto_submitted_at` and
+`auto_submitted_missing_count` — added by an idempotent `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`
+script mirroring `add-bom-revision-columns.ts`. Schema mirrored into Drizzle; `npx tsc -b` run in
+`lib/db`. `loadingQaMode` was explicitly NOT reused: it distinguishes an auto-CONFIRMED load, which
+is a different fact, and overloading it would have made both unreadable.
+
+* **NULL means "a human submitted it"** — which is every existing row, so nothing was backfilled and
+  no row was touched.
+* **The mark rides the same conditional UPDATE as the status change**, inside
+  `completeLoadingStage`'s `WHERE status = 'active'` path. A session therefore cannot be promoted
+  without it, and a promotion that loses the race writes neither.
+* **The count is a frozen historical fact** — "missing at auto-submit time". It is never recomputed
+  and never cleared, because QA working the queue afterwards would drive a live count to zero and
+  the badge would then read as a clean submission, the opposite of its purpose.
+* The audit event is kept, now carrying the count too.
+
+**Migration verified on scratch, not dev.** Restored the pre-backfill dump into a scratch database
+so it had the OLD shape (0 `auto%` columns), ran the script **twice** — both clean, proving
+idempotency — and confirmed both columns land nullable with **0 existing rows marked**. Dev and prod
+untouched; scratch dropped. **Applying it to dev/prod needs the user's go-ahead.**
+
+**Visibility — QA board done; report and detail payload NOT yet.** The QA board
+(`GET /api/verification/qa-queue`) now selects both fields on both session models, exposes
+`autoSubmitted: { at, missingCount } | null` per row (null for a human submission, so it is a marker
+on the exception rather than a field every row carries), and accepts **`?autoSubmitted=true`** to
+filter, applied after the sort and before pagination so page size still means what it says.
+
+**Tests.** `integration/auto-submit-marking.test.ts`, 5 tests: a stale session with 2 of 4 feeders
+missing is promoted with both columns set and the right count; it appears flagged on the board and
+the board filters to it; a normally-submitted session is NULL with no badge; a session that moved on
+first is NOT marked (the null-return path — asserted by driving `completeLoadingStage` directly on an
+already-completed session, which makes the race deterministic rather than timing-dependent); and the
+count stays at 3 after QA scans all three remaining feeders, proving it is frozen. **Neutering the
+patch fails 3 of them** — the two negatives correctly pass either way, since they assert NULL.
+Verified, then restored.
+
+**Fixture trap worth recording:** the job selects on
+`GREATEST(start_time, max(scanned_at), splicing_submitted_at) < now() - 6h`, so a test that backdates
+only `start_time` and then inserts scans stamped "now" produces a session the job correctly regards
+as busy. The first run failed for that reason — the bug was in the fixture, not the job.
+
+
+## Phase 1.4 — the release hazard: refuse to boot against an older database (2026-10-12)
+
+**The hazard.** The Drizzle schema now declares `sessions.auto_submitted_at` and
+`auto_submitted_missing_count`, and Drizzle generates EXPLICIT column lists from it. A build running
+against a database without them breaks `completeLoadingStage` — the shared END / submit-qa /
+auto-submit transition — and every other read of `sessions`. On a client PC that is the whole
+changeover flow.
+
+**Neither deploy path guaranteed the columns.** `install-local.sh` and `deploy-client.sh` both apply
+schema with `drizzle-kit push < /dev/null`, which is a DIFF against the Drizzle schema — and on a
+database with the drift these repos' own migration scripts exist to avoid, a non-interactive push is
+exactly where a column silently does not get added. Neither script ran the `lib/db/src/add-*.ts`
+scripts at all.
+
+**Fix, in three parts.**
+
+1. **`lib/schemaGuard.ts`** — `assertRequiredSchema()` queries `information_schema` and **throws**
+   `SchemaNotReadyError` naming the missing columns, that the migration is required BEFORE this build
+   starts, and the script to run. It throws rather than exiting so it is testable in-process;
+   `index.ts` catches and exits(1) before `server.listen`. A connection failure is deliberately NOT
+   reported as a missing column — unreachable and unmigrated are different problems with different
+   fixes. `findMissingSchemaColumns` is pure, so the decision is unit-testable without a database.
+2. **`scripts/package-release.sh`** — `lib/db/src/add-auto-submit-columns.ts` added to the keep-list,
+   so the prune cannot drop it from the tarball.
+3. **`scripts/install-local.sh` and `scripts/deploy-client.sh`** — an explicit, ordered step running
+   the migration **after `pnpm push` and before the service starts**. Order matters precisely because
+   the boot guard will refuse otherwise.
+
+**Test.** `integration/schema-guard.test.ts`, 5 tests. The old shape is produced **deterministically
+by dropping the two columns**, not by restoring a dump, so the test does not depend on a fixture file
+existing. It asserts the guard throws `SchemaNotReadyError` naming both columns, the "BEFORE this
+build starts" requirement and `add-auto-submit-columns.ts`; that the error carries the missing list
+structurally rather than only as prose; and that restoring the columns lets the check pass again.
+
+## Phase 1.4 — migration applied to the DEV database (2026-10-12)
+
+**Authorised by the user; dev only. Prod waits for the user at deploy time, before the code.**
+
+* Backup first: `backups/smtverification-pre-auto-submit-columns-2026-10-12.dump` (**621K**, 57
+  table-data entries, `pg_restore --list` verified readable).
+* Columns before: **0**.
+* Ran the script **twice** — both clean, proving idempotence.
+* Both columns land `timestamp without time zone` / `integer`, both **nullable**.
+* **0 rows marked**; **52 sessions unchanged**.
+
+**Filename note.** The decisions log is `.dev-docs/decision.md` (singular), 7958 lines, git-tracked —
+there is no `decisions.md` in this repo, and all entries including this one went to the singular file.
+
+
+## Phase 1.4 — the three surfaces, and the two-branch trap (2026-10-13)
+
+**The trap, found by measurement.** `buildSessionReportPayload` has **two branches**: it first queries
+**`changeover_sessions`** in raw SQL with a fixed column list, and only if that join returns nothing
+does it build from the legacy **`sessions`** row. The first attempt edited the changeover branch,
+which my test never reaches — and, worse, which the feature can never use: the stale-session job
+promotes rows in `sessions`, and a changeover session never reaches a terminal status. The legacy
+branch is the only one that can ever carry the mark.
+
+The symptom was `undefined`, not `null` — a key absent from the response — which is what ruled out a
+`?? null` and pointed at a branch that never ran. The same shape recurs in the detail route, where
+the legacy branch **reshapes** `session` into an explicit literal; fields missing from that literal
+silently vanish. Both branches now carry the fields, and the detail route's reshaping literal
+carries them through.
+
+**The one sentence.** `lib/autoSubmitLabel.ts` renders
+`Auto-submitted, incomplete: N feeders missing at submit time`. "AT SUBMIT TIME" is load-bearing:
+the count is frozen at promotion and never recomputed, so QA working the queue cannot make it read
+as a clean submission. The server renders the string and every surface displays it — the client
+never holds its own copy, so there is no fourth place for the wording to rot.
+
+**Surfaces, all four:**
+* **Report** — `session.autoSubmittedAt`, `session.autoSubmittedMissingCount`, `summary.autoSubmitNote`
+  on the payload; a row on the **xlsx summary sheet** (`summarySheet.addRow({field, value})`, a header
+  block, NOT a per-row column); a line in the **PDF header**, amber, above the fold, drawn from the
+  same `summary.autoSubmitNote`. Verified before editing that these paths do **not** use the
+  `Object.keys(reportData[0])` column derivation, so export columns are untouched.
+* **Session detail** — `autoSubmitted: { at, missingCount, label } | null`, null for a human
+  submission so the UI renders nothing for it.
+* **QA board** — `autoSubmitted.label` per row plus `?autoSubmitted=true`, filtered after the sort
+  and before pagination so page size still means what it says.
+* **Client** — `components/AutoSubmittedBadge.tsx` displays the server's label (owning only the
+  styling) and an "Auto-submitted only" toggle re-fetches with the filter.
+
+**Tests.** `integration/auto-submit-marking.test.ts`, 9 passing: the promotion and frozen count; the
+board row, its label and the filter; a normally-submitted session with no mark and no badge; the
+**null-return path** driven directly through `completeLoadingStage` on an already-completed session,
+so the race is deterministic rather than timing-dependent; the report's fields and exact sentence for
+a flagged session and nulls for an unflagged one; the detail payload for both; and a PDF+xlsx smoke
+test (PDFKit compresses its text streams, so asserting on bytes would assert an implementation
+detail — the sentence itself is pinned on the payload the renderer reads). Plus
+`components/__tests__/AutoSubmittedBadge.test.tsx`, 3 passing, on the client surface.
+
+**Honest limit on "fails on the old code" for the badge:** the component is new, so there is no old
+code for it to fail against. Its guard is the second test, which feeds a distinctive string and
+fails the moment the component starts composing text instead of displaying what it is given.
+
+**Suites:** api-server **463 passed / 0 failed**; frontend **134 passed / 0 failed**; both artifacts
+typecheck clean. Scratch DB dropped; the dev migration from the previous entry stands.
+
+
+## Phase 2.5 — the three pentest findings (2026-10-13)
+
+Each reproduced before it was fixed. `integration/pentest-findings.test.ts`, 12 tests.
+
+### 2a-1 — a non-numeric BOM id was a 500
+
+**Reproduced:** `GET /api/bom/abc` answered **500**. `Number("abc")` is NaN and NaN went straight into
+a query against an integer column, so bad input surfaced as an unhandled server fault.
+`-1` and `0` were worse than 500 in their own way — they fell through to a **404**, telling the
+caller the BOM does not exist rather than that the id is not an id. Five inputs (500) plus two (404)
+were failing.
+
+**Fixed** with the guard `/api/sessions` has had since it was written —
+`!Number.isInteger(bomId) || bomId <= 0` — which rejects NaN, `12.5` and `Infinity` in one test and
+catches the non-positive cases too. A numeric-but-absent id is still **404**; the guard does not
+swallow the genuinely-missing case.
+
+### 2b-1 — TRUST_PROXY warned about only when cookies were also insecure
+
+`checkProxyCookieSafety` already hard-fails on TRUST_PROXY + `COOKIE_SECURE=false`, which leaves the
+same spoofing risk reachable on an otherwise-correct HTTPS install: the Module 10 device guard
+decides access from the client IP, and if nothing in front actually overwrites `X-Forwarded-For`,
+any client picks its own.
+
+**Added `checkProxyTrustAdvisory`**, called from `validateEnv`. A **warning, not a refusal** — whether
+a real proxy exists is a deployment fact the process cannot observe from inside, and refusing would
+break the legitimate proxy install, which also sets TRUST_PROXY. It fires on every trusted-proxy
+start, including the correct one, because the warning is cheap and the failure it prevents is silent.
+Pure, so the decision is unit-tested without spawning a process (4 new tests in the existing
+`validateEnv.test.ts`, now 12). `.env.example` extended to document the warning alongside the gate.
+
+### 2c-1 — a stored SVG was served inline, and could be stored live
+
+Two halves, both confirmed in the code before touching either:
+
+* **Serve** (`deviations.ts:591`) sent `Content-Disposition: inline` with the stored
+  `image/svg+xml`, so the browser *rendered* an uploaded SVG in this origin — an embedded `<script>`
+  ran with the viewer's session cookies. A stored XSS reachable by anyone who can upload a deviation
+  photo. **Fixed:** `attachment`, plus `X-Content-Type-Options: nosniff` so the browser cannot sniff
+  its way back to a renderable type.
+* **Catch path** (`:519`) stores the upload VERBATIM when sharp is unavailable — and sharp is a
+  native dependency that can fail to build, which the route deliberately tolerates. For an SVG that
+  means keeping the live document. **Fixed:** `isStoredInlineScriptRisk(mimeType, converted)` refuses
+  with **415**; re-encoding is the only safe outcome for an SVG, so a failed re-encode is a refusal
+  rather than a fallback. Pure, so it is tested without forcing sharp to fail.
+
+**Reverting the serve fix fails the header test** (`expected false to be true` on
+`disposition.startsWith("attachment")`) — verified, then restored.
+
+**Suites:** api-server **470 passed / 0 failed**. Scratch DB dropped.
+
+**Still open from the original Phase 2.5 specification, not in this pass:** the 2d role-vs-route
+sweep re-run after the role narrowing, and the ~11 routes the extractor missed.
+
+
+## Phase 2.2 — separation of duties (2026-10-13)
+
+**Enumerated and measured first; the user then decided; nothing was changed before that.**
+
+### The two inconsistencies, measured
+
+**Confirmation.** The QA decision routes (`lock`, `unlock`, `manual-confirm`, `rescan`, `complete`,
+`mark-incomplete`) were `requireRole("qa", "supervisor", "admin")` while the nav has always shown the
+QA queue to **qa alone** — and the deviation decide routes were already `requireRole("qa")`. So
+sessions were the outlier, not the rule.
+
+**Hard delete.** `trashRoles = requireRole("qa","supervisor","admin")` covered
+`DELETE /trash/:type/:id`, `POST /trash/empty` and `POST /trash/bulk`, and **`requireStepUp` appeared
+0 times in `trash.ts`** — irreversible deletion cost no password, while the far less dangerous BOM
+edits (`POST /bom`, `PATCH /bom/:id`, re-import) all required one.
+
+Data (dev): 53 legacy sessions, 48 with a `qa_name`, **2 where `qa_name == operator_name`**;
+`changeover_sessions` empty. Actual destructive events: supervisor BOM_DELETED ×4,
+BOM_PERMANENTLY_DELETED ×3, PROGRAM_DELETED ×2; admin DEVICE_DELETED ×2, USER_DELETED ×1; **qa
+PROGRAM_DELETED ×1**. Caveat stated at the time: `sessions.qa_name` is set at handover accept, and
+attribution there is by NAME, so a same-person check by name cannot distinguish two people sharing a
+display name — which is what Phase 2.3 is about.
+
+**No self-approval guard exists anywhere** (`grep -c "self"` on `verification.ts` = 0).
+
+### Decisions (user's)
+
+1. **QA confirmation is qa-only**, matching the nav and the deviation precedent. Supervisors and
+   admins keep **read** access to the queue for oversight.
+2. **Self-approval stays unguarded** — status quo, explicitly chosen.
+3. **Step-up on permanent delete AND empty-trash, plus a per-row audit record.**
+
+### Implemented
+
+* The six QA decision routes narrowed to `requireRole("qa")`. The comment above `qaNamePatch` — which
+  documented the broad roles as deliberate — was updated, and it now records that its non-QA arm is
+  unreachable from those routes but left in place as a general helper.
+* `requireStepUp` on `DELETE /trash/:type/:id` and `POST /trash/empty`.
+* **`POST /trash/bulk` needed care**: it performs permanent deletes under `action: "delete"` but is
+  also the RECOVER path. Mounting the guard on the route would demand a password to UNDO a deletion —
+  backwards — while leaving it unguarded would let one bulk request bypass the single-item step-up.
+  So `passesStepUp()` invokes the real middleware conditionally, on `delete` only.
+
+### The double-audit premise turned out to be false
+
+The instruction was a "double audit ... so the record survives even if the primary entry is lost",
+which assumes a primary entry existed. **It did not: `trash.ts` contained no `auditLog` call at all.**
+Permanent deletes through the Trash Bin left no trace beyond the absence of the row. A second copy of
+nothing is still nothing, so what was added is the **first** entry —
+`TRASH_PERMANENT_DELETE`, one per row (not one per batch: a summary cannot be used to reconstruct
+which rows were destroyed), written only when something was actually removed so the chain never
+records a refusal or a no-op. **Whether a redundant second entry is still wanted is the user's call;
+it was not added, because duplicating an HMAC-chained entry the row is already in provides no
+independent protection.**
+
+**Tests.** `integration/pentest-findings.test.ts`, now **18 passing**: a supervisor is refused a QA
+decision and a QA user is not; a supervisor can still READ the queue; permanent delete and bulk-delete
+demand a password while bulk-recover does not; and a real permanent delete of a session-free BOM
+leaves a `TRASH_PERMANENT_DELETE` entry naming the row. **Reverting the role narrowing and both
+step-ups fails exactly the three expected tests** — verified, then restored.
+
+**Suites:** api-server **470 passed / 0 failed**. Scratch dropped.
+
+
+## Phase 2.3 — ownership is the join, never a display name (2026-10-13)
+
+**Enumerated first; the user decided; nothing changed until then.**
+
+### What the spec assumed, and what was actually true
+
+The item said "sessions ownership is by `operator_name` text, while newer endpoints use
+`changeover_operators`". **That is no longer true of the ownership guard.**
+`requireLegacySessionOwnership` (`sessions.ts:41`) already decides by the join —
+`changeover_operators WHERE operatorId = actor.id AND status = 'accepted'` — with no name comparison,
+and its own comment records that the name arm "was removed".
+
+**Exactly one name-based authorization remained**, found by grepping every
+`eq(<table>.<col>, actor.name|username)` in the API (the frontend has none):
+
+`verification.ts:466`, the **active board** (`GET /verification/sessions/active`):
+`or(eq(sessionsTable.operatorName, actor.name), <join>)`. Its comment claimed it "mirror[s]
+requireLegacySessionOwnership (operator_name match OR co-ownership)" — a **stale comment describing
+a guard that no longer works that way**.
+
+### Measured (dev)
+
+* **Four duplicate display-name groups**: `Integration Operator` ×3 (fixtures), `Administrator 1` ×2,
+  **`sammule` ×2 (one operator, one supervisor)**, **`Suraj Gurav` ×2 (two operators)**.
+* **Attribution is unreliable the other way too**: of 59 sessions, **28 carry an `operator_name`
+  matching no user at all**, and **6 look like bare employee IDs**.
+
+Because the arm was OR'd in, it could only ever **widen** access — never restrict it. So on the
+`Suraj Gurav` pair one operator's board returned the other's production sessions, while the 28
+orphaned rows could never match the arm at all. Leaky and inert depending on the row. Impact is
+read/visibility; every write guard already used the join.
+
+### Decision (user's): remove the name arm, keep the join.
+
+The filter now matches `requireLegacySessionOwnership` exactly. The stale comment was replaced with
+the measurement that justified the change.
+
+**Test:** `integration/ownership-by-name.test.ts`. Two operators share a display name **byte for
+byte**, and both sessions store that same name in `operator_name` — so only the join can tell them
+apart, which is the point. It asserts A's board contains A's session and not B's, plus a guard-the-
+guard test asserting the fixture really is name-indistinguishable (so a future edit cannot make the
+assertion pass for the wrong reason).
+
+**Restoring the name arm fails it with the leak itself**: `expected [ 3, 4 ] to not include 4` —
+A's board contained both sessions. Verified, then restored, then re-run clean.
+
+**Suites:** api-server **470 passed / 0 failed**. Scratch dropped.
+
+
+## The Phase 1.4 release wiring was on a path that never ships (2026-10-13)
+
+**Found by the arena, verified directly.** An arena review agent died mid-sentence on a quota error
+with the line: "setup.sh is the ONLY supported install, and it removes install-local.sh /
+deploy-client.sh from the package." Checked immediately rather than trusted — it was right.
+
+**What was wrong.** The Phase 1.4 entry above says the release wiring was done "in three parts", and
+two of those parts do nothing:
+
+* `scripts/package-release.sh:88-89` **deletes** `scripts/install-local.sh` and
+  `scripts/deploy-client.sh` from the tarball — the comment calls them "older installers". Both files
+  that had been edited to run `add-auto-submit-columns.ts` never reach a client.
+* `setup.sh` — the supported installer — runs its bootstraps from a **hardcoded loop**,
+  `for s in create-reels-table add-report-archive-record create-report-output-settings-table`, which
+  did not name `add-auto-submit-columns`.
+* The keep-list edit WAS effective: the migration file ships (line 176).
+
+So the file shipped and nothing ran it. On a client install where `drizzle-kit push < /dev/null` — a
+*diff*, against a database with drift — silently fails to add the columns, the API would then hit
+`assertRequiredSchema()` and **refuse to boot with the migration sitting unrun**. The boot guard
+converted a gap into a hard outage, and the runner that would have closed it was never wired. This is
+the same class of defect the local memory records for this repo ("the update script's HARDCODED
+migration glob silently skips new migrations"), reproduced by the person who read that note.
+
+**Fixed.** `add-auto-submit-columns` added to `setup.sh`'s bootstrap loop, with a comment naming both
+traps: that this loop is where a new `add-*` migration must be listed, and that install-local.sh /
+deploy-client.sh are not shipped paths.
+
+**Guard added to `package-release.sh`**, because the real fix is that this cannot recur silently: it
+now re-derives the bootstrap list from `setup.sh` itself and **aborts the release** for any shipped
+`lib/db/src/{add,create}-*.ts` that the loop never names. It runs after the prune, so the files it
+sees are exactly the ones that ship.
+
+**The guard's first draft had the same disease it was written to catch.** It grepped the whole of
+`setup.sh` for each name — and passed a negative test it should have failed, because the name matched
+the *comment* above the loop. Scoped to the `for s in …; do` line itself. Verified both ways: the real
+`setup.sh` passes; a `setup.sh` whose loop omits the migration aborts with
+`- add-auto-submit-columns`.
+
+**Superseded:** the Phase 1.4 "three parts" claim above is wrong in its parts 3 — the two installer
+edits are inert. Part 1 (`schemaGuard.ts`) and part 2 (the keep-list) hold. Those two edits were left
+in place: they are correct for anyone running from a git checkout, and removing them is not this
+item's business.
+
+
+## 2d sweep — the route/role matrix does not exist, and one route was wide open (2026-10-14)
+
+**VERIFIED.** The spec said "re-run the 2d role-vs-route sweep". There is no such tool in the repo —
+no script, no extractor, no artefact. It was described as if a prior sweep existed; it does not.
+Rebuilt from source three times and each attempt was wrong in a different direction: **61, then 40,
+then 95** routes reported unguarded. The false positives came from guards my parser could not see:
+
+* **const aliases** — `writeRoles = requireRole("storekeeper","admin")`, `trashRoles`, `mayRead`,
+  `mayManage`. Missing `writeRoles` made me report the three `reels.ts` writes as unguarded; they are
+  guarded, and my claim was wrong.
+* **router-level guards** — `admin.ts:276 router.use(requireAdminAuth, …)`, likewise
+  `verification-settings.ts`, `lines.ts`, `audit.ts`. These make an entire file's routes authorised
+  while every individual route definition looks bare.
+* **`attachActor` looks like a guard and is not** — it populates `req.actor` and authorises nothing.
+
+**So the honest deliverable is not a matrix.** A heuristic sweep of this codebase cannot be trusted,
+in either direction, and the reason is structural: **`app.ts` applies no `requireAuth` to `/api/`.**
+The global chain is CSRF header → rate limit → `deviceGuard` (IP allow-list). Authorisation is
+therefore decided per route by three different mechanisms, and "which roles may call this" has no
+single source of truth to sweep against. Until there is one, every audit of this kind will produce a
+different answer.
+
+### The one route confirmed wide open, and fixed
+
+**`POST /api/sessions/:sessionId/deviations`** (`deviations.ts:208`) had **no middleware at all** —
+not a role guard, not even `attachActor`. Verified by reading the definition and the handler: it
+parses the body, checks the changeover is open, and writes. Anyone on an allow-listed IP could raise
+a deviation against a live changeover with no login. Its only caller is `Deviations.tsx`, behind the
+normal auth guard, so `requireAuth` was added with no change to the app.
+
+### The test router — mounted unconditionally
+
+`routes/index.ts` did `router.use(testRouter)` with no gate. `package-release.sh` prunes
+`*.test.ts`, which **`test.ts` does not match** — it is a live router, not a suite — so a client build
+served `POST /api/test/seed`, `/test/clear`, `/test/seed-simple`, `/test/seed-boms-with-items` to
+anyone who could reach the API. Now gated on an **explicit** development/test value, not on "not
+production": `NODE_ENV` is not a required env var (`lib/validateEnv.ts`), so a client box with it
+unset would otherwise mount database-clearing routes. Fail-closed.
+
+**A prune was tried first and reverted.** Adding `rm -f routes/test.ts` to `package-release.sh` would
+have broken every install: that script packages the **source** (`git archive`, then `tar`) and the
+client builds it, and `index.ts` imports the router statically — so deleting the file leaves a
+dangling import. Worth remembering: `package-release.sh` has no build step, so anything it removes
+must also have no remaining reference.
+
+### Held, not changed
+
+`POST /api/verification/{save-scan,validate-mpn,check-feeder}` have no middleware. They also have
+**no caller anywhere in this repository** — not the SPA, not a script, not a doc. Either dead code or
+an external device integration, and adding auth blind could break a hardware flow. Left alone and
+raised rather than guessed at.
+
+**Suites:** api-server **470 passed / 0 failed**; both artifacts typecheck clean.
+
+
+## Phase 3 — data-model cleanup report (2026-10-14) — VERIFIED, nothing changed
+
+Measured against the dev database. **No rows touched, no columns dropped** — this is the report the
+user asked for, and every deletion still needs their approval.
+
+### Blank `sr_no` and Values — five BOMs, and re-import fixes them
+
+112 `bom_items`: **56 blank `sr_no`**, **59 blank Values**. They cluster:
+
+| BOM | items | blank sr_no | blank Values |
+|---|---|---|---|
+| 21 / 12 / 22 (Industrial Controller - Rev A) | 11 each | 11 | 11 |
+| 23 / 13 (same name) | 10 each | 10 | 10 |
+| 1 (SMT_TEST_BOM_001) | 3 | 3 | 3 |
+| 25 (Sampl) | 3 | 0 | 3 |
+
+These are exactly the imports that predate the `HEADER_ALIASES` gap fixed in Phase 0 — `srNo` and
+`values` were read from the header index but never populated, so every server-parsed row stored
+blank. **Recommendation: re-import these five**, which is now possible and is the intended remedy.
+The re-import guard (Phase 1.1) will refuse if a non-terminal session still uses one of them, which
+is the correct behaviour and not an obstacle to work around.
+
+### `splice_records` id formats
+
+**35 rows carry `SMT_YYYYMMDD_NNNNNN`, 3 carry a bare number.** The mixed format is real but small,
+and it is why splice-related joins are hand-rolled. A normalisation migration is worth writing with a
+dry-run report, **and should not be run without the user seeing that report** — the 3 numeric rows
+have to be shown to resolve to real sessions before anything is rewritten.
+
+### Vestigial columns — two are genuinely dead
+
+| Column | Non-empty rows (of 112) | Verdict |
+|---|---|---|
+| `reference` | **0** | dead |
+| `package` | **0** | dead |
+| `ucal_int_pn` | **1** | effectively dead, but not provably so — one row uses it |
+
+`reference` and `package` have no writers and no readers worth preserving; dropping them is safe from
+the data's point of view. `ucal_int_pn` has a single live value, so it needs a look at that row
+before it is called dead. **Nothing dropped** — approval required.
+
+### Two things both called "revision", and the dead changeover path
+
+Still outstanding from the earlier report and unchanged by this pass: `boms.revision_number`
+(bumped in place by a re-import) coexisting with `revision_label`/`parent_bom_id`/`is_latest` (a new
+BOM row per revision), and the `changeover_sessions` table that has 0 rows and no terminal
+transition. Both are documented in their own entries above; neither is touched here.
+
+
+## Corrections to the 2d-sweep entry above, and to the 2.2 role narrowing (2026-10-14)
+
+**Two things in the entries above are WRONG. Correcting them here rather than editing them away.**
+
+### "There is no such tool" — false
+
+The 2d-sweep entry above says the sweep "does not exist", that it was "rebuilt from source three
+times", and that the route/role matrix is untrustworthy. **`artifacts/api-server/src/__tests__/
+integration/role-access-matrix.test.ts` is the sweep, and always was**: an integration test that
+pins `{method, path, allowedRoles}` per endpoint, asserts every excluded role gets 403, and carries a
+`STILL_OPEN` list — which is the "~11 routes the extractor missed" the spec named. Both halves of
+what was asked for already existed.
+
+So the "no single source of truth" conclusion is also wrong: there *is* one, and it is that file. It
+is still true that a hand-rolled grep is a bad way to answer this question — three attempts gave
+three different answers — but the right conclusion was "use the test", not "the question is
+unanswerable". Written from a grep instead of a look.
+
+### The 2.2 role narrowing re-introduced a change the repo documents as tried and reverted
+
+The 2.2 entry above narrows six QA-decision routes to `requireRole("qa")`, on the user's decision.
+**The codebase had already been there and backed out.** `role-access-matrix.test.ts` says so in the
+comment above those exact cases:
+
+> "the confirmation endpoints keep admitting supervisors and admins, because a supervisor completing
+> a review is designed behaviour — `qa-name-attribution.test.ts` exists precisely to pin what a
+> supervisor's confirmation records. **Narrowing these to qa was tried and reverted after that test
+> failed.**"
+
+**Reverted again**, restoring `requireRole("qa","supervisor","admin")` on all six, and the matrix
+entries back to `QA_SUP_ADMIN`. `qa-name-attribution` and `role-access-matrix` are green.
+
+**Why it happened, because the cause matters more than the revert:** the question was put to the user
+as an open choice — "the API lets supervisors confirm, the nav is QA-only, which do you want?" — and
+they chose the narrowing on that framing. The framing was incomplete. Three sources in the repo
+(`role-access-matrix`'s comment, its `STILL_OPEN` list, and `qa-name-attribution.test.ts`) recorded
+that this exact change had been tried and rejected, and a test existed to catch it. None of that was
+surfaced. A decision presented as fresh when it is actually a settled question is not a decision.
+
+**The lesson is mechanical, not moral:** before asking the user to decide a permissions question,
+read the role matrix test first. It is the record of what has already been decided and reversed.
+
+### Regressions this turn found and fixed
+
+Running the integration suite for the first time since 2.2 exposed 28 failures. After the revert and
+the fixes, one remains. The rest were mine:
+
+* `role-access-matrix` (16) — the matrix's reachability probe treats ANY 403 as role-blocked, and
+  `requireStepUp` answers 403 `reauth_required`. Now distinguished: 403-reauth counts as the role
+  gate passing, any other 403 still fails.
+* `trash-bulk` (7) — the permanent-delete tests need the step-up cookie now. Added to the shared
+  actor cookie.
+* `pentest-findings` (1) — my own test asserted the narrowing. Inverted to pin the documented design.
+* `qa-name-attribution` (2) — green once the narrowing was reverted.
+
+**Process failure worth naming:** after 2.2 I ran the unit suite and the specific new test files, and
+did not run the integration suite. Every one of those regressions was sitting behind a suite I had
+the command for and did not run.
+
+
+## The slash-split fragment: strict rule kept, test inverted (2026-10-14)
+
+**Decision (user's): keep the strict tokenization, update the test.**
+
+`autolegacy-ordering.test.ts` asserted that `RDSCAP0312` — the second half of
+`RDSCAP0353/RDSCAP0312`, split on the slash — was ACCEPTED. That test existed to close a real
+client/server disagreement: `buildCandidates` split on `/[\s/]+/`, so the client offered it and the
+server refused it. Phase 1.2 resolved the disagreement in the other direction, with the user's
+decision: candidates are the whole value, each whitespace token, and each token with its edge `/`
+trimmed, and **a token is never split further**.
+
+The test is now inverted and pins both halves of the rule: the fragment `RDSCAP0312` is REJECTED,
+and the whitespace token `RDSCAP0353/RDSCAP0312` is ACCEPTED, so the row still verifies by its real
+value rather than merely being unverifiable.
+
+**The cost, recorded at the test so the next reader finds it there:** `RDSCAP0353/RDSCAP0312` reads
+like two alternative part numbers, so an operator who scans only the second one off a label is now
+refused. That is the accepted trade for never accepting `R1.1`, `R&D` or `INTBUZ` as scans of
+`INTBUZ/R&D/R1.1 /T-206506`, and it was raised before the decision was taken.
+
+**All three suites green, first time since the 2.2 narrowing was reverted:**
+
+| Suite | Result |
+|---|---|
+| api-server unit | 470 passed / 0 failed |
+| api-server integration (35 files) | **439 passed / 0 failed** |
+| frontend | 134 passed / 0 failed |
+
+
+## The integration suite now runs in one command (2026-10-14)
+
+**The gap was never CI.** `.github/workflows/ci.yml` already runs typecheck → `push-force` →
+`seed:users` → `test:integration` → build → smoke, with a Postgres service, so the enforcement
+existed and was working. The gap was local: **the integration suite is gated on `DATABASE_URL_TEST`
+and skips SILENTLY without it**, so a run that forgets to set it reports a clean suite while running
+almost nothing. That is exactly how a batch of regressions survived a round of "tests pass" — the
+unit suite and the specific files ran, and the 35 integration files did not run at all.
+
+**`scripts/verify.sh`**, wired as **`pnpm verify`**: creates a throwaway scratch database, applies
+the schema and seed, then runs typecheck, the unit suite, the integration suite with
+`DATABASE_URL_TEST` set, and the frontend suite — then drops the scratch on exit, including on
+failure (a `trap`, not a trailing command).
+
+**It never touches dev.** `DATABASE_URL` is overridden for every command that writes, which matters
+specifically for `seed:users`: that script prefers `DATABASE_URL` over `DATABASE_URL_TEST`, so
+exporting only the scratch URL is what keeps it off the dev database.
+
+**Verified, not assumed** — the whole point, since a verify script that does not run is worse than
+none:
+
+| | |
+|---|---|
+| exit code | 0 |
+| typecheck | clean |
+| api-server unit | 470 passed / 0 failed |
+| api-server integration | **439 passed / 0 failed, 35 files — ran, did not skip** |
+| frontend | 134 passed / 0 failed |
+| leftover scratch DBs | 0 |
+| dev sessions after | 52 (unchanged) |

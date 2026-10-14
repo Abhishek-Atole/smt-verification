@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { checkProxyCookieSafety } from "../validateEnv";
+import { checkProxyCookieSafety, checkProxyTrustAdvisory } from "../validateEnv";
 
 // Security audit Item 2 — the boot guard that refuses to start when the server
 // trusts X-Forwarded-For (TRUST_PROXY active) AND serves cookies over plaintext
@@ -47,5 +47,42 @@ describe("checkProxyCookieSafety — safe combinations start normally", () => {
 
   test("whitespace-only TRUST_PROXY is treated as unset → null", () => {
     expect(checkProxyCookieSafety({ TRUST_PROXY: "  ", COOKIE_SECURE: "false" })).toBeNull();
+  });
+});
+
+// 2b-1 — the TRUST_PROXY risk on an install whose cookies ARE secure, which the check above
+// deliberately does not refuse. This one WARNS: whether a real proxy is present is a deployment
+// fact the process cannot observe, so it states the precondition and leaves the call to the
+// operator. It has to fire on the legitimate proxy install too, which is why it is keyed on
+// "is proxy trust active", not on "is this wrong".
+describe("checkProxyTrustAdvisory — TRUST_PROXY always states its precondition", () => {
+  test("any active trust value produces the advisory", () => {
+    for (const value of ["true", "1", "2", "10.0.0.0/8", "loopback"]) {
+      const msg = checkProxyTrustAdvisory({ TRUST_PROXY: value });
+      expect(msg, `TRUST_PROXY="${value}"`).not.toBeNull();
+    }
+  });
+
+  test("the advisory names the actual risk and the actual fix", () => {
+    const msg = checkProxyTrustAdvisory({ TRUST_PROXY: "true" }) as string;
+    // The header that is trusted, the guard that depends on it, and what makes it safe.
+    expect(msg).toContain("X-Forwarded-For");
+    expect(msg).toContain("device guard");
+    expect(msg).toContain("reverse proxy");
+    expect(msg).toContain("TRUST_PROXY unset");
+    // It must NOT read as a refusal — the correct reverse-proxy install sees this too.
+    expect(msg).not.toContain("Refusing to start");
+  });
+
+  test("fire even when cookies are secure — the case the cookie check leaves open", () => {
+    // checkProxyCookieSafety returns null here, which is exactly the gap 2b-1 is about.
+    expect(checkProxyCookieSafety({ TRUST_PROXY: "true", COOKIE_SECURE: "true" })).toBeNull();
+    expect(checkProxyTrustAdvisory({ TRUST_PROXY: "true", COOKIE_SECURE: "true" })).not.toBeNull();
+  });
+
+  test("unset, 'false', '0' and whitespace are not active → no advisory", () => {
+    for (const env of [{}, { TRUST_PROXY: "" }, { TRUST_PROXY: "  " }, { TRUST_PROXY: "false" }, { TRUST_PROXY: "0" }]) {
+      expect(checkProxyTrustAdvisory(env), JSON.stringify(env)).toBeNull();
+    }
   });
 });

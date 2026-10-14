@@ -1,6 +1,7 @@
 import { Link, useLocation } from "wouter";
-import { LayoutDashboard, Boxes, History, PlusSquare, BarChart3, LogOut, Sun, Moon, Menu, X, Trash2, TrendingUp, ScanLine, Scissors, MessageSquareWarning, Play, ShieldCheck, PanelLeftClose, PanelLeftOpen, UserCog, ShieldAlert, GitBranch, Activity, ChevronDown, CalendarCheck } from "lucide-react";
+import { LayoutDashboard, Boxes, History, PlusSquare, BarChart3, LogOut, Sun, Moon, Menu, X, Trash2, TrendingUp, ScanLine, Scissors, MessageSquareWarning, Play, ShieldCheck, PanelLeftClose, PanelLeftOpen, UserCog, ShieldAlert, GitBranch, Activity, ChevronDown, CalendarCheck, FileText } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { PAGE_ACCESS } from "@/lib/access";
 import { useAuth } from "@/context/auth-context";
 import { useTheme } from "@/components/theme-provider";
 import { useFloorMode, FloorModeButton, FloorModeExitButton } from "@/components/operator/floor-mode";
@@ -64,19 +65,24 @@ export function Layout({ children }: { children: ReactNode }) {
   // Approvers — a masters screen — in the middle of the operational list, and
   // nothing marked where production ended and quality began, so the whole column
   // read as an undifferentiated wall. `label: null` renders without a header.
-  // Nothing here is renamed, removed or re-permissioned; only the order changes.
+  //
+  // Roles come from PAGE_ACCESS (lib/access.ts) — the SAME table the route guards
+  // in App.tsx read. They were written out separately here, and the two drifted:
+  // four entries rendered as links the guard rejected, which for admin bounced to
+  // a `/` it was also denied, i.e. a blank page. Adding an item means adding it to
+  // the group and picking a matrix key, never typing a role list.
   const NAV_GROUPS: { label: string | null; items: NavItem[] }[] = [
     {
       label: null,
       items: [
-        { href: "/", label: "Dashboard", icon: LayoutDashboard, roles: ["supervisor", "qa", "operator"] },
+        { href: "/", label: "Dashboard", icon: LayoutDashboard, roles: [...PAGE_ACCESS.dashboard] },
       ],
     },
     {
       label: "Production",
       items: [
-        { href: "/feeder/sessions/new", label: "New Session", icon: PlusSquare, roles: ["supervisor", "operator", "qa", "admin"] },
-        { href: "/feeder/sessions/active", label: "Active Sessions", icon: Play, roles: ["supervisor", "operator", "qa", "admin"] },
+        { href: "/feeder/sessions/new", label: "New Session", icon: PlusSquare, roles: [...PAGE_ACCESS.newSession] },
+        { href: "/feeder/sessions/active", label: "Active Sessions", icon: Play, roles: [...PAGE_ACCESS.activeSessions] },
       ],
     },
     {
@@ -84,24 +90,25 @@ export function Layout({ children }: { children: ReactNode }) {
       // entirely at render, so this leaves no stray header for other roles.
       label: "My Work",
       items: [
-        { href: "/feeder/sessions/mine", label: "My Sessions Today", icon: CalendarCheck, roles: ["operator"] },
-        { href: "/feeder/my-stats", label: "My Stats", icon: BarChart3, roles: ["operator"] },
+        { href: "/feeder/sessions/mine", label: "My Sessions Today", icon: CalendarCheck, roles: [...PAGE_ACCESS.sessionsMine] },
+        { href: "/feeder/my-stats", label: "My Stats", icon: BarChart3, roles: [...PAGE_ACCESS.myStats] },
       ],
     },
     {
       label: "Quality",
       items: [
-        { href: "/feeder/qa-queue", label: "QA Queue", icon: ShieldCheck, roles: ["qa", "supervisor"] },
-        { href: "/feeder/deviations", label: "Deviations", icon: MessageSquareWarning, roles: ["qa", "supervisor", "admin"] },
-        { href: "/feeder/qa-rejections", label: "QA Rejections", icon: ShieldAlert, roles: ["qa", "supervisor", "admin"] },
-        { href: "/feeder/bypass-tracking", label: "Bypass Tracking", icon: GitBranch, roles: ["qa", "supervisor", "admin"] },
+        { href: "/feeder/qa-queue", label: "QA Queue", icon: ShieldCheck, roles: [...PAGE_ACCESS.qaQueue] },
+        { href: "/feeder/deviations", label: "Deviations", icon: MessageSquareWarning, roles: [...PAGE_ACCESS.deviations] },
+        { href: "/feeder/qa-rejections", label: "QA Rejections", icon: ShieldAlert, roles: [...PAGE_ACCESS.qaRejections] },
+        { href: "/feeder/bypass-tracking", label: "Bypass Tracking", icon: GitBranch, roles: [...PAGE_ACCESS.bypassTracking] },
       ],
     },
     {
       label: "Records",
       items: [
-        { href: "/feeder/sessions/history", label: "Session History", icon: History, roles: ["supervisor", "operator", "qa", "admin"] },
-        { href: "/bom", label: "BOM Manager", icon: Boxes, roles: ["supervisor"] },
+        { href: "/feeder/sessions/history", label: "Session History", icon: History, roles: [...PAGE_ACCESS.sessionHistory] },
+        { href: "/bom", label: "BOM Manager", icon: Boxes, roles: [...PAGE_ACCESS.bomManager] },
+        { href: "/reports", label: "Reports", icon: FileText, roles: [...PAGE_ACCESS.reports] },
       ],
     },
     {
@@ -109,16 +116,16 @@ export function Layout({ children }: { children: ReactNode }) {
       items: [
         // Live floor state before retrospective analysis — the dashboard is what you check during a
         // changeover, Analytics is what you read afterwards.
-        { href: "/real-time-dashboard", label: "Real-Time Dashboard", icon: TrendingUp, roles: ["supervisor", "qa"] },
-        { href: "/analytics", label: "Analytics", icon: BarChart3, roles: ["supervisor", "qa"] },
+        { href: "/real-time-dashboard", label: "Real-Time Dashboard", icon: TrendingUp, roles: [...PAGE_ACCESS.realTimeDashboard] },
+        { href: "/analytics", label: "Analytics", icon: BarChart3, roles: [...PAGE_ACCESS.analytics] },
       ],
     },
     {
       label: "Administration",
       items: [
-        { href: "/feeder/approvers", label: "Manage Approvers", icon: UserCog, roles: ["qa", "supervisor", "admin"] },
-        { href: "/feeder/monitoring", label: "Monitoring & Audit", icon: Activity, roles: ["admin"] },
-        { href: "/trash", label: "Trash Bin", icon: Trash2, roles: ["supervisor"] },
+        { href: "/feeder/approvers", label: "Manage Approvers", icon: UserCog, roles: [...PAGE_ACCESS.manageApprovers] },
+        { href: "/feeder/monitoring", label: "Monitoring & Audit", icon: Activity, roles: [...PAGE_ACCESS.monitoring] },
+        { href: "/trash", label: "Trash Bin", icon: Trash2, roles: [...PAGE_ACCESS.trashBin] },
       ],
     },
   ];

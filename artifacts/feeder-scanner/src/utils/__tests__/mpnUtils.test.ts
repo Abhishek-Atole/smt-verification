@@ -35,6 +35,11 @@ describe("buildCandidates — BOM MPNs offered for verification", () => {
     const candidates = buildCandidates({ mpn1: "AAA1", internalPartNumber: "IPN-X IPN-Y" });
     const values = candidates.map((c) => c.value);
     // The full normalized value is offered first, then the individual tokens.
-    expect(values).toEqual(["AAA1", "IPN-X IPN-Y", "IPN-X", "IPN-Y"]);
+    //
+    // "IPN-XIPN-Y" and not "IPN-X IPN-Y": the whole-value candidate is whitespace-stripped by
+    // normalizeScan, which is what the server has always done. The client used to offer the
+    // spaced form, so this candidate matched on screen and nothing on the server — Phase 1.2
+    // removed that disagreement rather than preserve it.
+    expect(values).toEqual(["AAA1", "IPN-XIPN-Y", "IPN-X", "IPN-Y"]);
   });
 });

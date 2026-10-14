@@ -25,6 +25,7 @@ import RealTimeDashboard from "@/pages/real-time-dashboard";
 import Reports from "@/pages/reports";
 import SplicingPage from "@/feeder/pages/Splicing";
 import { AuthProvider, useAuth } from "@/context/auth-context";
+import { PAGE_ACCESS } from "@/lib/access";
 import { SessionProvider } from "@/context/session-context";
 import { ThemeProvider } from "@/components/theme-provider";
 import { NotificationProvider } from "@/components/NotificationSystem";
@@ -157,37 +158,37 @@ function Router() {
             <Layout>
               <Switch>
                 <Route path="/">
-                  {() => <ProtectedRoute component={Dashboard} allowedRoles={["supervisor", "operator", "qa"]} />}
+                  {() => <ProtectedRoute component={Dashboard} allowedRoles={[...PAGE_ACCESS.dashboard]} />}
                 </Route>
                 <Route path="/bom">
-                  {() => <ProtectedRoute component={BomManager} allowedRoles={["supervisor"]} />}
+                  {() => <ProtectedRoute component={BomManager} allowedRoles={[...PAGE_ACCESS.bomManager]} />}
                 </Route>
                 <Route path="/bom/:id">
-                  {() => <ProtectedRoute component={BomDetailV2} allowedRoles={["supervisor"]} />}
+                  {() => <ProtectedRoute component={BomDetailV2} allowedRoles={[...PAGE_ACCESS.bomManager]} />}
                 </Route>
                 <Route path="/bom/:id/report">
-                  {() => <ProtectedRoute component={BomReport} allowedRoles={["supervisor"]} />}
+                  {() => <ProtectedRoute component={BomReport} allowedRoles={[...PAGE_ACCESS.bomManager]} />}
                 </Route>
 
                 {/* --- Feeder verification routes (scoped session provider) --- */}
                 <Route path="/feeder/sessions/new">
                   {() => (
                     <FeederSessionProvider>
-                      <ProtectedRoute component={FeederNewSession} allowedRoles={["supervisor", "operator"]} />
+                      <ProtectedRoute component={FeederNewSession} allowedRoles={[...PAGE_ACCESS.newSession]} />
                     </FeederSessionProvider>
                   )}
                 </Route>
                 <Route path="/feeder/sessions/active">
                   {() => (
                     <FeederSessionProvider>
-                      <ProtectedRoute component={FeederActiveSessions} allowedRoles={["supervisor", "operator", "qa"]} />
+                      <ProtectedRoute component={FeederActiveSessions} allowedRoles={[...PAGE_ACCESS.activeSessions]} />
                     </FeederSessionProvider>
                   )}
                 </Route>
                 <Route path="/feeder/sessions/history">
                   {() => (
                     <FeederSessionProvider>
-                      <ProtectedRoute component={FeederSessionHistory} allowedRoles={["supervisor", "operator", "qa"]} />
+                      <ProtectedRoute component={FeederSessionHistory} allowedRoles={[...PAGE_ACCESS.sessionHistory]} />
                     </FeederSessionProvider>
                   )}
                 </Route>
@@ -199,7 +200,7 @@ function Router() {
                 <Route path="/feeder/sessions/mine">
                   {() => (
                     <FeederSessionProvider>
-                      <ProtectedRoute component={MySessionsToday} allowedRoles={["operator"]} />
+                      <ProtectedRoute component={MySessionsToday} allowedRoles={[...PAGE_ACCESS.sessionsMine]} />
                     </FeederSessionProvider>
                   )}
                 </Route>
@@ -209,27 +210,27 @@ function Router() {
                     "My Performance" heading. */}
                 <Route path="/feeder/my-stats">
                   {() => (
-                    <ProtectedRoute component={MyStats} allowedRoles={["operator"]} />
+                    <ProtectedRoute component={MyStats} allowedRoles={[...PAGE_ACCESS.myStats]} />
                   )}
                 </Route>
                 <Route path="/feeder/verification">
                   {() => (
                     <FeederSessionProvider>
-                      <ProtectedRoute component={FeederVerification} allowedRoles={["supervisor", "operator"]} />
+                      <ProtectedRoute component={FeederVerification} allowedRoles={[...PAGE_ACCESS.newSession]} />
                     </FeederSessionProvider>
                   )}
                 </Route>
                 <Route path="/feeder/splicing">
                   {() => (
                     <FeederSessionProvider>
-                      <ProtectedRoute component={SplicingPage} allowedRoles={["supervisor", "operator", "qa"]} />
+                      <ProtectedRoute component={SplicingPage} allowedRoles={[...PAGE_ACCESS.activeSessions]} />
                     </FeederSessionProvider>
                   )}
                 </Route>
                 <Route path="/feeder/sessions/:id">
                   {() => (
                     <FeederSessionProvider>
-                      <ProtectedRoute component={FeederActiveSession} allowedRoles={["supervisor", "operator", "qa"]} />
+                      <ProtectedRoute component={FeederActiveSession} allowedRoles={[...PAGE_ACCESS.activeSessions]} />
                     </FeederSessionProvider>
                   )}
                 </Route>
@@ -237,77 +238,83 @@ function Router() {
                 {/* --- QA reverification routes (200% verification) --- */}
                 <Route path="/feeder/deviations">
                   {() => (
-                    <ProtectedRoute component={FeederDeviations} allowedRoles={["qa", "supervisor", "admin"]} />
+                    <ProtectedRoute component={FeederDeviations} allowedRoles={[...PAGE_ACCESS.deviations]} />
                   )}
                 </Route>
 
                 <Route path="/feeder/qa-queue">
                   {() => (
-                    <ProtectedRoute component={QAVerificationQueue} allowedRoles={["qa", "supervisor"]} />
+                    <ProtectedRoute component={QAVerificationQueue} allowedRoles={[...PAGE_ACCESS.qaQueue]} />
                   )}
                 </Route>
                 <Route path="/feeder/qa-queue/:sessionId">
                   {(params) => (
-                    <ProtectedRoute component={QAVerificationDetail} allowedRoles={["qa", "supervisor"]} />
+                    <ProtectedRoute component={QAVerificationDetail} allowedRoles={[...PAGE_ACCESS.qaQueue]} />
                   )}
                 </Route>
 
                 {/* --- Approver roster management (edits the New Changeover dropdowns) --- */}
                 <Route path="/feeder/approvers">
                   {() => (
-                    <ProtectedRoute component={ManageApprovers} allowedRoles={["qa", "supervisor", "admin"]} />
+                    <ProtectedRoute component={ManageApprovers} allowedRoles={[...PAGE_ACCESS.manageApprovers]} />
                   )}
                 </Route>
 
                 {/* --- Module 7: QA in-house rejection logging + PPM charts --- */}
                 <Route path="/feeder/qa-rejections">
                   {() => (
-                    <ProtectedRoute component={QAInhouseRejection} allowedRoles={["qa", "supervisor", "admin"]} />
+                    <ProtectedRoute component={QAInhouseRejection} allowedRoles={[...PAGE_ACCESS.qaRejections]} />
                   )}
                 </Route>
 
                 {/* --- Module 8: bypass quantity tracking graphs --- */}
                 <Route path="/feeder/bypass-tracking">
                   {() => (
-                    <ProtectedRoute component={BypassTracking} allowedRoles={["qa", "supervisor", "admin"]} />
+                    <ProtectedRoute component={BypassTracking} allowedRoles={[...PAGE_ACCESS.bypassTracking]} />
                   )}
                 </Route>
 
                 {/* --- Module 9: admin audit log + monitoring dashboard (admin-only) --- */}
                 <Route path="/feeder/monitoring">
                   {() => (
-                    <ProtectedRoute component={AdminMonitoring} allowedRoles={["admin"]} />
+                    <ProtectedRoute component={AdminMonitoring} allowedRoles={[...PAGE_ACCESS.monitoring]} />
                   )}
                 </Route>
 
                 {/* --- Legacy routes (still point to feeder pages, no session provider needed) --- */}
                 <Route path="/session/new">
-                  {() => <ProtectedRoute component={SessionNew} allowedRoles={["supervisor", "operator"]} />}
+                  {() => <ProtectedRoute component={SessionNew} allowedRoles={[...PAGE_ACCESS.newSession]} />}
                 </Route>
                 <Route path="/verification">
-                  {() => <ProtectedRoute component={SessionNew} allowedRoles={["supervisor", "operator"]} />}
+                  {() => <ProtectedRoute component={SessionNew} allowedRoles={[...PAGE_ACCESS.newSession]} />}
                 </Route>
                 <Route path="/splicing">
-                  {() => <ProtectedRoute component={SplicingPage} allowedRoles={["supervisor", "operator", "qa"]} />}
+                  {() => <ProtectedRoute component={SplicingPage} allowedRoles={[...PAGE_ACCESS.activeSessions]} />}
                 </Route>
                 <Route path="/session/:id">
-                  {() => <ProtectedRoute component={SessionActive} allowedRoles={["supervisor", "operator", "qa"]} />}
+                  {() => <ProtectedRoute component={SessionActive} allowedRoles={[...PAGE_ACCESS.activeSessions]} />}
                 </Route>
                 <Route path="/session/:id/report">
-                  {() => <ProtectedRoute component={SessionReport} allowedRoles={["supervisor", "qa", "operator"]} />}
+                  {() => <ProtectedRoute component={SessionReport} allowedRoles={[...PAGE_ACCESS.activeSessions]} />}
                 </Route>
-                <Route path="/sessions" component={SessionHistory} />
+                {/* Legacy duplicate of /feeder/sessions/history. This route had NO
+                    guard at all, so any authenticated user — including a
+                    storekeeper, whose nav is empty — could open the full session
+                    list by URL. Same roles as its modern twin. */}
+                <Route path="/sessions">
+                  {() => <ProtectedRoute component={SessionHistory} allowedRoles={[...PAGE_ACCESS.sessionHistory]} />}
+                </Route>
                 <Route path="/analytics">
-                  {() => <ProtectedRoute component={Analytics} allowedRoles={["supervisor", "qa"]} />}
+                  {() => <ProtectedRoute component={Analytics} allowedRoles={[...PAGE_ACCESS.analytics]} />}
                 </Route>
                 <Route path="/trash">
-                  {() => <ProtectedRoute component={TrashBin} allowedRoles={["supervisor"]} />}
+                  {() => <ProtectedRoute component={TrashBin} allowedRoles={[...PAGE_ACCESS.trashBin]} />}
                 </Route>
                 <Route path="/real-time-dashboard">
-                  {() => <ProtectedRoute component={RealTimeDashboard} allowedRoles={["supervisor", "qa"]} />}
+                  {() => <ProtectedRoute component={RealTimeDashboard} allowedRoles={[...PAGE_ACCESS.realTimeDashboard]} />}
                 </Route>
                 <Route path="/reports">
-                  {() => <ProtectedRoute component={Reports} allowedRoles={["supervisor", "qa"]} />}
+                  {() => <ProtectedRoute component={Reports} allowedRoles={[...PAGE_ACCESS.reports]} />}
                 </Route>
                 <Route component={NotFound} />
               </Switch>
