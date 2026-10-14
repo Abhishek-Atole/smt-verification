@@ -508,7 +508,19 @@ router.post("/trash/empty", trashRoles, requireStepUp, async (req: AuthRequest, 
       await db.delete(bomsTable).where(eq(bomsTable.id, bom.id));
     }
 
-    // Delete expired BOM items
+    // Delete expired BOM items. Their ids are read first because the audit entry is the only
+    // surviving record — and this path deletes items on their own, with no parent BOM to inherit an
+    // entry from. Found by an arena reviewer: the first cut of the audit in this handler covered
+    // BOMs and sessions and silently missed every `bom_items` row.
+    const expiredItems = await db
+      .select({ id: bomItemsTable.id })
+      .from(bomItemsTable)
+      .where(
+        and(
+          isNotNull(bomItemsTable.deletedAt),
+          lt(bomItemsTable.deletedAt, cutoffDate as any)
+        )
+      );
     await db
       .delete(bomItemsTable)
       .where(
@@ -543,6 +555,9 @@ router.post("/trash/empty", trashRoles, requireStepUp, async (req: AuthRequest, 
     // delete paths: a summary count cannot be used to reconstruct what was destroyed.
     for (const bom of expiredBoms) {
       await auditPermanentDelete(req.actor, "bom", bom.id, req.ip);
+    }
+    for (const item of expiredItems) {
+      await auditPermanentDelete(req.actor, "bom_item", item.id, req.ip);
     }
     for (const session of expiredSessions) {
       await auditPermanentDelete(req.actor, "session", session.id, req.ip);
