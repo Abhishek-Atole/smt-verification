@@ -8588,3 +8588,34 @@ one instrument that would have caught it is the boot guard — and it was lookin
    verifies.
 
 **Suites:** `pnpm verify` — unit 475, integration 439 (35 files), frontend 134.
+
+
+## my-stats charted the night shift on the wrong day (2026-10-14)
+
+**A real bug, not a flaky test.** `operator-scope.test.ts` had been failing since the calendar moved
+past its fixture date. Bisection with the day's fixes stashed proved it was **pre-existing**, and
+measuring the round-trip found the actual cause.
+
+**Measured.** A session row written at 19:07 IST reads back as
+`Thu Oct 15 2026 00:37:39 GMT+0530` — one day and 5h30m off. `start_time` and `scanned_at` are
+`timestamp WITHOUT time zone`; the driver parses them as if they were **UTC**, while `new Date()` in
+the Node process is real local time. So `dayKey(new Date(s.startTime))` and `dayKey(new Date())`
+disagreed for any session created after **18:30 IST** — the bucketed day rolled over to tomorrow.
+
+**Consequence.** `GET /api/operator/my-stats` put every evening changeover on the NEXT day's bar, and
+its own 7-day window ended today. **This shop's night shift starts at 22:00**, so most of a night's
+work charted on the wrong day — and then dropped out of the window entirely, which is why the test saw
+a trend of seven zeroes while `stats.total` (counted from the same rows, unfiltered) read 1.
+
+**Fixed by removing the second clock**, per this repo's own stated convention that time comparisons
+belong in the database's domain: the bucketing key now uses the UTC components (which *are* the stored
+wall-clock for a naive timestamp), and the window comes from `generate_series(now()::date - (days-1),
+now()::date)` rather than `new Date()`. Window and buckets now share one clock and one interpretation.
+
+**Two wrong turns worth recording**, because both were plausible and both were discarded on evidence:
+a hardcoded `shiftDate` in the fixture (it is not the field the trend uses — reverted), and the
+clock-skew theory the test's own comment suggests (system and database clocks agree to 0s, and both
+sessions report Asia/Kolkata).
+
+**Suites:** `pnpm verify` — unit 475, integration **442 (36 files)**, frontend 134. **Exit 0** — the
+first wholly green run since the integration suite started being run at all.

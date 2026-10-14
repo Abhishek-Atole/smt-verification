@@ -230,9 +230,17 @@ router.get(
       const okCount = scans.filter((s) => s.status === "ok").length;
       const failCount = scans.filter((s) => s.status === "reject").length;
 
-      // Bucket by the local calendar day, the same unit the UI labels.
+      // Bucket by the DATABASE's calendar day.
+      //
+      // WHY UTC COMPONENTS. `start_time`/`scanned_at` are `timestamp WITHOUT time zone`, and the
+      // driver parses them as if they were UTC — measured: a row written at 19:07 IST came back as
+      // `Thu Oct 15 2026 00:37:39 GMT+0530`, one day and 5h30m off. Deriving the day from the LOCAL
+      // components therefore put every changeover created after 18:30 IST onto the NEXT day, and
+      // this shop's night shift starts at 22:00 — so most of a night's work charted on the wrong
+      // day. The stored wall-clock is the DB's, so its UTC components are the day the database
+      // would name, and `dayKey(dbDayKeys)` below uses the same source.
       const dayKey = (d: Date) =>
-        `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+        `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`;
 
       const sessionsByDay = new Map<string, number>();
       for (const s of sessions) {
@@ -253,11 +261,20 @@ router.get(
       // gap rather than silently compressing the x-axis.
       const dailyTrend: Array<{ date: string; sessions: number }> = [];
       const accuracy: Array<{ date: string; accuracy: number }> = [];
-      const today = new Date();
-      for (let i = days - 1; i >= 0; i--) {
-        const d = new Date(today);
-        d.setDate(d.getDate() - i);
-        const k = dayKey(d);
+      // The window comes from the DATABASE too, so it shares the buckets' clock. Building it from
+      // `new Date()` here would reintroduce the very disagreement being fixed: the window's days
+      // would be this process's, the buckets' the database's.
+      const windowRows = await db.execute<{ k: string }>(sql`
+        SELECT to_char(d, 'YYYY-MM-DD') AS k
+        FROM generate_series(now()::date - (${days - 1}::int), now()::date, interval '1 day') AS d
+        ORDER BY d
+      `);
+      const windowKeys: string[] = (
+        (windowRows as unknown as { rows?: Array<{ k: string }> }).rows ??
+        (windowRows as unknown as Array<{ k: string }>)
+      ).map((r) => String(r.k));
+
+      for (const k of windowKeys) {
         dailyTrend.push({ date: k, sessions: sessionsByDay.get(k) ?? 0 });
 
         const e = scansByDay.get(k);
