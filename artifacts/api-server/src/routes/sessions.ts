@@ -1851,6 +1851,32 @@ router.patch("/sessions/:sessionId", requireRole("operator", "qa", "supervisor",
     if (endTime !== undefined) updates.endTime = new Date(endTime);
     if (productionCount !== undefined) updates.productionCount = productionCount;
     if (status !== undefined) updates.status = status;
+
+    // Freeze the BOM on THIS close path too.
+    //
+    // WHY THIS WAS MISSING. `280b2f1` ("freeze the BOM at close") added the call to the two terminal
+    // transitions — the splicing auto-approve below and QA `complete` in verification.ts — but not to
+    // this one. PATCH is not a corner case: its own guard above calls it "the intended path" for a
+    // changeover with no splices, and the QA-only 200% gate only diverts sessions that HAVE splices.
+    //
+    // The consequence was the exact defect the snapshot exists to prevent. `sessionBomItems` returns
+    // the snapshot once a session is `completed`, so a session closed here kept reading its
+    // CREATION-time BOM: correct a feeder mid-changeover, scan the corrected one, close via PATCH,
+    // and the finished report shows the original feeder missing and the corrected one present — the
+    // summary disagreeing with the verification the server had just accepted.
+    //
+    // Written in the SAME update as the status change, so a session cannot become completed without
+    // its snapshot.
+    //
+    // `length > 0` IS LOAD-BEARING, not defensive padding. `freezeBomSnapshot` returns `undefined`
+    // for a session with no BOM but an EMPTY ARRAY for a BOM with no live items — and `[]` is
+    // truthy. Storing it would give `bomSnapshot = []`, which `sessionBomItems` then returns in
+    // preference to the live BOM, so the report would read an empty BOM instead of falling back.
+    // Caught by operator-scope.test.ts, whose session has a BOM id and no items.
+    if (updates.status === "completed") {
+      const frozenBom = await freezeBomSnapshot(sessionId);
+      if (frozenBom && frozenBom.length > 0) updates.bomSnapshot = frozenBom;
+    }
     if (logoUrl !== undefined) updates.logoUrl = logoUrl;
     if (verificationMode !== undefined) {
       const normalizedMode = String(verificationMode).trim().toUpperCase();

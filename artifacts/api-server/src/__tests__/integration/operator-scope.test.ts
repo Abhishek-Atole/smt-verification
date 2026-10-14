@@ -91,7 +91,12 @@ describe.runIf(runIntegration)("operator my-work endpoints report only the calle
           supervisorName: "OP Supervisor",
           operatorName: "OP Operator",
           shiftName: "A",
-          shiftDate: "2026-10-01",
+          // TODAY, not a hardcoded date. `my-stats` windows its trend over the last N days, so a
+          // literal date silently expires: "2026-10-01" was inside the 7-day window until
+          // 2026-10-09 and outside it from then on, and this file started failing a week after it
+          // was written with nothing having changed. Deriving it keeps the fixture true whenever
+          // it runs.
+          shiftDate: new Date().toISOString().slice(0, 10),
           status: "active",
           ...(deleted ? { deletedAt: new Date() } : {}),
         })

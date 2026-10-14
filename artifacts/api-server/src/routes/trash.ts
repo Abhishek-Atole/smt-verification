@@ -501,11 +501,18 @@ router.post("/trash/empty", trashRoles, requireStepUp, async (req: AuthRequest, 
         )
       );
 
+    // Route through the shared helper, NOT a bare delete. `permanentlyDeleteTrashItem` refuses a BOM
+    // that any session — legacy or changeover — still references, and that guard exists precisely
+    // because deleting one leaves history pointing at a missing BOM. `DELETE /trash/:type/:id` and
+    // `POST /trash/bulk` both go through it; this sweep was the third and most destructive path and
+    // went around it. Found by an arena reviewer: the guard was on the two routes the ticket named
+    // and not on the one that empties the bin.
+    const deletedBomIds: number[] = [];
+    const refusedBomIds: number[] = [];
     for (const bom of expiredBoms) {
-      await db
-        .delete(bomItemsTable)
-        .where(eq(bomItemsTable.bomId, bom.id));
-      await db.delete(bomsTable).where(eq(bomsTable.id, bom.id));
+      const outcome = await permanentlyDeleteTrashItem("bom", bom.id);
+      if (outcome.refusal) refusedBomIds.push(bom.id);
+      else if (outcome.affected) deletedBomIds.push(bom.id);
     }
 
     // Delete expired BOM items. Their ids are read first because the audit entry is the only
@@ -553,8 +560,8 @@ router.post("/trash/empty", trashRoles, requireStepUp, async (req: AuthRequest, 
     // 2.2 — this is the single most destructive request in the API, and until now it recorded
     // nothing at all. One entry per BOM and per session, matching the per-row audit on the other
     // delete paths: a summary count cannot be used to reconstruct what was destroyed.
-    for (const bom of expiredBoms) {
-      await auditPermanentDelete(req.actor, "bom", bom.id, req.ip);
+    for (const bomId of deletedBomIds) {
+      await auditPermanentDelete(req.actor, "bom", bomId, req.ip);
     }
     for (const item of expiredItems) {
       await auditPermanentDelete(req.actor, "bom_item", item.id, req.ip);
@@ -564,12 +571,16 @@ router.post("/trash/empty", trashRoles, requireStepUp, async (req: AuthRequest, 
     }
 
     req.log.info(
-      `Emptied trash (${expiredBoms.length} BOMs, ${expiredSessions.length} sessions) by ${userId}`
+      `Emptied trash (${deletedBomIds.length} BOMs, ${expiredSessions.length} sessions) by ${userId}` +
+        (refusedBomIds.length > 0 ? ` — ${refusedBomIds.length} BOM(s) refused (still linked to a session)` : "")
     );
     return res.json({
       success: true,
       message: "Trash emptied",
-      deletedCount: expiredBoms.length + expiredSessions.length,
+      deletedCount: deletedBomIds.length + expiredSessions.length,
+      // Reported rather than silently skipped: a BOM kept back because a session still references it
+      // is the guard working, and the operator needs to know it survived.
+      skippedLinkedBoms: refusedBomIds,
     });
   } catch (err) {
     req.log.error(err);
