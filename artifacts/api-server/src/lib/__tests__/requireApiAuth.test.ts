@@ -69,6 +69,21 @@ describe("requireApiAuth — what is allowed through without a session", () => {
     }
   });
 
+  test("the three un-called scan endpoints are covered by the default", () => {
+    // 2d sweep. These had no guard of their own, and no caller anywhere: not the SPA, not a script,
+    // not lib/api-spec/openapi.yaml (14 paths, and its only scan route is
+    // /sessions/{sessionId}/scans). They were left in place because a device outside this repo was
+    // conceivable — but the fail-closed default closes them anyway, so the conceivability no longer
+    // costs anything. Pinned here so they cannot quietly become reachable again.
+    for (const p of [
+      "/verification/save-scan",
+      "/verification/validate-mpn",
+      "/verification/check-feeder",
+    ]) {
+      expect(run(p).passed, `${p} must now require a session`).toBe(false);
+    }
+  });
+
   test("a path that merely STARTS with a public name is not exempt", () => {
     // The prefix match is segment-aware: `/auth/login-history` must not inherit `/auth/login`'s
     // exemption. Without the trailing-slash discipline, every `/auth/login*` route would be open.

@@ -173,6 +173,7 @@ for req in \
   lib/db/package.json lib/db/drizzle.config.ts lib/db/src/index.ts \
   lib/db/src/schema/index.ts lib/db/src/create-reels-table.ts \
   lib/db/src/add-report-archive-record.ts \
+  lib/db/src/add-bom-revision-columns.ts \
   lib/db/src/add-auto-submit-columns.ts \
   lib/db/src/create-report-output-settings-table.ts \
   lib/api-zod/package.json lib/api-client-react/package.json \

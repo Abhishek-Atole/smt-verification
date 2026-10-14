@@ -33,6 +33,23 @@ export const REQUIRED_COLUMNS: ReadonlyArray<{ table: string; column: string; ad
     column: "auto_submitted_missing_count",
     addedBy: "lib/db/src/add-auto-submit-columns.ts",
   },
+  // The BOM re-import columns. OMITTED FROM THIS LIST FOR A DAY AND IT COST A BROKEN DEV DATABASE:
+  // the guard only looked at `sessions`, so a database missing these booted CLEAN and then answered
+  // 500 to every `db.select().from(bomsTable)` — the whole BOM surface — because Drizzle emits
+  // explicit column lists. Found by an arena reviewer, not by any test: the integration scratch
+  // database is built fresh by `drizzle-kit push`, so it always has the columns and never exercises
+  // the gap. Dev did not have them (verified: `SELECT revision_number FROM boms` -> column does not
+  // exist), which means the re-import feature had never actually run there.
+  {
+    table: "boms",
+    column: "revision_number",
+    addedBy: "lib/db/src/add-bom-revision-columns.ts",
+  },
+  {
+    table: "boms",
+    column: "updated_at",
+    addedBy: "lib/db/src/add-bom-revision-columns.ts",
+  },
 ];
 
 export class SchemaNotReadyError extends Error {

@@ -8557,3 +8557,34 @@ prefix-shaped name (`/auth/login-as-someone`) does not inherit an exemption. **R
 `/auth/login` from the list fails it** — verified, then restored.
 
 **Suites:** `pnpm verify` — unit 474, integration 439 (35 files), frontend 134. Scratch dropped.
+
+
+## The boot guard covered half the columns, and dev was broken (2026-10-14)
+
+**Found by an arena reviewer, not by any test.** `schemaGuard.ts` listed two required columns, both
+on `sessions`. This pass had also added two to `boms` — `updated_at` and `revision_number` — with
+**no guard entry, and a migration that was neither kept in the release tarball nor named in
+`setup.sh`'s bootstrap loop**.
+
+**VERIFIED, not inferred: dev was missing the column.** `SELECT revision_number FROM boms` returned
+`column "revision_number" does not exist`. Drizzle emits explicit column lists, so **every
+`db.select().from(bomsTable)` on dev was a 500** — the whole BOM surface, including the re-import
+feature this pass built. That feature had therefore never actually run there.
+
+**Why no test caught it:** the integration suite runs against a scratch database built fresh by
+`drizzle-kit push`, so the columns are always present and the gap is unreachable from the tests. The
+one instrument that would have caught it is the boot guard — and it was looking at the wrong table.
+
+**Fixed, in four places:**
+
+1. **Dev repaired** — `add-bom-revision-columns.ts` applied, after a backup
+   (`backups/smtverification-pre-bom-revision-columns-2026-10-14.dump`, 625K). Verified: `revision_number`
+   now reads 1 for existing rows.
+2. `REQUIRED_COLUMNS` gained `boms.revision_number` and `boms.updated_at`, with the above recorded
+   in the comment.
+3. `add-bom-revision-columns.ts` added to `package-release.sh`'s keep-list — it was being pruned, so
+   it could never run on a client.
+4. It is now named in `setup.sh`'s bootstrap loop, which the release guard added earlier this pass
+   verifies.
+
+**Suites:** `pnpm verify` — unit 475, integration 439 (35 files), frontend 134.
