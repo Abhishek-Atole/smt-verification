@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useLicenseContext } from '../../licensing/license-context';
-import { getMachineId } from '../../licensing/machineId';
+import { getInstallId } from '../../activation/installId';
 import { BRAND } from '../../brand';
 
 export default function LicensePage() {
@@ -11,7 +11,9 @@ export default function LicensePage() {
   const [machineId, setMachineId] = useState<string>('Loading...');
 
   useEffect(() => {
-    getMachineId().then(setMachineId);
+    // getInstallId(), NOT getMachineId(): the latter is a browser constant, so every install
+    // would display the same string and a key issued against it would fail everywhere.
+    setMachineId(getInstallId());
   }, []);
 
   const handleActivate = async () => {
@@ -29,7 +31,7 @@ export default function LicensePage() {
     } else {
       setMsgType('error');
       const messages: Record<string, string> = {
-        wrong_machine: 'This license was issued for a different machine. Contact support for a license tied to this machine ID.',
+        wrong_machine: 'This activation key was issued for a different install. Send the Install ID above and request a key for it.',
         expired: 'This license has already expired.',
         invalid_signature: 'Invalid or tampered activation string. Please verify and try again.',
         invalid_schema: 'This license format is outdated. Please contact Infizent Technology for a new activation key.',
@@ -43,7 +45,7 @@ export default function LicensePage() {
     status === 'trial_active' ? 'Active (trial)' :
     status === 'active' ? 'Active' :
     status === 'invalid_schema' ? 'Update Required' :
-    status === 'wrong_machine' ? 'Wrong Machine' :
+    status === 'wrong_machine' ? 'Wrong Install' :
     status === 'invalid_signature' ? 'Invalid License' :
     'Not Activated';
 
@@ -63,11 +65,11 @@ export default function LicensePage() {
         <p className="text-sm text-muted-foreground">{BRAND.company} — License Control</p>
       </div>
 
-      {/* Machine ID */}
+      {/* Install ID */}
       <div className="border rounded-lg p-4 space-y-3">
         <h2 className="font-bold text-sm">MACHINE ID</h2>
         <p className="text-xs text-muted-foreground">
-          Send this ID to Infizent Technology to receive a license tied to this machine.
+          Send this Install ID to Infizent Technology to receive an activation key for this PC.
         </p>
         <div className="flex items-center gap-2">
           <code className="flex-1 px-3 py-2 bg-muted rounded text-sm font-mono break-all">{machineId}</code>
@@ -108,7 +110,7 @@ export default function LicensePage() {
         <textarea
           value={activationStr}
           onChange={(e) => setActivationStr(e.target.value)}
-          placeholder="Paste your activation string here..."
+          placeholder="Paste your activation key here..."
           className="w-full px-3 py-2 border rounded text-sm font-mono min-h-[80px]"
         />
         {msg && (

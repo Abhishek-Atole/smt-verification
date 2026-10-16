@@ -165,7 +165,6 @@ for req in \
   scripts/add-indexes.sql scripts/package.json scripts/lock-app-dir.sh \
   migrations/ops/0003_add_constraints_and_indexes.sql \
   migrations/ops/0004_manage_analytics_views.sql \
-  artifacts/license-issuer/generate-license.js \
   artifacts/api-server/package.json artifacts/api-server/build.mjs \
   artifacts/api-server/scripts/seed-users.ts artifacts/api-server/src/index.ts \
   artifacts/feeder-scanner/package.json artifacts/feeder-scanner/vite.config.ts \

@@ -246,3 +246,7 @@ backups/client-pre-upgrade-*/
 
 # Arena tournament scratch (local only)
 .arena/
+
+# ActivationGuard key material — developer machine only
+tools/keygen/private-key.pem
+tools/keygen/issued-keys.log

@@ -1,0 +1,5 @@
+{
+  "product": "smt-verification",
+  "alg": "ES256",
+  "publicKey": "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE9AbDBVK4qrfmvVvZSKPhpIEDBbXo\ntD+9SzHtHwbYVJq1Ie+mFXl4KqIlvb5hiQjAPl21eHqSkKe9+Ec9JGMisg==\n-----END PUBLIC KEY-----\n"
+}

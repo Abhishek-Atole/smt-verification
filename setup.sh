@@ -196,22 +196,18 @@ ENV
 chmod 600 "$APP_DIR/.env"
 info "Generated .env with fresh secrets"
 
-# Issue a full 365-day license so the app doesn't lapse to the license overlay
-# when the auto-started 14-day trial ends. The web (non-Electron) build reports
-# a constant machine ID, so the license binds to that known value; it is signed
-# with the same LICENSE_HMAC_KEY baked into the frontend bundle. Override the
-# customer name with:  CUSTOMER="ACME Ltd" sudo -E ./setup.sh
-CUSTOMER="${CUSTOMER:-Infizent Client}"
-LICENSE_ACTIVATION=$(
-  LICENSE_HMAC_KEY="$LICENSE_HMAC_KEY" node "$APP_DIR/artifacts/license-issuer/generate-license.js" \
-    --customer "$CUSTOMER" --type professional --machine dev-mode-no-machine-binding --days 365 \
-    2>/dev/null | awk '/ACTIVATION STRING/{getline; print; exit}'
-)
-if [ -n "$LICENSE_ACTIVATION" ]; then
-  info "Generated 365-day license for \"$CUSTOMER\""
-else
-  warn "License generation failed — app will run on a 14-day trial until activated manually"
-fi
+# NO AUTO-ISSUED LICENSE. This step used to mint a 365-day license here, signed with
+# LICENSE_HMAC_KEY — the SAME key baked into the frontend bundle. Any client could therefore read
+# that key out of the shipped JavaScript and issue itself licenses forever, which made the whole
+# license system decorative on a web build. That is the weakness ActivationGuard replaces: keys are
+# now signed with an ECDSA private key that exists only on the developer's machine, so the app can
+# verify a key but never make one.
+#
+# The installer therefore cannot license an install. It finishes on the 14-day trial, and going past
+# it needs a key issued by the developer against THIS install's Install ID — which the admin reads
+# from Admin -> License and sends over. See tools/keygen/keygen.js.
+info "No license issued at install time (by design) — the app starts on its 14-day trial."
+info "To license it: open Admin -> License, copy the Install ID, and issue a key with tools/keygen/keygen.js"
 
 # Save credentials for hand-over
 cat > "$APP_DIR/CREDENTIALS.txt" <<CREDS
