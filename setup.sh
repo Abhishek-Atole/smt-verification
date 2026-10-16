@@ -171,7 +171,10 @@ COMPANY_LOGO_PATH=
 VITE_LICENSE_HMAC_KEY='$LICENSE_HMAC_KEY'
 AUDIT_HMAC_SECRET='$AUDIT_HMAC_SECRET'
 ADMIN_PORTAL_PATH=/infizent-control-9f4a2e
-ADMIN_IP_ALLOWLIST=127.0.0.1,::1
+# Includes the shop's own subnet, not just loopback. The admin portal must be reachable from an
+# OPERATOR PC while the app is locked on it — that browser is where a new activation key gets
+# pasted, and it is a different box from the server. Loopback-only made the recovery path a 404.
+ADMIN_IP_ALLOWLIST=127.0.0.1,::1,$LAN_IP/32,${LAN_IP%.*}.0/24
 BACKUP_DIR=/var/backups/$DB_NAME
 BACKUP_RETENTION_DAYS=30
 BACKUP_PG_DUMP_PATH=/usr/bin/pg_dump

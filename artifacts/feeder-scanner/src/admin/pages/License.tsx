@@ -101,7 +101,16 @@ export default function LicensePage() {
         )}
       </div>
 
-      {/* Activate */}
+      {/* Activate.
+          The browser warning is not decoration. The Install ID above is stored in THIS browser, so
+          an administrator who "activates it for the operator" from their own PC writes the key into
+          the wrong profile: their own machine activates, the locked one stays locked, and it looks
+          like it worked. Activation has to happen in the browser that is locked. */}
+      <div className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+        Activate <strong>in this browser</strong>. The Install ID is stored here and nowhere else, so
+        activating from another PC will not unlock this one.
+      </div>
+
       <div className="border rounded-lg p-4 space-y-3">
         <h2 className="font-bold text-sm">ACTIVATE LICENSE</h2>
         <p className="text-xs text-muted-foreground">
