@@ -389,6 +389,70 @@ describe.runIf(runIntegration)("auto-submitted changeovers are marked, and visib
     );
   });
 
+  test("finding A — the autoSubmitted filter paginates over the WHOLE filtered set", async () => {
+    // Three flagged and three unflagged QA-visible sessions. With a limit of 2 the flagged set needs
+    // two pages; filtering after the SQL slice used to make page 2 unreachable and report the total
+    // as the size of one page.
+    const bomId = await newBom(1);
+    const flagged: number[] = [];
+    for (let i = 0; i < 3; i += 1) {
+      const [row] = await db
+        .insert(sessionsTable)
+        .values({
+          bomId,
+          status: "pending_qa",
+          companyName: "AutoSubmit Co",
+          panelName: `PAGED-A${i}`,
+          supervisorName: "AS Sup",
+          operatorName: "AS Op",
+          shiftName: "A",
+          shiftDate: "2026-10-12",
+          autoSubmittedAt: new Date(),
+          autoSubmittedMissingCount: 2,
+        } as never)
+        .returning({ id: sessionsTable.id });
+      sessionIds.push(row.id);
+      flagged.push(row.id);
+    }
+    for (let i = 0; i < 3; i += 1) {
+      const [row] = await db
+        .insert(sessionsTable)
+        .values({
+          bomId,
+          status: "pending_qa",
+          companyName: "AutoSubmit Co",
+          panelName: `PAGED-N${i}`,
+          supervisorName: "AS Sup",
+          operatorName: "AS Op",
+          shiftName: "A",
+          shiftDate: "2026-10-12",
+        } as never)
+        .returning({ id: sessionsTable.id });
+      sessionIds.push(row.id);
+    }
+
+    const page1 = await request(app)
+      .get("/api/verification/qa-queue?autoSubmitted=true&limit=2&page=1")
+      .set("Cookie", qaCookie)
+      .set("X-Requested-With", "XMLHttpRequest");
+    expect(page1.status).toBe(200);
+    expect(page1.body.data).toHaveLength(2);
+    // The TOTAL is the whole filtered set, not the page.
+    expect(page1.body.total).toBe(3);
+    expect(page1.body.pages).toBe(2);
+
+    const page2 = await request(app)
+      .get("/api/verification/qa-queue?autoSubmitted=true&limit=2&page=2")
+      .set("Cookie", qaCookie)
+      .set("X-Requested-With", "XMLHttpRequest");
+    expect(page2.status).toBe(200);
+    expect(page2.body.data).toHaveLength(1);
+
+    // Both pages together are exactly the flagged rows, with no unflagged row leaking in.
+    const ids = [...page1.body.data, ...page2.body.data].map((r: { id: number | string }) => Number(r.id));
+    expect(ids.sort()).toEqual([...flagged].sort());
+  });
+
   test("the missing count is a frozen historical fact, not a live figure", async () => {
     const bomId = await newBom(3);
     const sessionId = await staleSession(bomId, 0); // all 3 missing

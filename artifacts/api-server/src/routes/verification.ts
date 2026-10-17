@@ -36,6 +36,10 @@ import {
   type AuthRequest,
 } from "../middleware/auth";
 
+// Ceiling for the in-memory filter path (autoSubmitted). The QA flow is small by construction;
+// this only stops a hand-rolled request from pulling an unbounded result set.
+const MAX_UNFILTERED_QA_ROWS = 5000;
+
 const router: IRouter = Router();
 
 router.use(attachActor);
@@ -1175,6 +1179,10 @@ router.get(
   async (req: AuthRequest, res) => {
     try {
       const pg = parsePagination(req);
+      // Finding A. This must be known BEFORE the query runs: filtering a page after the database has
+      // already sliced it means page 2+ of matching rows is unreachable, and the reported total is the
+      // size of one filtered page. When filtering, fetch everything and paginate in memory.
+      const autoSubmittedOnly = String(req.query.autoSubmitted ?? "") === "true";
       const qaStatuses = ["pending_qa", "qa_in_review", "qa_confirmed"] as const;
       // Legacy sessions add the splicing-phase states: active_splicing (being
       // spliced live right now) and splicing_pending_qa (operator finished, 200%
@@ -1230,8 +1238,8 @@ router.get(
         .leftJoin(bomsTable, eq(changeoverSessionsTable.bomId, bomsTable.id))
         .where(inArray(changeoverSessionsTable.status, qaStatuses))
         .orderBy(desc(changeoverSessionsTable.startedAt))
-        .limit(pg.limit)
-        .offset(pg.offset);
+        .limit(autoSubmittedOnly ? MAX_UNFILTERED_QA_ROWS : pg.limit)
+        .offset(autoSubmittedOnly ? 0 : pg.offset);
 
       // Also fetch legacy sessions in QA flow (no pagination — usually very few)
       const legacySessions = await db
@@ -1474,10 +1482,15 @@ router.get(
 
       // Phase 1.4 — let QA pull up just the auto-submitted ones. Filtered AFTER the sort but BEFORE
       // pagination, so the page size still means what it says.
-      const autoSubmittedOnly = String(req.query.autoSubmitted ?? "") === "true";
-      const rows = autoSubmittedOnly ? enriched.filter((row) => row.autoSubmitted !== null) : enriched;
+      const filtered = autoSubmittedOnly
+        ? enriched.filter((row) => row.autoSubmitted !== null)
+        : enriched;
+      // Already-sliced when unfiltered; slice here only when the filter ran after the fetch.
+      const rows = autoSubmittedOnly
+        ? filtered.slice((pg.page - 1) * pg.limit, pg.page * pg.limit)
+        : filtered;
 
-      res.json(paginate(rows, autoSubmittedOnly ? rows.length : total, pg));
+      res.json(paginate(rows, autoSubmittedOnly ? filtered.length : total, pg));
     } catch (err) {
       req.log.error(err);
       res.status(500).json({ error: "Failed to load QA queue" });
