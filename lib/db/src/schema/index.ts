@@ -26,4 +26,4 @@ export * from "./document_control";
 export * from "./devices";
 export * from "./reels";
 export * from "./report_output";
-
+export * from "./activation";

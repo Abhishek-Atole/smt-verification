@@ -12,6 +12,7 @@ import { logger } from "./lib/logger";
 import { validateEnv } from "./lib/validateEnv";
 import { requireXmlHttpRequest } from "./middleware/csrf";
 import { requireApiAuth } from "./middleware/auth";
+import { activationGate } from "./middleware/activationGate";
 import { scanLimiter, overrideLimiter } from "./middleware/rateLimiters";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
@@ -260,6 +261,10 @@ app.use("/api/admin", adminRouter);
 // infrastructure probes.
 //
 // `attachActor` is the enforcement: it 401s when there is no valid session.
+// Server-side licence gate. AFTER deviceGuard: device identity is decided first, then whether this
+// install is licensed. Mounted before the routers so no handler runs for a refused install.
+app.use("/api", activationGate);
+
 app.use("/api", requireApiAuth);
 
 app.use("/api", router);

@@ -50,6 +50,15 @@ export const REQUIRED_COLUMNS: ReadonlyArray<{ table: string; column: string; ad
     column: "updated_at",
     addedBy: "lib/db/src/add-bom-revision-columns.ts",
   },
+  // The server-side activation table. Checked by its primary-key column, so a MISSING TABLE and a
+  // missing column fail the same way — the gate allows on 42P01 rather than 403-ing every request,
+  // which is right at runtime and wrong at boot: a deployment that never ran the migration should be
+  // refused at startup, not discovered when the trial quietly recharges.
+  {
+    table: "activation_enrollments",
+    column: "install_id",
+    addedBy: "lib/db/src/add-activation-enrollments.ts",
+  },
 ];
 
 export class SchemaNotReadyError extends Error {
