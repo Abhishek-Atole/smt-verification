@@ -1222,6 +1222,10 @@ router.post("/bom/:bomId/import", requireRole("qa", "supervisor", "admin"), requ
       skippedReasons: skipped,
       srNoGenerated: srNo.generated.filter(Boolean).length,
       srNoDuplicates: srNo.duplicates,
+      // Finding B. `sheetRowsToItems` drops the sheet's trailing sign-off rows, and the RE-IMPORT
+      // route reports them; this route did not, so an ordinary import silently discarded rows with
+      // no way for the operator to know. Same list, same meaning.
+      ignoredTrailing: parsed.ignoredTrailing ?? [],
     });
   } catch (err) {
     req.log.error(err);
