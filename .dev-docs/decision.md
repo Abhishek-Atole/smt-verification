@@ -8767,3 +8767,16 @@ so authentication precedes the id check. A valid-but-absent id still reaches the
 **Suites.** api-server **479 passed / 0 failed** after the log work; **478 passed** with one known
 load-flake timeout (`bom-sr-no.test.ts`, 16/16 alone in 2.8 s) after the id guard; pentest-findings
 24/24.
+
+## [2026-10-18] Mis-targeted seed credential `admin1` — DELETED (dev only)
+
+The row `admin1` / “Administrator 1” / role admin / active, created 2026-09-26 17:56, was the
+mis-targeted `seed-users.ts` run recorded above. Removed from the **dev** database
+(`smtverification` on 127.0.0.1:5432). Production is the client PC and was not touched.
+
+**Evidence before deleting:** zero rows across all 51 foreign-key paths to `users(id)` —
+`audit_log`, `login_events`, `sessions`, `feeder_scans`, program/comment/deviation tables, and the
+rest. An account with audit history would have been password-rotated instead.
+
+**Pre-delete backup:** `backups/pre-5b9b2cb-20261018-1106.dump` (628K, verified non-zero). Remaining
+admins: `Abhishek_Atole#$%_171509` (active), `Abhishek_Atole01` (inactive).

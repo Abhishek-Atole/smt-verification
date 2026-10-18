@@ -193,8 +193,11 @@ artifacts/api-server/.env
 # Database backups
 backup-*.sql
 *.backup.sql
+# pg_dump -Fc output (pre-operation backups). Never commit a database dump.
+backups/
+*.dump
 
-# Business documents  
+# Business documents
 *.docx
 *.xlsx
 *.pptx
