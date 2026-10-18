@@ -90,7 +90,17 @@ export default function LicensePage() {
           <div><span className="text-muted-foreground">Status:</span> <span className={statusColor}>● {statusLabel}</span></div>
           <div><span className="text-muted-foreground">Customer:</span> {license.customerName}</div>
           <div><span className="text-muted-foreground">Expires:</span> {new Date(license.expiresAt).toLocaleDateString('en-GB')} ({license.daysRemaining}d)</div>
-          <div className="col-span-2"><span className="text-muted-foreground">Key:</span> {license.licenseKey}</div>
+          {/* NEVER the raw key: it is copyable off the screen and pasteable as a credential. The key
+              fingerprint is the payload's keyId (stored as `signature`), which identifies WHICH key is
+              installed without revealing it. Trials carry an HMAC there, not a keyId — show nothing. */}
+          <div className="col-span-2">
+            <span className="text-muted-foreground">Key:</span>{' '}
+            {license.licenseType === 'trial' ? (
+              <span className="text-muted-foreground">trial marker</span>
+            ) : (
+              <code className="font-mono">{license.signature.slice(0, 8).toUpperCase()}••••••••••••••</code>
+            )}
+          </div>
         </div>
 
         {status === 'invalid_schema' && (
