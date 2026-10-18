@@ -75,6 +75,9 @@ export const adminApi = {
     call<{ samples: MetricSample[] }>("GET", "/admin/metrics/history"),
   metricsLatest: () =>
     call<{ sample: MetricSample | null }>("GET", "/admin/metrics/latest"),
+  /** Real per-day rollups (logins, scans, exports, errors, storage) for the Performance page. */
+  dailyMetrics: (days = 90) =>
+    call<{ days: DailyMetric[] }>("GET", `/admin/metrics/daily?days=${days}`),
 
   // ─── DB size trend (U18) ─────────────────────────────────────────────
   dbSize: () =>
@@ -185,6 +188,19 @@ export interface ReportOutputSettings {
 }
 
 export type UserRole = "operator" | "qa" | "supervisor" | "admin" | "storekeeper";
+
+export interface DailyMetric {
+  date: string;
+  loginAttempts: number;
+  loginSuccesses: number;
+  loginFailures: number;
+  scanEvents: number;
+  exportEvents: number;
+  activeUsers: number;
+  storageUsedBytes: number;
+  errorCount: number;
+  avgResponseMs?: number;
+}
 
 export interface AdminUser {
   id: string;

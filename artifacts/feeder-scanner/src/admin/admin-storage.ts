@@ -2,7 +2,6 @@ import type {
   AuditEntry,
   AdminAuditAction,
   BackupManifest,
-  DailyMetric,
   SystemBroadcast,
   ActiveSession,
   StorageSnapshot,
@@ -76,14 +75,6 @@ export function saveBackups(v: BackupManifest[]): void {
   saveJSON(ADM_KEYS.backups, v);
 }
 
-export function loadDailyMetrics(): DailyMetric[] {
-  return loadJSON<DailyMetric[]>(ADM_KEYS.dailyMetrics, []);
-}
-
-export function saveDailyMetrics(v: DailyMetric[]): void {
-  saveJSON(ADM_KEYS.dailyMetrics, v);
-}
-
 export function loadBroadcasts(): SystemBroadcast[] {
   return loadJSON<SystemBroadcast[]>(ADM_KEYS.broadcasts, []);
 }
@@ -122,30 +113,6 @@ export function logAudit(
     details,
     outcome,
   });
-}
-
-export function recordDailyMetric(patch: Partial<DailyMetric>): void {
-  const today = todayISO();
-  const metrics = loadDailyMetrics();
-  const idx = metrics.findIndex((m) => m.date === today);
-  if (idx >= 0) {
-    metrics[idx] = { ...metrics[idx], ...patch };
-  } else {
-    metrics.push({
-      date: today,
-      loginAttempts: 0,
-      loginSuccesses: 0,
-      loginFailures: 0,
-      scanEvents: 0,
-      exportEvents: 0,
-      activeUsers: 0,
-      storageUsedBytes: 0,
-      errorCount: 0,
-      ...patch,
-    });
-  }
-  const trimmed = metrics.slice(-365);
-  saveDailyMetrics(trimmed);
 }
 
 export function getAdminStorageKeys(): string[] {

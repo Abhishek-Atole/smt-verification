@@ -341,6 +341,28 @@ go missing.
   prefixed with `'` so Excel treats it as data. Write-then-rename, so a partial file never passes the
   exists-check.
 
+### 10e. Admin Performance page daily rollups (traced 2026-10-18)
+
+`GET /api/admin/metrics/daily?days=N` (`admin.ts`, admin cookie + IP guard, `N` clamped 1–90) returns
+one zero-filled row per day, oldest → newest. `use-admin-data.ts` fetches 90 days once with the other
+admin slices (error → `[]`, never blanks the page); `pages/Performance.tsx` slices client-side for the
+7/30/90 toggle and always compares the last 7 full days against the 7 before, from the full series.
+
+One SQL statement: `generate_series` day spine LEFT JOINed to five rollups, each grouped by
+`created_at::date` (DB clock — never a JS Date):
+
+| Field | Source |
+|---|---|
+| `loginSuccesses` / `loginFailures` | `login_events.result`, `count(*) FILTER` |
+| `scanEvents` | `scan_records.scanned_at` (`feeder_scans` exists but is unused) |
+| `exportEvents` | `audit_logs` where `action = 'report_exported'` (written by `POST /reports/export`) |
+| `errorCount` | `audit_logs.action ~*` the same failure regex the Activity Feed uses (`FAILURE_ACTION`) |
+| `storageUsedBytes` | last `db_size_log.size_bytes` on or before that day (carried forward, so a day with no sample is not a fake drop) |
+
+Because the spine is zero-filled, `MiniChart` (needs ≥2 points) always has a full series. This
+replaced the localStorage `adm_daily_metrics` sample data; `recordDailyMetric` and the page's
+"sample data" banner are gone.
+
 ## 11. Where each flow lives
 
 | Flow | Client | Server |

@@ -545,6 +545,94 @@ router.get("/metrics/latest", requireAdminAuth, slideAdminCookie, (_req, res) =>
   res.json({ sample: sample ?? null, cache });
 });
 
+// ─── Daily business metrics (Performance page) ──────────────────────────
+// One row per day for the last N days, from the tables that actually record the
+// events. The Performance page used to draw localStorage sample data; this is the
+// real rollup it should have been reading.
+//
+// Every count is grouped by `created_at::date` — the DATABASE's clock domain. Mixing
+// a JS Date into the comparison would skew each bucket by the local UTC offset (the
+// same mistake that silently stopped the handover reminder).
+router.get("/metrics/daily", requireAdminAuth, slideAdminCookie, async (req, res) => {
+  const days = Math.min(Math.max(Number(req.query.days ?? 90) || 90, 1), 90);
+  try {
+    const result = await db.execute<{
+      date: string;
+      login_successes: number;
+      login_failures: number;
+      scan_events: number;
+      export_events: number;
+      error_count: number;
+      storage_used_bytes: string | null;
+    }>(sql`
+      WITH span AS (
+        SELECT generate_series(current_date - (${days}::int - 1), current_date, interval '1 day')::date AS date
+      ),
+      logins AS (
+        SELECT created_at::date AS date,
+               count(*) FILTER (WHERE result = 'success')::int AS login_successes,
+               count(*) FILTER (WHERE result = 'failure')::int AS login_failures
+        FROM login_events
+        WHERE created_at >= current_date - (${days}::int - 1)
+        GROUP BY 1
+      ),
+      scans AS (
+        SELECT scanned_at::date AS date, count(*)::int AS scan_events
+        FROM scan_records
+        WHERE scanned_at >= current_date - (${days}::int - 1)
+        GROUP BY 1
+      ),
+      exports AS (
+        SELECT created_at::date AS date, count(*)::int AS export_events
+        FROM audit_logs
+        WHERE action = 'report_exported'
+          AND created_at >= current_date - (${days}::int - 1)
+        GROUP BY 1
+      ),
+      errors AS (
+        SELECT created_at::date AS date, count(*)::int AS error_count
+        FROM audit_logs
+        WHERE action ~* '(UNAUTHORIZED|DENIED|_FAIL|FAILED|LOCKED|REJECT|INVALID)'
+          AND created_at >= current_date - (${days}::int - 1)
+        GROUP BY 1
+      ),
+      sizes AS (
+        SELECT * FROM db_size_log WHERE date >= current_date - (${days}::int - 1)
+      )
+      SELECT to_char(span.date, 'YYYY-MM-DD') AS date,
+             COALESCE(logins.login_successes, 0) AS login_successes,
+             COALESCE(logins.login_failures, 0) AS login_failures,
+             COALESCE(scans.scan_events, 0) AS scan_events,
+             COALESCE(exports.export_events, 0) AS export_events,
+             COALESCE(errors.error_count, 0) AS error_count,
+             (SELECT s.size_bytes FROM sizes s WHERE s.date <= span.date ORDER BY s.date DESC LIMIT 1) AS storage_used_bytes
+      FROM span
+      LEFT JOIN logins  ON logins.date  = span.date
+      LEFT JOIN scans   ON scans.date   = span.date
+      LEFT JOIN exports ON exports.date = span.date
+      LEFT JOIN errors  ON errors.date  = span.date
+      ORDER BY span.date
+    `);
+    const rows = (result as unknown as { rows?: Array<Record<string, unknown>> }).rows ?? [];
+    res.json({
+      days: rows.map((r) => ({
+        date: r.date,
+        loginAttempts: Number(r.login_successes) + Number(r.login_failures),
+        loginSuccesses: Number(r.login_successes),
+        loginFailures: Number(r.login_failures),
+        scanEvents: Number(r.scan_events),
+        exportEvents: Number(r.export_events),
+        errorCount: Number(r.error_count),
+        storageUsedBytes: Number(r.storage_used_bytes ?? 0),
+        activeUsers: 0,
+      })),
+    });
+  } catch (err) {
+    logger.warn({ err }, "admin daily metrics failed");
+    res.status(500).json({ error: "Failed to build daily metrics" });
+  }
+});
+
 // ─── DB size trend (U18) ────────────────────────────────────────────────
 router.get("/db-size", requireAdminAuth, slideAdminCookie, async (_req, res) => {
   const rows = await db.select().from(dbSizeLog).orderBy(desc(dbSizeLog.date)).limit(30);

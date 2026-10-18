@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from "react";
 import type { AuditEntry, DailyMetric, SystemBroadcast } from "./admin-types";
 import {
-  loadDailyMetrics, loadBroadcasts, saveBroadcasts,
+  loadBroadcasts, saveBroadcasts,
   nowFormatted, makeId,
 } from "./admin-storage";
 import { analyzeStorage } from "./backup";
@@ -90,7 +90,7 @@ export function useAdminData() {
     // value on error so one failing endpoint can't blank the whole dashboard.
     const [
       users, auditLog, loginEvents, metricsLatest, metricsHistory,
-      dbSize, backupRuns, auditIntegrity,
+      dbSize, backupRuns, auditIntegrity, dailyMetrics,
     ] = await Promise.all([
       adminApi.listUsers().then((r) => r.users).catch(() => [] as AdminUser[]),
       adminApi.auditLogs().then((r) => r.logs.map(mapAuditRow)).catch(() => [] as AuditEntry[]),
@@ -100,6 +100,7 @@ export function useAdminData() {
       adminApi.dbSize().catch(() => null),
       adminApi.listBackups().then((r) => r.runs).catch(() => [] as BackupRunRow[]),
       adminApi.auditIntegrity().catch(() => null),
+      adminApi.dailyMetrics().then((r) => r.days).catch(() => [] as DailyMetric[]),
     ]);
 
     setState({
@@ -112,7 +113,7 @@ export function useAdminData() {
       dbSize,
       backupRuns,
       auditIntegrity,
-      dailyMetrics: loadDailyMetrics(),
+      dailyMetrics,
       broadcasts: loadBroadcasts(),
       storageAnalysis: analyzeStorage(),
     });

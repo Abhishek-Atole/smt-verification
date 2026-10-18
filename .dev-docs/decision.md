@@ -8873,3 +8873,44 @@ neutralisation, path layout, existing-file and empty-day guards); `tsc --noEmit`
 catch-up run against the dev DB wrote 51 days, `file` reports the output as "CSV Unicode text, UTF-8
 (with BOM)". **Not verified:** a client install, where the archive root must be set (or already be)
 `/srv/smt-reports` — the fallback directory there is read-only by design and logs one error.
+
+## [2026-10-18] Performance page reads real daily rollups, not localStorage samples
+
+**Request:** improve the Performance tab.
+
+**Decision & why:** a single admin endpoint, `GET /api/admin/metrics/daily?days=N`, aggregates the
+tables that already record each event — `login_events` (logins), `scan_records` (scans), `audit_logs`
+where `action = 'report_exported'` (exports), `audit_logs` failure actions (errors), and the last
+`db_size_log` row ≤ each day (storage). The page's numbers were previously generated in the browser
+and never left it, so two admins could see different "last week" figures and nothing survived a
+cleared profile.
+
+**Rejected alternatives:**
+
+- **A new rollup table + a background job writing it.** Duplicates data that is already dated and
+  indexed in the source tables; five small aggregates over a ≤90-day window are cheaper than keeping
+  a second copy correct. Add one only if the endpoint ever measures slow.
+- **Reusing `/analytics/trends`.** That endpoint groups by **session** start date and counts scans per
+  session; it answers "how did production go", not "what happened on the admin side", and its 30-day
+  window is fixed.
+- **Counting exports from `report_archive_record`.** The archive is opt-in per Report Output settings
+  and deduped per entity, so it under-counts deliberate re-exports. `report_exported` audit rows are
+  one-per-export by construction.
+- **Daily bucketing in JS.** `audit_logs.created_at` is naive Postgres wall-clock while
+  `login_events.created_at` is `timestamptz`; bucketing either with a JS `Date` reintroduces the UTC
+  skew. Both are grouped with `created_at::date` in SQL, each in its own type.
+
+**Corrected in the same change:** the "vs last week" comparison sliced the last 7 days out of the
+already-period-filtered array, so the 7d view compared against an empty array and always showed 0%.
+It now compares the last 7 full days to the prior 7 from the full 90-day series, shows "no prior
+week" when there is no baseline, and colours a *rising* error count red.
+
+**Known limits:** `activeUsers` is returned as `0` (no meaningful source); the lookback is capped at
+90 days; exports is Reports-page exports only (BOM/session print endpoints audited under other action
+names are not counted).
+
+**Verified:** the exact SQL run against the dev DB returns 7 real rows (logins 1/2/3/2/2/1/4 over
+2026-10-12…18, storage carried forward); `tsc --noEmit` clean on both packages; 15 test files / 166
+tests pass; after rebuild + restart, `/api/admin/metrics/daily` answers 401 unauthenticated (routed
+and guarded).
+

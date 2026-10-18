@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactNode 
 import { useQueryClient } from "@tanstack/react-query";
 import { logger } from "../lib/logger";
 import { AUTH_SESSION_HINT_KEY, redirectToLoginSurface } from "../lib/session-guard";
-import { recordDailyMetric, appendAuditEntry, loadActiveSessions, saveActiveSessions, nowFormatted } from "../admin/admin-storage";
+import { appendAuditEntry, loadActiveSessions, saveActiveSessions, nowFormatted } from "../admin/admin-storage";
 
 type Role = "supervisor" | "qa" | "operator" | "admin" | "storekeeper";
 
@@ -319,7 +319,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser({ userId: session.userId, name: session.username, role: session.role, mustChangePassword: session.mustChangePassword });
     setExpiresAt(session.expiresAt);
     setAuthSessionHint(true);
-    recordDailyMetric({ loginSuccesses: 1 });
     appendAuditEntry({
       timestamp: nowFormatted(), action: "admin_login_success", actor: String(session.userId),
       details: `${session.username} logged in`, outcome: "success",
