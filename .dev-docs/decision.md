@@ -7630,7 +7630,7 @@ column is stored where, so it is a decision, not a silent fix; `KNOWN FINDING` t
 evidence next to the workbook's correct mapping.
 
 
-## Phase 1.1 — what a re-import actually rewrites, measured (2026-10-12) — DECISION PENDING
+## Phase 1.1 — what a re-import actually rewrites, measured (2026-10-12) — DECISION PENDING (SUPERSEDED 2026-10-18; the “modern table” label was wrong — see “BOM snapshot for modern changeovers”)
 
 **Measured, not inferred.** The dev database was copied into a scratch database
 (`pg_dump` → restore, read-only on dev; dev confirmed unchanged afterwards) so the numbers are real
@@ -8801,3 +8801,41 @@ is the only evidence about who calls them.
 
 **Tests:** `lib/__tests__/verificationRoleGate.test.ts` (5), and the scan routes are pinned as
 not-403 for every role in `integration/role-access-matrix.test.ts`.
+
+## [2026-10-18] BOM snapshot for modern changeovers — DECISION RECORDED (no code change)
+
+**Status:** CLOSED ✅ — the earlier “DECISION PENDING” premise was based on a mislabelled table, and
+the current implementation already makes the decision.
+
+**What the code actually does (verified 2026-10-18).**
+
+- `information_schema` shows exactly one `bom_snapshot` column: on **`sessions`**.
+- `sessions` is the live table — 53 rows in dev, 46 completed.
+- `changeover_sessions` is **legacy**, is not written by the app, and holds **0 rows** in dev. The
+  Phase 1.1 note that called it “the modern table” was wrong; the report trace in `flow.md` §10b
+  reaches the same conclusion.
+- `lib/bomSnapshot.ts` freezes `sessions.bom_snapshot` at the two terminal transitions
+  (`sessions.ts:2187`, `verification.ts:2268`), and `sessionBomItems` returns it only when
+  `status === "completed"`.
+
+So the modern flow **does** snapshot. The real question is *when*, and that was decided earlier.
+
+**Options.**
+
+- **A — snapshot at creation.** Rejected: it pins a running changeover, so an operator correcting a
+  feeder mid-scan keeps seeing the old feeder. That is the exact bug fixed in “BOM edits vs a running
+  changeover — the snapshot moves from creation to close”.
+- **B — never snapshot, always read live.** Rejected: a closed changeover's report would be rewritten
+  by every later BOM edit, so history would move.
+- **C — snapshot at close (current).** Chosen. R1 holds (closed history is immutable) and R2 holds
+  (running work follows corrections).
+
+**No migration, no new column, no backfill is required for this decision.** The 2026-10-12 backfill
+already froze the 26 completed sessions in dev that predated the column.
+
+**Known limits, by design, not defects under this decision.** `qa_confirmed` is mid-flow and reads
+live; `verificationService.validateScanAgainstBom` reads live at scan time. A session that ends at
+`qa_confirmed` and never closes still follows BOM edits.
+
+**Owner:** Abhi. **Revisit if** `changeover_sessions` is ever wired back into the write path, or a
+report must be frozen before `completed`. Neither is planned.
