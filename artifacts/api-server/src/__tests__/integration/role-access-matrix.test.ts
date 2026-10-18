@@ -110,6 +110,25 @@ const CASES: AccessCase[] = [
   { name: "POST /verification/sessions/1/mark-incomplete", method: "post", path: "/api/verification/sessions/1/mark-incomplete", allowed: QA_SUP_ADMIN },
   { name: "POST /verification/splices/1/approve", method: "post", path: "/api/verification/splices/1/approve", allowed: QA_SUP_ADMIN },
   { name: "POST /verification/splices/1/reject", method: "post", path: "/api/verification/splices/1/reject", allowed: QA_SUP_ADMIN },
+
+  // --- 2d sweep follow-up: the three scan endpoints carry attachActor but no
+  // role guard, and the matrix never exercised them. They are pinned as
+  // multi-role here. #2's soft gate logs (but does not yet block) a role
+  // outside the scanning set, so no role may turn 403; unauthenticated → 401
+  // is covered by the shared block below.
+  { name: "POST /verification/check-feeder", method: "post", path: "/api/verification/check-feeder", allowed: ALL_ROLES },
+  { name: "POST /verification/validate-mpn", method: "post", path: "/api/verification/validate-mpn", allowed: ALL_ROLES },
+  { name: "POST /verification/save-scan", method: "post", path: "/api/verification/save-scan", allowed: ALL_ROLES },
+
+  // --- Tiers the pre-2d extractor missed (const aliases / router-level guards).
+  // One representative per distinct tier, not every route.
+  { name: "GET /lines (attachActor only)", method: "get", path: "/api/lines", allowed: ALL_ROLES },
+  { name: "GET /programs (attachActor only)", method: "get", path: "/api/programs", allowed: ALL_ROLES },
+  { name: "POST /programs (qa/sup/admin)", method: "post", path: "/api/programs", allowed: QA_SUP_ADMIN },
+  { name: "GET /dashboard/kpi (operator+)", method: "get", path: "/api/dashboard/kpi", allowed: ["operator", "qa", "supervisor", "admin"] },
+  { name: "GET /dashboard/operator (qa/sup/admin)", method: "get", path: "/api/dashboard/operator", allowed: QA_SUP_ADMIN },
+  { name: "GET /verification-settings (attachActor only)", method: "get", path: "/api/verification-settings", allowed: ALL_ROLES },
+  { name: "PATCH /verification-settings (admin)", method: "patch", path: "/api/verification-settings", allowed: ["admin"] },
 ];
 
 // Deliberately NOT narrowed. These keep a live changeover running, and a role
@@ -129,9 +148,17 @@ const STILL_OPEN: Array<{ name: string; method: Method; path: string; role: Role
 let app: import("express").Express;
 let signAccessToken: typeof import("../../lib/authTokens")["signAccessToken"];
 
+// This file now makes ~190 calls; the per-IP apiLimiter is 200/min, so a shared
+// bucket answers 429 and masks the guard verdict. app.ts trusts one proxy hop
+// (`app.set("trust proxy", 1)`), so a distinct X-Forwarded-For per request keeps
+// every call in its own bucket — the same correction the 2b pentest required.
+let clientSeq = 0;
+
 /** supertest call with the CSRF header on unsafe methods and an optional session cookie. */
 function call(method: Method, path: string, cookie?: string): Test {
-  const req = request(app)[method](path);
+  const n = clientSeq++;
+  const req = request(app)[method](path)
+    .set("X-Forwarded-For", `10.0.${Math.floor(n / 256) % 256}.${n % 256}`);
   if (method !== "get") req.set("X-Requested-With", "XMLHttpRequest");
   if (cookie) req.set("Cookie", cookie);
   return req;
@@ -142,6 +169,7 @@ describe.runIf(runIntegration)("role access matrix", () => {
 
   beforeAll(async () => {
     app = (await import("../../app")).default;
+    app.set("trust proxy", 1); // makes the per-request X-Forwarded-For above authoritative
     ({ signAccessToken } = await import("../../lib/authTokens"));
 
     for (const role of ALL_ROLES) {
