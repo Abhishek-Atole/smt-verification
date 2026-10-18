@@ -28,7 +28,29 @@ import { randomUUID } from "node:crypto";
 
 const router: IRouter = Router();
 
+
+/**
+ * FINDING C (`2a-1` siblings). `GET /bom/:bomId` got a numeric guard and every sibling that does the
+ * same `Number(req.params.*)` did not, so a non-numeric id reached a query against an integer column
+ * and answered 500 — an unhandled server fault for plainly bad input.
+ *
+ * `router.param` runs for EVERY route carrying the parameter, so this closes the whole family at
+ * once, including routes added later. The per-route guard is precisely what allowed the drift.
+ */
+function rejectBadId(label: string) {
+  return (req: any, res: any, next: any, value: string) => {
+    const n = Number(value);
+    if (!Number.isInteger(n) || n <= 0) {
+      res.status(400).json({ error: `Invalid ${label}` });
+      return;
+    }
+    next();
+  };
+}
+
 router.use(attachActor);
+router.param("sessionId", rejectBadId("sessionId"));
+
 
 // Module 2.2 IDOR guard for by-:sessionId routes. Mirrors the ownership rule
 // GET /sessions already uses (see line ~830): qa/supervisor/admin pass freely;
