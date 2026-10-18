@@ -8839,3 +8839,37 @@ live; `verificationService.validateScanAgainstBom` reads live at scan time. A se
 
 **Owner:** Abhi. **Revisit if** `changeover_sessions` is ever wired back into the write path, or a
 report must be frozen before `completed`. Neither is planned.
+
+## [2026-10-18] Daily audit-log archive — scheduled server job, one CSV per day
+
+**Request:** store the admin Audit Log report day-by-day in a folder.
+
+**Decision & why:** a job inside `admin-background-jobs.ts` (boot + hourly) writes
+`{archiveRoot}/YYYY/MM/audit/audit-YYYY-MM-DD.csv`, read from `audit_logs` and including `chain_hash`.
+The existing dated archive convention (`…/YYYY/MM/{bom,session}`) is reused rather than inventing a
+new layout, and the admin Report Output archive root is reused rather than adding another path
+setting — on the client that root is `/srv/smt-reports`, which the systemd unit already grants write
+access to.
+
+**Rejected alternatives:**
+
+- **A midnight-only timer.** Misses any day the machine is off at midnight. A day is archived once it
+  has *ended*, and re-running for a day whose file exists is a no-op, so an hourly tick doubles as
+  catch-up with no state to keep.
+- **A browser download / on-page export.** The existing Audit Log page already has a client-side CSV
+  export for a human; the request was for the folder, which must survive the browser being closed.
+- **Archiving today's partial day.** A mid-day file would need rewriting on every tick and would be
+  confused with the final one. Only completed days are written; today appears after midnight.
+- **A JS `Date` range.** `audit_logs.created_at` is written by `defaultNow()` in Postgres local
+  wall-clock; a JS Date is sent as UTC and would shift every day boundary by the offset (the skew that
+  previously silenced the handover reminder).
+
+**Known limits:** the lookback is fixed at 90 days (`LOOKBACK_DAYS` in `audit-archive-service.ts`);
+an install off longer than that needs it raised. No retention/pruning — the files are small and
+indefinite, matching the report archive.
+
+**Verified:** `audit-archive-service.test.ts` (6 tests — BOM, header, CSV quoting, formula
+neutralisation, path layout, existing-file and empty-day guards); `tsc --noEmit` clean; one real
+catch-up run against the dev DB wrote 51 days, `file` reports the output as "CSV Unicode text, UTF-8
+(with BOM)". **Not verified:** a client install, where the archive root must be set (or already be)
+`/srv/smt-reports` — the fallback directory there is read-only by design and logs one error.

@@ -321,6 +321,26 @@ that filtered set; `total` is the filtered length. When unset, the path is uncha
 `limit`/`offset` and a real `count`. The in-memory ceiling is deliberate; rows past it would silently
 go missing.
 
+### 10d. Daily audit-log archive (traced 2026-10-18)
+
+`admin-background-jobs.ts` calls `runAuditArchive()` at boot and hourly. It lists every distinct
+`to_char(created_at,'YYYY-MM-DD')` in `audit_logs` from the last 90 days that ended before
+`date_trunc('day', now())`, then `archiveAuditLogsForDay(day)` writes
+`{archiveRoot}/YYYY/MM/audit/audit-YYYY-MM-DD.csv` (UTF-8 BOM, `\r\n`, `chain_hash` included).
+
+- **Root:** `getEffectiveArchiveRoot()` — the admin Report Output setting, else `REPORT_ARCHIVE_ROOT`.
+  With neither set it falls back to `<deploy root>/report-archive`, which works on a dev checkout and
+  fails loudly (one error log) on a locked client install. Client root is `/srv/smt-reports`, the only
+  archive path the unit grants via `ReadWritePaths`.
+- **Idempotent:** an existing file is never rewritten, so the hourly tick is also the catch-up path
+  after downtime. A day with no rows writes nothing.
+- **Day boundary is the DB clock.** `created_at` is `timestamp` filled by `defaultNow()` (Postgres
+  local wall-clock); the range is sliced with `${day}::date` in SQL, never a JS Date, so no UTC offset
+  skew.
+- **CSV hygiene:** fields containing `,`/`"`/newline are quoted with `""`; a leading `= + - @` is
+  prefixed with `'` so Excel treats it as data. Write-then-rename, so a partial file never passes the
+  exists-check.
+
 ## 11. Where each flow lives
 
 | Flow | Client | Server |

@@ -17,14 +17,16 @@ import { liveBomItemsWhere } from "../lib/bomSnapshot";
 import { normalizeFeederNumber } from "../lib/feederNumber";
 import { captureSystemSample, pushSample } from "../lib/metricsRingBuffer";
 import { runBackupNow, verifyBackupStorage } from "./backup-service";
+import { runAuditArchive } from "./audit-archive-service";
 
-// Six jobs:
+// Seven jobs:
 // 1. Metrics tick — every 5 s push a sample into the ring buffer.
 // 2. DB size capture — once per day write a row into db_size_log.
 // 3. Daily backup — runs at BACKUP_HOUR_LOCAL (default 02:00 local).
 // 4. Handover reminders — nudge the recipient while a handover is still pending.
 // 5. Stale-session auto-submit — promote an abandoned changeover to QA.
 // 6. Deviation reminders — nudge QA while a deviation is still blocking a closure.
+// 7. Audit-log archive — write each completed day's audit rows to a CSV.
 //
 // All are self-rescheduling intervals/timeouts. Disable by setting
 // ADMIN_BACKGROUND_JOBS=false (used in tests).
@@ -78,6 +80,14 @@ export function startAdminBackgroundJobs(): void {
 
   const deviationTimer = setInterval(remindPendingDeviations, DEVIATION_REMINDER_INTERVAL_MS);
   deviationTimer.unref?.();
+
+  // Hourly tick, not a midnight timer: a day is archived once it has ENDED, and a run
+  // for an already-archived day is a no-op (the file exists). That makes the same
+  // call the catch-up path — a machine that was off at midnight gets its missing
+  // files on the next tick or boot, instead of losing them.
+  const auditArchiveTimer = setInterval(runAuditArchive, ONE_HOUR_MS);
+  auditArchiveTimer.unref?.();
+  void runAuditArchive();
   // Same as captureDbSize below: run once at startup rather than waiting a full interval,
   // so a changeover abandoned before a restart is chased straight away.
   void autoSubmitStaleSessions();

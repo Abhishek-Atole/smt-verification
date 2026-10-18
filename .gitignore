@@ -233,6 +233,8 @@ release/
 
 # Server-side report archive (generated at runtime; never commit report PDFs)
 /report-archive/
+# …and the dev DB's configured archive root, which lives inside the artifact.
+/artifacts/api-server/report-archive/
 
 # Stale compiled twins accidentally committed under the TS source tree
 artifacts/api-server/src/**/*.js
