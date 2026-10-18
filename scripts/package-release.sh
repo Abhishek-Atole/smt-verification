@@ -95,6 +95,11 @@ rm -f "$ROOT/setup-db.sh" \
 # Windows launchers — the client is Ubuntu, started by systemd.
 rm -f "$ROOT/infizent-start-server.bat" "$ROOT/infizent-stop-server.bat"
 
+# Per-version client hand-over updaters are tracked in git (the F3 re-lock fix
+# lives in them) but must not ship inside a release tarball: an old updater in
+# the tree only confuses whoever is installing.
+rm -f "$ROOT"/update-client-v*.sh
+
 # Workspace packages nothing depends on. api-server declares @workspace/{api-zod,db}
 # and feeder-scanner declares @workspace/api-client-react, so those three must stay
 # (a missing workspace dep fails `pnpm install --frozen-lockfile`). api-spec is
