@@ -8914,3 +8914,45 @@ names are not counted).
 tests pass; after rebuild + restart, `/api/admin/metrics/daily` answers 401 unauthenticated (routed
 and guarded).
 
+
+## [2026-10-19] Idle timeout actually ends the session
+
+**Decision:** the per-device "Session timeout" setting now logs an idle user out. The server returns
+it as `idleTimeoutSec` on `/auth/login`, `/auth/me` and `/auth/refresh` (and the admin equivalents);
+the client watches real input and, once the window elapses, revokes the session and returns to login.
+
+**Why:** the setting only shortened the access token. The client renewed that token automatically
+(`auth-context.tsx`, 60 s before expiry), and every refresh minted a fresh 7-day refresh token, so an
+open tab stayed logged in indefinitely — overnight, over a weekend. The label promised an end the
+system never delivered. The admin-portal value had no effect at all: `/admin/auth/login` never read
+it, and the admin token TTL is env-configured.
+
+**Rejected alternatives:**
+
+- **Server-only enforcement.** The server cannot see input; the refresh is on the client's schedule,
+  so server-side "idle" would just re-measure the refresh interval. Any client-supplied activity
+  header is spoofable. The security boundary that matters (revoking the refresh token) still happens
+  server-side; the trigger is the client's.
+- **Clearing only client state.** Leaves the 7-day refresh cookie valid in the browser — someone at
+  the terminal could mint a new access token. The idle path therefore calls `/auth/logout` first.
+- **`navigator.sendBeacon` for the logout.** It cannot set the `X-Requested-With` CSRF header, so the
+  server rejects it. Used `fetch(..., { keepalive: true })` instead so the request survives the
+  redirect.
+- **Rewiring the admin token TTL to `session_timeout_admin_device_sec`.** That token has its own
+  sliding/absolute TTLs (`JWT_ADMIN_*`); changing them is a separate auth-design decision. The idle
+  logout enforces the configured value; if it is longer than the token TTL, the token wins.
+
+**Related fix:** `POST /api/auth/logout` and `POST /api/admin/auth/logout` no longer require a valid
+access token. The idle window equals the access TTL, so at expiry the access cookie is usually dead —
+requiring it meant the refresh token was never revoked. Both routes only clear the caller's own
+cookies and revoke the refresh token they already present.
+
+**Known limits:** the trigger is client-side, so a deliberately hostile client can keep its own
+session alive; the fingerprint binding and the admin force-logout path are the guards there. The idle
+clock is not reset by background polling (notification/handover timers), only by real input. A changed
+setting applies to existing sessions on their next `/auth/me` or login, not instantly.
+
+**Verified:** `tsc --noEmit` clean on both packages; 22 frontend tests (new `idleElapsed` tests,
+session-guard, AccessControl) and 45 auth/security/device-guard API tests pass; after rebuild +
+restart `/auth/me` returns `idleTimeoutSec: 1800` on loopback, admin `/auth/me` returns `900`, and
+both logout routes answer 200 with no session.

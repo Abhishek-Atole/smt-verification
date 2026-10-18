@@ -38,7 +38,7 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 // ─── Auth ────────────────────────────────────────────────────────────────
 // `mustChange` is true for the seeded admin until they set a new username +
 // password on first login (hard-gated server-side).
-export interface AdminMe { adminId: string; username: string; mustChange?: boolean; }
+export interface AdminMe { adminId: string; username: string; mustChange?: boolean; idleTimeoutSec?: number; }
 
 export const adminApi = {
   login: (username: string, password: string) =>

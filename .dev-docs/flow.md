@@ -363,6 +363,32 @@ Because the spine is zero-filled, `MiniChart` (needs ≥2 points) always has a f
 replaced the localStorage `adm_daily_metrics` sample data; `recordDailyMetric` and the page's
 "sample data" banner are gone.
 
+### 10f. Idle session timeout (traced 2026-10-19)
+
+`security_settings.session_timeout_{end,store,admin}_device_sec` is the idle window. It is served to
+the client, not just used for the token TTL:
+
+| Surface | Value comes from | Enforced by |
+|---|---|---|
+| operator / qa / supervisor / storekeeper | `/auth/login`, `/auth/me`, `/auth/refresh` → `idleTimeoutSec` (`sessionTtlForDevice(req.deviceType)`, default `getAccessTtlSec()` on loopback) | `AuthProvider` → `lib/idle-timeout.ts` |
+| admin portal | `/admin/auth/login`, `/admin/auth/me` → `idleTimeoutSec` (`sessionTimeoutAdminDeviceSec`) | `AdminGate` → `lib/idle-timeout.ts` |
+
+`useIdleTimeout` listens for `pointerdown/keydown/mousemove/wheel/touchstart/scroll` (capture,
+passive) and checks every 15 s. On expiry it fires the caller's `onIdle`:
+
+- regular users: `keepalive` `POST /api/auth/logout` (revokes the refresh token), clears the query
+  cache and auth hint, then `redirectToLoginSurface()`;
+- admin: `POST /admin/auth/logout`, then the inline login screen.
+
+`POST /auth/logout` and `POST /admin/auth/logout` are **not** behind their auth middleware. The idle
+window equals the access-token TTL, so at expiry the access cookie is normally already dead; requiring
+it left the refresh token alive in the browser. Both routes can only clear the caller's own
+cookies/revoke the refresh token they already present, and the global CSRF header check still applies.
+
+`visibilitychange` checks before resetting the clock, so a laptop waking from sleep expires instead of
+starting a fresh window. Background tabs throttle the 15 s interval to ~1/min, still inside the 60 s
+minimum setting.
+
 ## 11. Where each flow lives
 
 | Flow | Client | Server |

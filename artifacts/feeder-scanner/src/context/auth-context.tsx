@@ -1,7 +1,8 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { logger } from "../lib/logger";
 import { AUTH_SESSION_HINT_KEY, redirectToLoginSurface } from "../lib/session-guard";
+import { useIdleTimeout } from "../lib/idle-timeout";
 import { appendAuditEntry, loadActiveSessions, saveActiveSessions, nowFormatted } from "../admin/admin-storage";
 
 type Role = "supervisor" | "qa" | "operator" | "admin" | "storekeeper";
@@ -23,6 +24,9 @@ interface AuthSessionResponse {
   // /auth/login. null on older servers or an unreadable token: the proactive
   // timer then stays off and the reactive 401 guard is the only net.
   expiresAt: number | null;
+  // Module 10.3 — the per-device "session timeout" from security_settings, in
+  // seconds. Drives the idle logout; null on older servers.
+  idleTimeoutSec: number | null;
 }
 
 // Fire the silent refresh this far ahead of expiry. Long enough to absorb a slow
@@ -83,6 +87,9 @@ function normalizeAuthSession(payload: unknown): AuthSessionResponse | null {
     mustChangePassword: source.mustChangePassword === true,
     expiresAt: typeof source.expiresAt === "number" && Number.isFinite(source.expiresAt)
       ? source.expiresAt
+      : null,
+    idleTimeoutSec: typeof source.idleTimeoutSec === "number" && Number.isFinite(source.idleTimeoutSec)
+      ? source.idleTimeoutSec
       : null,
   };
 }
@@ -148,6 +155,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // Module 13 — proactive expiry. Held in state (not a ref) so the scheduling
   // effect re-runs whenever a refresh pushes the deadline out.
   const [expiresAt, setExpiresAt] = useState<number | null>(null);
+  // Module 10.3 — idle timeout, pushed by the server so the client uses the same
+  // per-device value the access-token TTL is built from.
+  const [idleTimeoutSec, setIdleTimeoutSec] = useState<number | null>(null);
   const refreshingRef = useRef(false);
   // Issue 2: the app's server-state cache. Cleared on logout so a shared
   // terminal never hands the previous user's query data — most visibly the
@@ -155,6 +165,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // The sessions query key is static (["/api/sessions"], no user id), so without
   // this an operator's dashboard would briefly show every completed session.
   const queryClient = useQueryClient();
+
+  // Module 10.3 — idle logout. Revoke the refresh token server-side before the
+  // full-page redirect. `keepalive` lets the request outlive the navigation; the
+  // access cookie may already be past its TTL (the idle window is the same value),
+  // which is why /auth/logout accepts the refresh cookie alone.
+  const handleIdleExpiry = useCallback(() => {
+    try {
+      void fetch("/api/auth/logout", {
+        method: "POST",
+        credentials: "include",
+        keepalive: true,
+        headers: { "X-Requested-With": "XMLHttpRequest", "Content-Type": "application/json" },
+      }).catch(() => {});
+    } catch {
+      // Best effort — the client-side teardown below still happens.
+    }
+    queryClient.clear();
+    setUser(null);
+    setExpiresAt(null);
+    setIdleTimeoutSec(null);
+    setAuthSessionHint(false);
+    redirectToLoginSurface();
+  }, [queryClient]);
+
+  useIdleTimeout({ enabled: user !== null, timeoutSec: idleTimeoutSec, onIdle: handleIdleExpiry });
 
   useEffect(() => {
     if (typeof window !== "undefined" && window.location.pathname.endsWith("/login")) {
@@ -179,10 +214,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           if (session) {
             setUser({ userId: session.userId, name: session.username, role: session.role, mustChangePassword: session.mustChangePassword });
             setExpiresAt(session.expiresAt);
+            setIdleTimeoutSec(session.idleTimeoutSec);
             setAuthSessionHint(true);
           } else {
             setUser(null);
             setExpiresAt(null);
+            setIdleTimeoutSec(null);
             setAuthSessionHint(false);
           }
         }
@@ -198,6 +235,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (active) {
           setUser(null);
           setExpiresAt(null);
+          setIdleTimeoutSec(null);
           setAuthSessionHint(false);
         }
       } finally {
@@ -230,11 +268,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (cancelled || refreshingRef.current) return;
       refreshingRef.current = true;
       try {
-        const result = await fetchWithCredentials<{ refreshed?: boolean; expiresAt?: number | null }>(
+        const result = await fetchWithCredentials<{ refreshed?: boolean; expiresAt?: number | null; idleTimeoutSec?: number | null }>(
           "/api/auth/refresh",
           { method: "POST" },
         );
         if (cancelled) return;
+        if (typeof result.idleTimeoutSec === "number" && Number.isFinite(result.idleTimeoutSec)) {
+          setIdleTimeoutSec(result.idleTimeoutSec);
+        }
         const next = typeof result.expiresAt === "number" && Number.isFinite(result.expiresAt)
           ? result.expiresAt
           : null;
@@ -318,6 +359,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     setUser({ userId: session.userId, name: session.username, role: session.role, mustChangePassword: session.mustChangePassword });
     setExpiresAt(session.expiresAt);
+    setIdleTimeoutSec(session.idleTimeoutSec);
     setAuthSessionHint(true);
     appendAuditEntry({
       timestamp: nowFormatted(), action: "admin_login_success", actor: String(session.userId),
@@ -353,6 +395,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     queryClient.clear();
     setUser(null);
     setExpiresAt(null);
+    setIdleTimeoutSec(null);
     setAuthSessionHint(false);
     setLoading(false);
   };

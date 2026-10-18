@@ -1,7 +1,8 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { useLocation } from "wouter";
 import { ADMIN_ROUTE } from "./config";
 import { adminApi } from "./api";
+import { useIdleTimeout } from "../lib/idle-timeout";
 import AdminLogin from "./pages/AdminLogin";
 import AdminFirstRun from "./pages/AdminFirstRun";
 import { AdminProvider } from "./admin-context";
@@ -25,14 +26,25 @@ export function AdminGate() {
   const [authed, setAuthed] = useState(false);
   const [mustChange, setMustChange] = useState(false);
   const [checking, setChecking] = useState(true);
+  const [idleTimeoutSec, setIdleTimeoutSec] = useState<number | null>(null);
 
   useEffect(() => {
     // Ask the backend whether the smt_admin_token cookie is still valid.
     adminApi.me()
-      .then((me) => { setAuthed(true); setMustChange(me.mustChange === true); })
+      .then((me) => { setAuthed(true); setMustChange(me.mustChange === true); setIdleTimeoutSec(me.idleTimeoutSec ?? null); })
       .catch(() => setAuthed(false))
       .finally(() => setChecking(false));
   }, []);
+
+  // Module 10.3 — idle logout. The admin token has no refresh token, so this is
+  // a cookie clear plus the inline login screen; no navigation needed.
+  const handleIdleLogout = useCallback(() => {
+    void adminApi.logout()
+      .catch(() => { /* cookie may already be expired — still log out locally */ })
+      .finally(() => { setAuthed(false); setMustChange(false); setIdleTimeoutSec(null); });
+  }, []);
+
+  useIdleTimeout({ enabled: authed, timeoutSec: idleTimeoutSec, onIdle: handleIdleLogout });
 
   async function handleLogout() {
     try {
@@ -55,7 +67,7 @@ export function AdminGate() {
   }
 
   if (!authed) {
-    return <AdminLogin onSuccess={(me) => { setAuthed(true); setMustChange(me.mustChange === true); }} />;
+    return <AdminLogin onSuccess={(me) => { setAuthed(true); setMustChange(me.mustChange === true); setIdleTimeoutSec(me.idleTimeoutSec ?? null); }} />;
   }
 
   // First-login hard gate: the seeded admin must set a new username + password

@@ -32,7 +32,7 @@ import {
 } from "../middleware/adminAuth";
 import { revokeUser } from "../lib/tokenBlacklist";
 import { revokeAllForUser } from "../lib/refreshStore";
-import { invalidateDeviceCache, invalidateSecuritySettingsCache } from "../lib/deviceStore";
+import { invalidateDeviceCache, invalidateSecuritySettingsCache, getSecuritySettings } from "../lib/deviceStore";
 import { invalidateReportOutputSettingsCache } from "../lib/reportOutputStore";
 import { isValidIpOrCidr } from "../lib/ipMatch";
 import { snapshot as metricsSnapshot, latest as metricsLatest } from "../lib/metricsRingBuffer";
@@ -165,19 +165,25 @@ router.post("/auth/login", async (req, res) => {
   res.cookie(ADMIN_TOKEN_COOKIE, token, getAdminCookieOptions(req));
   await recordLoginEvent({ userId: user.id, employeeId: username, ip: req.ip, ua: req.get("user-agent"), result: "success" });
   await auditLog({ event: "LOGIN_SUCCESS", operatorId: user.id, detail: "admin_portal", ip: req.ip });
-  res.status(200).json({ adminId: user.id, username: user.name || username, mustChange });
+  // Module 10.3 — the admin-portal idle window. This setting previously had no
+  // effect on the admin token at all; the client now enforces it as an idle logout.
+  const { sessionTimeoutAdminDeviceSec } = await getSecuritySettings();
+  res.status(200).json({ adminId: user.id, username: user.name || username, mustChange, idleTimeoutSec: sessionTimeoutAdminDeviceSec });
 });
 
 // ─── POST /api/admin/auth/logout ─────────────────────────────────────────
-router.post("/auth/logout", requireAdminAuth, async (req: AdminAuthRequest, res: Response) => {
+// Not behind requireAdminAuth: an idle logout lands exactly when the sliding
+// token dies, and the only thing this route does is clear the caller's own cookie.
+router.post("/auth/logout", async (req, res) => {
   res.clearCookie(ADMIN_TOKEN_COOKIE, getAdminCookieOptions(req));
-  await auditLog({ event: "LOGOUT", operatorId: req.admin?.adminId, detail: "admin_portal", ip: req.ip });
+  await auditLog({ event: "LOGOUT", detail: "admin_portal", ip: req.ip });
   res.status(200).json({ success: true });
 });
 
 // ─── GET /api/admin/auth/me ──────────────────────────────────────────────
-router.get("/auth/me", requireAdminAuth, slideAdminCookie, (req: AdminAuthRequest, res: Response) => {
-  res.json({ adminId: req.admin!.adminId, username: req.admin!.username, mustChange: req.admin!.mustChange });
+router.get("/auth/me", requireAdminAuth, slideAdminCookie, async (req: AdminAuthRequest, res: Response) => {
+  const { sessionTimeoutAdminDeviceSec } = await getSecuritySettings();
+  res.json({ adminId: req.admin!.adminId, username: req.admin!.username, mustChange: req.admin!.mustChange, idleTimeoutSec: sessionTimeoutAdminDeviceSec });
 });
 
 // ─── POST /api/admin/auth/change-credentials ─────────────────────────────

@@ -342,6 +342,9 @@ router.post("/auth/login", async (req: Request, res: Response) => {
     role:               user.role,
     mustChangePassword: user.must_change_password === true,
     expiresAt:          accessExpiresAtMs(access),
+    // Module 10.3 — the client uses this same value as its idle window, so the
+    // setting cannot drift from the access-token TTL it already controls.
+    idleTimeoutSec:     ttlSec ?? getAccessTtlSec(),
   });
 });
 
@@ -411,20 +414,28 @@ router.post("/auth/refresh", async (req: Request, res: Response) => {
 
   res.cookie("smt_token",   access,           { ...accessCookieOptions(req), ...(refreshTtlSec ? { maxAge: refreshTtlSec * 1000 } : {}) });
   res.cookie("smt_refresh", outcome.token,    refreshCookieOptions(req));
-  res.status(200).json({ refreshed: true, expiresAt: accessExpiresAtMs(access) });
+  res.status(200).json({ refreshed: true, expiresAt: accessExpiresAtMs(access), idleTimeoutSec: refreshTtlSec ?? getAccessTtlSec() });
 });
 
-router.post("/auth/logout", attachActor, requireAuth, async (req: AuthRequest, res: Response) => {
+// Module 10.3 — deliberately NOT behind attachActor/requireAuth. The idle window
+// equals the access-token TTL, so by the time an idle logout fires the access
+// cookie is usually dead; requiring it left the refresh token alive in the
+// browser. This route can only revoke the refresh token the caller already
+// presents and clear its own cookies, so it is safe unauthenticated (CSRF is
+// still enforced by the global middleware).
+router.post("/auth/logout", async (req: Request, res: Response) => {
+  // Best-effort actor for the audit trail only.
+  const actor = getAuthActorFromCookie(req);
   const presented = readRefreshCookie(req);
   if (presented) {
     await revokeByHash(hashRefreshToken(presented));
   }
   clearAuthCookies(res, req);
-  await auditLog({ event: "LOGOUT", operatorId: req.actor?.id, detail: req.actor?.role, ip: req.ip });
+  await auditLog({ event: "LOGOUT", operatorId: actor?.userId, detail: actor?.role ?? "expired_session", ip: req.ip });
   res.status(200).json({ success: true });
 });
 
-router.get("/auth/me", (req: Request, res: Response) => {
+router.get("/auth/me", async (req: Request, res: Response) => {
   const actor = getAuthActorFromCookie(req);
   if (!actor) {
     clearAuthCookies(res, req);
@@ -438,6 +449,7 @@ router.get("/auth/me", (req: Request, res: Response) => {
     role:               actor.role,
     mustChangePassword: actor.mustChangePassword,
     expiresAt:          accessExpiresAtMs(readAccessCookie(req)),
+    idleTimeoutSec:     (await sessionTtlForDevice((req as DeviceRequest).deviceType)) ?? getAccessTtlSec(),
   });
 });
 
