@@ -1,0 +1,5 @@
+{"ts":"2026-09-24T12:15:40.027Z","run":"devpilot-2026-09-24T12-15-38-782Z","seq":0,"kind":"op","step":"login_operator1","ok":true,"fresh":false}
+{"ts":"2026-09-24T12:15:40.654Z","run":"devpilot-2026-09-24T12-15-38-782Z","seq":0,"kind":"qa","step":"login_qa1","ok":true,"fresh":false}
+{"ts":"2026-09-24T12:15:49.951Z","run":"devpilot-2026-09-24T12-15-38-782Z","seq":1,"kind":"deviation","step":"created","ok":true,"ms":9296,"sessionId":1115}
+{"ts":"2026-09-24T12:16:01.163Z","run":"devpilot-2026-09-24T12-15-38-782Z","seq":1,"kind":"deviation","step":"raised","ok":true,"ms":11211,"sessionId":1115}
+{"ts":"2026-09-24T12:16:01.163Z","run":"devpilot-2026-09-24T12-15-38-782Z","seq":1,"kind":"deviation","step":"done_raised","ok":true,"sessionId":1115}

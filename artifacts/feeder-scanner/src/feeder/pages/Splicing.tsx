@@ -14,6 +14,9 @@ import { ScanNotification } from "@/components/notifications/ScanNotification";
 import { LogPanel } from "@/components/LogPanel";
 import { AppLogo } from "@/components/AppLogo";
 import { HandoverModal } from "@/feeder/HandoverModal";
+import { DeviationModal } from "@/feeder/DeviationModal";
+import { normalizeFeederNumber } from "@/utils/feederNumber";
+import { matchesBomValue } from "@/utils/scanMatch";
 import { appConfig } from "@/lib/appConfig";
 import { parseSpoolLabel, type SpoolLabel } from "@/lib/spoolLabel";
 import { useAuth } from "@/context/auth-context";
@@ -58,6 +61,17 @@ type MatchResult = {
   label: string;
   expected: string;
   received: string;
+};
+
+// The part of a deviation this screen needs: which feeder it was raised against, what was
+// substituted for what, and why — the reason becomes the label on the accepted spool.
+type SessionDeviation = {
+  id: string;
+  feederNumber: string;
+  standardComponent: string | null;
+  deviationComponent: string;
+  reason: string;
+  qaStatus: string;
 };
 
 type FinalSummary = {
@@ -161,7 +175,10 @@ function findMatch(subject: SpoolLabel, target: BomLine): MatchResult | null {
 
   for (const field of TARGET_FIELDS) {
     const expected = normalizeValue(target[field]);
-    if (expected && receivedValues.has(expected)) {
+    if (!expected) continue;
+    // Exact, or after stripping one configured vendor prefix/suffix (utils/scanMatch): the spool
+    // label may print `30PCQ05S8F5600T5E` for the BOM's `CQ05S8F5600T5E`.
+    if ([...receivedValues].some((received) => matchesBomValue(received, expected))) {
       return {
         field,
         label: FIELD_LABELS[field],
@@ -179,7 +196,11 @@ function findMatch(subject: SpoolLabel, target: BomLine): MatchResult | null {
 function spoolFieldValue(spool: SpoolLabel, field: MatchField): string {
   const record = spool as unknown as Record<string, unknown>;
   const value = record[field];
-  return typeof value === "string" ? value.trim() : spool.raw.trim();
+  const text = typeof value === "string" ? value.trim() : "";
+  // An EMPTY field falls back to the raw barcode. A match accepted on a field the label left
+  // blank used to yield an empty barcode, and the splice save was refused with 400
+  // ("newSpool.barcode are required") — after the whole workflow had been scanned.
+  return text || spool.raw.trim();
 }
 
 function formatUTC(date: Date) {
@@ -295,7 +316,23 @@ export default function SplicingPage() {
   const canHandover = ["qa_confirmed", "active_splicing"].includes(String(activeSession?.status));
 
   const sessionQuery = useGetSession(sessionId, {
-    query: { enabled: !!sessionId, queryKey: getGetSessionQueryKey(sessionId) },
+    query: {
+      enabled: !!sessionId,
+      queryKey: getGetSessionQueryKey(sessionId),
+      // Splicing records the most work per changeover, so a giver is read-only here from the
+      // moment they hand over — and a REJECTION restores their access server-side. Nothing
+      // else refetches this query, so without polling the rejection never reaches the screen:
+      // the operator is left on disabled controls until a manual reload. Poll only while the
+      // handover is pending — accepted is terminal for the giver, and rejection drops the
+      // field from the response entirely, which stops the polling.
+      refetchInterval: (query) => {
+        const d = query.state.data as
+          | { handoverGivenAway?: { status?: string } | null }
+          | undefined;
+        return d?.handoverGivenAway?.status === "pending" ? 5000 : false;
+      },
+      refetchIntervalInBackground: true,
+    },
   });
   const bomQuery = useGetBom(bomId, {
     query: { enabled: !!bomId, queryKey: getGetBomQueryKey(bomId) },
@@ -308,6 +345,22 @@ export default function SplicingPage() {
   // Server-persisted lock for this changeover (splicing_lock_state). Read once
   // on mount so a logout+login or reload cannot silently clear a workflow lock
   // the supervisor/QA has not yet overridden.
+  // Deviations raised on THIS changeover. Two jobs: it marks the splice screen when a feeder
+  // is running a substituted part, and it is what lets a spool that the BOM rejects still be
+  // accepted here — see findDeviationForSpool below. Scoped to the session on purpose.
+  const { data: deviationList } = useQuery({
+    queryKey: ["session-deviations", sessionId],
+    queryFn: async () => {
+      const response = await fetch(`/api/sessions/${sessionId}/deviations`, { credentials: "include" });
+      if (!response.ok) throw new Error("Failed to load deviations");
+      return (await response.json()) as { deviations: SessionDeviation[] };
+    },
+    enabled: !!sessionId,
+    // Same reason as the loading screen: a decision made in QA's browser has to reach this one,
+    // because the accepted-spool lookup reads this list. 15s matches the notification bell.
+    refetchInterval: 15_000,
+  });
+
   const spliceLockQuery = useQuery({
     queryKey: ["splice-lock-state", sessionId],
     queryFn: async () => {
@@ -332,6 +385,8 @@ export default function SplicingPage() {
 
   const [step, setStep] = useState<WorkflowStep>("feeder");
   const [feederNumber, setFeederNumber] = useState("");
+  // Set when the operator raises a deviation from the new-spool step.
+  const [deviationDraft, setDeviationDraft] = useState<{ standardComponent: string; deviationComponent: string } | null>(null);
   const [lockedBomItem, setLockedBomItem] = useState<BomLine | null>(null);
   const [oldSpool, setOldSpool] = useState<SpoolLabel | null>(null);
   const [oldMatch, setOldMatch] = useState<MatchResult | null>(null);
@@ -418,6 +473,49 @@ export default function SplicingPage() {
 
   const bomItems = useMemo(() => (bomQuery.data?.items ?? []).map(normalizeBomLine).filter((item) => item.feederNumber), [bomQuery.data]);
   const bomByFeeder = useMemo(() => new Map(bomItems.map((item) => [item.feederNumber.toUpperCase(), item] as const)), [bomItems]);
+
+  // A spool accepted under an APPROVED deviation raised on THIS changeover for THIS feeder.
+  //
+  // Approved only, and that is the whole gate: this lookup used to match any deviation for the
+  // feeder regardless of status, so a REJECTED one — QA having said no to that substitution —
+  // still let the spool through here. The decision was decorative on the splicing screen.
+  // Returns the deviation AND the label field that carried it. The field is not decoration: the
+  // splice payload takes the barcode from it, so naming the wrong one sends an empty barcode.
+  const findDeviationForSpool = (parsed: SpoolLabel): { deviation: SessionDeviation; field: MatchField } | null => {
+    const feederKey = normalizeFeederNumber(feederNumber);
+    const candidates = (deviationList?.deviations ?? []).filter(
+      (d) => d.qaStatus === "approved" && normalizeFeederNumber(d.feederNumber) === feederKey,
+    );
+    if (candidates.length === 0) return null;
+
+    const declared = (value: string) =>
+      value === "" ? undefined : candidates.find((d) => normalizeValue(d.deviationComponent) === value);
+
+    for (const field of ["mpn1", "mpn2", "mpn3", "internalId"] as const) {
+      const deviation = declared(normalizeValue(parsed[field]));
+      if (deviation) return { deviation, field };
+    }
+
+    // Only the raw barcode carried it — every named field is blank in that case, so any of them
+    // resolves to raw through spoolFieldValue.
+    const fromRaw = declared(normalizeValue(parsed.raw));
+    return fromRaw ? { deviation: fromRaw, field: "internalId" } : null;
+  };
+  // A spool the BOM rejects but an APPROVED deviation for THIS feeder declares. Both spool steps
+  // go through this, because the substituted reel was loaded during the loading phase — so it is
+  // what the OLD spool scan presents. Without it here the operator is stopped at step 2 and never
+  // reaches the new spool, and the declared substitution is unusable on this screen entirely.
+  const acceptUnderDeviation = (parsed: SpoolLabel): MatchResult | null => {
+    const hit = findDeviationForSpool(parsed);
+    if (!hit) return null;
+    return {
+      field: hit.field,
+      label: `Deviation — ${hit.deviation.reason}`,
+      expected: hit.deviation.standardComponent ?? "-",
+      received: spoolFieldValue(parsed, hit.field),
+    };
+  };
+
   const records = useMemo(() => (spliceQuery.data ?? []).map((record) => normalizeRemoteRecord(record as RemoteSpliceRecord)), [spliceQuery.data]);
 
   const bomLoaded = !!bomId && !bomQuery.isLoading && bomItems.length > 0;
@@ -425,6 +523,13 @@ export default function SplicingPage() {
   // mismatch — feeder/spool scans are accepted as-is. The backend enforces the
   // same bypass; this only relaxes the client-side workflow gates.
   const bomBypass = (sessionQuery.data as { bomVerificationSkipped?: boolean } | undefined)?.bomVerificationSkipped === true;
+  // Set once this login hands the changeover over. Splicing is the phase that records the
+  // most work per changeover, so it is exactly what must not be written by two people —
+  // the server rejects the scan from then on, and this mirrors it in the UI.
+  const handoverGivenAway =
+    (sessionQuery.data as
+      | { handoverGivenAway?: { toName: string | null; status: "pending" | "accepted" } | null }
+      | undefined)?.handoverGivenAway ?? null;
   const currentSessionVerificationMode = String(sessionQuery.data?.verificationMode ?? "AUTO").toUpperCase() === "MANUAL" ? "MANUAL" : "AUTO";
   const operatorId = String(user?.userId ?? activeSession?.operatorId ?? "");
 
@@ -602,6 +707,15 @@ export default function SplicingPage() {
   };
 
   const onFinalize = async () => {
+    // The single chokepoint for EVERY finalize path — the auto-submit timer, the global Enter
+    // listener, the accept barcode, and the three submit buttons. handleWorkflowScan's guard
+    // does not reach them: the timer and the key listener call onFinalizeRef directly, and the
+    // buttons call this. Guarding here is what actually stops the write.
+    if (handoverGivenAway) {
+      cancelAutoSubmit();
+      return;
+    }
+
     if (!summary || !lockedBomItem || !oldSpool || !newSpool || !oldMatch || !newMatch || !sessionId) {
       showErrorAlert("No confirmed splice is ready to finalize.", "high");
       return;
@@ -694,7 +808,7 @@ export default function SplicingPage() {
   const AUTO_SUBMIT_SECONDS = 5;
 
   useEffect(() => {
-    if (step !== "confirm" || !summary || finalizing || workflowLocked) {
+    if (step !== "confirm" || !summary || finalizing || workflowLocked || handoverGivenAway) {
       setAutoSubmitCountdown(null);
       return;
     }
@@ -714,13 +828,13 @@ export default function SplicingPage() {
     }, 1000);
 
     return () => clearInterval(tick);
-  }, [step, summary, finalizing, workflowLocked]);
+  }, [step, summary, finalizing, workflowLocked, handoverGivenAway]);
 
   // ─── Enter-to-submit ─────────────────────────────────────────────────────────
   // During the confirm step, pressing Enter on the keyboard (outside of any
   // text input) submits the splice immediately. The manual button stays available.
   useEffect(() => {
-    if (step !== "confirm" || finalizing || workflowLocked) return;
+    if (step !== "confirm" || finalizing || workflowLocked || handoverGivenAway) return;
 
     const handleKey = (event: KeyboardEvent) => {
       if (event.key !== "Enter" || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) {
@@ -738,9 +852,21 @@ export default function SplicingPage() {
 
     window.addEventListener("keydown", handleKey);
     return () => window.removeEventListener("keydown", handleKey);
-  }, [step, finalizing, workflowLocked]);
+  }, [step, finalizing, workflowLocked, handoverGivenAway]);
 
   const handleWorkflowScan = async (raw: string) => {
+    // Guarded at the single entry every splice scan funnels through (auto-scan, Enter,
+    // accept token). The server rejects the write anyway — this is so the operator is told
+    // why rather than watching a scan silently fail.
+    if (handoverGivenAway) {
+      showWarningAlert(
+        `You handed this changeover over to ${handoverGivenAway.toName ?? "another operator"} — it is read-only for you now.`,
+        "high",
+      );
+      reset();
+      return;
+    }
+
     if (workflowLocked) {
       showWarningAlert("Workflow is locked. Supervisor override is required.", "high");
       return;
@@ -815,7 +941,10 @@ export default function SplicingPage() {
       const parsed = parseSpoolLabel(value);
       let match = findMatch(parsed, lockedBomItem);
       if (!match) {
-        if (!bomBypass) {
+        const deviationMatch = bomBypass ? null : acceptUnderDeviation(parsed);
+        if (deviationMatch) {
+          match = deviationMatch;
+        } else if (!bomBypass) {
           const failure: StepFailure = {
             code: "OLD_SPOOL_BOM_MISMATCH",
             step: "oldSpool",
@@ -824,8 +953,9 @@ export default function SplicingPage() {
           await recordFailure(failure, parsed, { feederNumber, bom: lockedBomItem }, value);
           clearStepInput();
           return;
+        } else {
+          match = { field: "internalId", label: "BOM bypassed", expected: "-", received: parsed.internalId || parsed.raw };
         }
-        match = { field: "internalId", label: "BOM bypassed", expected: "-", received: parsed.internalId || parsed.raw };
       }
 
       setOldSpool(parsed);
@@ -857,9 +987,14 @@ export default function SplicingPage() {
       // We do NOT require it to match the same field as the old spool — the new spool
       // can be a different alternate of the same part number. Re-scanning the same
       // physical spool is also allowed (the operator may simply be re-confirming).
-      const match = findMatch(parsed, lockedBomItem);
+      let match = findMatch(parsed, lockedBomItem);
       if (!match) {
-        if (!bomBypass) {
+        // Same rule as the old spool: an APPROVED deviation for this feeder that declares this
+        // very spool. Matched against this session's deviations only, never a global list.
+        const deviationMatch = bomBypass ? null : acceptUnderDeviation(parsed);
+        if (deviationMatch) {
+          match = deviationMatch;
+        } else if (!bomBypass) {
           const failure: StepFailure = {
             code: "NEW_SPOOL_MISMATCH",
             step: "newSpool",
@@ -868,16 +1003,9 @@ export default function SplicingPage() {
           await recordFailure(failure, parsed, { feederNumber, bom: lockedBomItem }, value);
           clearStepInput();
           return;
+        } else {
+          match = { field: "internalId", label: "BOM bypassed", expected: "-", received: parsed.internalId || parsed.raw };
         }
-        setNewSpool(parsed);
-        setNewMatch({ field: "internalId", label: "BOM bypassed", expected: "-", received: parsed.internalId || parsed.raw });
-        setStep("newLot");
-        setWorkflowFailure(null);
-        setRetryCounts((current) => ({ ...current, newSpool: 0 }));
-        clearStepInput();
-        showSuccessAlert("New spool accepted (BOM bypassed). Scan the new spool LOT CODE.", "medium");
-        registerScanResult(value, true);
-        return;
       }
 
       setNewSpool(parsed);
@@ -1101,6 +1229,26 @@ export default function SplicingPage() {
           </div>
         </div>
 
+        {handoverGivenAway && (
+          <div
+            role="alert"
+            className="rounded-2xl border-2 border-amber-400 bg-amber-50 p-4 dark:bg-amber-950/40"
+          >
+            <div className="font-bold text-amber-900 dark:text-amber-200">
+              ⇄ HANDED OVER — READ ONLY
+            </div>
+            <div className="mt-1 text-sm text-amber-800 dark:text-amber-300">
+              You gave this changeover to{" "}
+              <span className="font-bold">{handoverGivenAway.toName ?? "another operator"}</span>
+              {handoverGivenAway.status === "pending" ? (
+                <> and they have not accepted yet. Splicing is paused for you until they accept or reject it.</>
+              ) : (
+                <> and they have accepted it. It is theirs to run now — you can still view everything here.</>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* ═══════════════════════════════════════════════════════════════════════
             SECTION 2 — SPLICING VERIFICATION (full-width, TOP priority)
         ═══════════════════════════════════════════════════════════════════════ */}
@@ -1245,6 +1393,7 @@ export default function SplicingPage() {
                       value={value}
                       onChange={(e) => setValue(e.target.value)}
                       onKeyDown={handleKeyDown}
+                      disabled={!!handoverGivenAway}
                       placeholder={
                         step === "feeder"   ? "Scan feeder number"
                         : step === "oldSpool" ? "Scan old spool label"
@@ -1268,6 +1417,25 @@ export default function SplicingPage() {
                     {step === "newSpool" && (
                       <Button type="button" className="h-11 bg-amber-600 text-white hover:bg-amber-700" onClick={() => handleWorkflowScan(value)}>
                         Validate New Spool
+                      </Button>
+                    )}
+                    {/* The next spool is sometimes a substitution. Raising it here means the
+                        spool being loaded is declared against this feeder, and from then on it
+                        validates — see findDeviationForSpool. */}
+                    {step === "newSpool" && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        className="h-11 border-amber-500 font-bold text-amber-700 hover:bg-amber-50 dark:text-amber-300 dark:hover:bg-amber-950/30"
+                        disabled={!!handoverGivenAway}
+                        onClick={() =>
+                          setDeviationDraft({
+                            standardComponent: lockedBomItem?.mpn1 || lockedBomItem?.internalId || "",
+                            deviationComponent: value.trim(),
+                          })
+                        }
+                      >
+                        Raise Deviation
                       </Button>
                     )}
                     {step === "newLot" && (
@@ -1344,15 +1512,16 @@ export default function SplicingPage() {
                       cancelAutoSubmit();
                       onFinalize();
                     }}
-                    disabled={finalizing}
+                    disabled={finalizing || !!handoverGivenAway}
                   >
                     {finalizing ? "Submitting..." : "Submit & Finalize"}
                   </Button>
                 </div>
 
                 {/* Three-way accept: the button above, Enter, or the app accept
-                    barcode (##ACCEPT##) scanned into this field. */}
-                {!finalizing && (
+                    barcode (##ACCEPT##) scanned into this field. Hidden once the
+                    changeover has been handed over — the giver cannot write it. */}
+                {!finalizing && !handoverGivenAway && (
                   <input
                     autoFocus
                     aria-label="Scan accept barcode or press Enter to finalize"
@@ -1500,6 +1669,21 @@ export default function SplicingPage() {
         sessionId={String(activeSession?.id ?? sessionId)}
         onSuccess={() => {
           queryClient.invalidateQueries({ queryKey: getGetSessionQueryKey(sessionId) });
+        }}
+      />
+
+      <DeviationModal
+        open={deviationDraft !== null}
+        onOpenChange={(open) => { if (!open) setDeviationDraft(null); }}
+        sessionId={sessionId}
+        feederNumber={feederNumber}
+        standardComponent={deviationDraft?.standardComponent ?? ""}
+        deviationComponent={deviationDraft?.deviationComponent ?? ""}
+        onSuccess={() => {
+          queryClient.invalidateQueries({ queryKey: getGetSessionQueryKey(sessionId) });
+          // Refetch so the spool just declared validates immediately, without a reload.
+          queryClient.invalidateQueries({ queryKey: ["session-deviations", sessionId] });
+          showSuccessAlert("Deviation sent to QA — the changeover cannot close until they approve it.", "medium");
         }}
       />
     </div>

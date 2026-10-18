@@ -1,7 +1,9 @@
 import { Router, type IRouter } from "express";
 import { db } from "@workspace/db";
 import { sessionsTable, scanRecordsTable, bomItemsTable, bomsTable } from "@workspace/db/schema";
-import { eq, sql, and, gte } from "drizzle-orm";
+import { normalizeFeederNumber } from "../lib/feederNumber";
+import { getLiveSessionIds } from "../lib/liveSessions";
+import { eq, sql, and, gte, isNull, inArray } from "drizzle-orm";
 import { attachActor, requireRole, type AuthRequest } from "../middleware/auth";
 
 const router: IRouter = Router();
@@ -10,11 +12,22 @@ router.use(attachActor);
 
 router.get("/analytics/overview", requireRole("qa", "supervisor", "admin"), async (req: AuthRequest, res) => {
   try {
-    // Independent reads — run concurrently instead of three serial round-trips.
+    // Trashed rows must not be counted. scan_records has no deletedAt of its own
+    // — it is removed along with its session — so scans are scoped by their
+    // session instead. Without this a trashed changeover's scans keep inflating
+    // the OK rate long after the session itself has been thrown away.
+    const liveSessionIds = await getLiveSessionIds();
+
+    // Independent reads — run concurrently instead of serial round-trips.
     const [sessions, scans, boms] = await Promise.all([
-      db.select().from(sessionsTable),
-      db.select().from(scanRecordsTable),
-      db.select().from(bomsTable),
+      db.select().from(sessionsTable).where(isNull(sessionsTable.deletedAt)),
+      liveSessionIds.length > 0
+        ? db
+            .select()
+            .from(scanRecordsTable)
+            .where(inArray(scanRecordsTable.sessionId, liveSessionIds))
+        : Promise.resolve([] as Array<typeof scanRecordsTable.$inferSelect>),
+      db.select().from(bomsTable).where(isNull(bomsTable.deletedAt)),
     ]);
 
     const totalSessions = sessions.length;
@@ -59,14 +72,20 @@ router.get("/analytics/pareto", requireRole("qa", "supervisor", "admin"), async 
   try {
     const sessionIdParam = req.query.sessionId ? Number(req.query.sessionId) : undefined;
 
-    let rejectScans = await db
+    // A trashed session's rejects must not reach the Pareto chart. Scans carry
+    // no deletedAt of their own, so the owning session is what decides — and an
+    // explicitly requested sessionId still has to BE live, otherwise asking for
+    // a trashed session would quietly return its rejects.
+    const liveSessions = new Set(await getLiveSessionIds());
+
+    const allRejectScans = await db
       .select()
       .from(scanRecordsTable)
       .where(eq(scanRecordsTable.status, "reject"));
 
-    if (sessionIdParam) {
-      rejectScans = rejectScans.filter((s) => s.sessionId === sessionIdParam);
-    }
+    const rejectScans = allRejectScans.filter(
+      (s) => liveSessions.has(s.sessionId) && (!sessionIdParam || s.sessionId === sessionIdParam),
+    );
 
     const totalRejects = rejectScans.length;
 
@@ -81,7 +100,11 @@ router.get("/analytics/pareto", requireRole("qa", "supervisor", "admin"), async 
     >();
 
     for (const scan of rejectScans) {
-      const key = scan.feederNumber;
+      // Grouped by the NORMALISED feeder number, so one physical feeder restyled from "FL-32" to
+      // "FL32" does not appear as two separate rows across sessions. The displayed spelling is
+      // the first one seen.
+      const key = normalizeFeederNumber(scan.feederNumber);
+      if (!key) continue;
       if (!counts.has(key)) {
         counts.set(key, {
           feederNumber: scan.feederNumber,
@@ -122,11 +145,13 @@ router.get("/analytics/trends", requireRole("qa", "supervisor", "admin"), async 
     thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
 
     // Independent reads — run concurrently instead of two serial round-trips.
+    // Trashed sessions are excluded here, which also excludes their scans: the
+    // scans below are only ever counted via `s.sessionId === session.id`.
     const [sessions, scans] = await Promise.all([
       db
         .select()
         .from(sessionsTable)
-        .where(gte(sessionsTable.startTime, thirtyDaysAgo)),
+        .where(and(gte(sessionsTable.startTime, thirtyDaysAgo), isNull(sessionsTable.deletedAt))),
       db.select().from(scanRecordsTable),
     ]);
 

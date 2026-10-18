@@ -1,9 +1,8 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useLocation } from "wouter";
-import { useListBoms, useCreateSession } from "@workspace/api-client-react";
+import { useListBoms, useCreateSession, type CreateSessionRequest } from "@workspace/api-client-react";
 import { useAuth } from "@/context/auth-context";
-import { useScanner } from "@/hooks/useScanner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -11,8 +10,9 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { format } from "date-fns";
-import { ChevronDown, Loader2, ScanLine, Search, Upload } from "lucide-react";
+import { ChevronDown, Loader2, Search, Upload } from "lucide-react";
 import { appConfig } from "@/lib/appConfig";
+import { bomMatchesLine } from "@/utils/bomLineFilter";
 import { AppLogo } from "@/components/AppLogo";
 
 const COMPANY_NAME = "UCAL ELECTRONICS PVT.LTD.";
@@ -38,12 +38,16 @@ function NameSelect({
   value,
   onChange,
   required,
+  disabled,
 }: {
   label: string;
   names: string[];
   value: string;
   onChange: (v: string) => void;
   required?: boolean;
+  // Locked when something else decides the value — the Line picker when the selected BOM
+  // already carries a line, so the two cannot disagree.
+  disabled?: boolean;
 }) {
   const isOther = value === "__other__" || (value && !names.includes(value));
   const selectVal = isOther ? "__other__" : value;
@@ -55,6 +59,7 @@ function NameSelect({
         value={selectVal}
         onValueChange={(v) => onChange(v)}
         required={required}
+        disabled={disabled}
       >
         <SelectTrigger className="bg-background rounded-sm">
           <SelectValue placeholder={`Select ${label.toLowerCase()}...`} />
@@ -70,6 +75,7 @@ function NameSelect({
         <Input
           autoFocus
           required={required}
+          disabled={disabled}
           placeholder={`Enter ${label.toLowerCase()} name`}
           value={value === "__other__" ? "" : value}
           onChange={(e) => onChange(e.target.value)}
@@ -100,7 +106,21 @@ export default function SessionNew() {
   const [qaNames, setQaNames] = useState<string[]>([]);
   const [lineNames, setLineNames] = useState<string[]>([]);
   const [machineNames, setMachineNames] = useState<string[]>([]);
+  const [linesWithMachines, setLinesWithMachines] = useState<
+    { id: number; name: string; machines: { id: number; value: string }[] }[]
+  >([]);
   const [lineName, setLineName] = useState("");
+  // Narrow the machine list to the selected line's machines. A KNOWN line with an empty roster
+  // now offers nothing: the API refuses a machine that is not on the line's roster, so falling
+  // back to every machine only produced a rejection at submit. A line we cannot resolve at all
+  // — /api/lines failed to load — still falls back, so a transient failure cannot leave the
+  // operator staring at an empty picker with no way forward.
+  const machineNamesForLine = useMemo(() => {
+    const line = linesWithMachines.find((l) => l.name === lineName);
+    if (!line) return machineNames;
+    return line.machines.map((m) => m.value);
+  }, [lineName, linesWithMachines, machineNames]);
+
   const [bomVerificationSkipped, setBomVerificationSkipped] = useState(false);
   const [verificationMode, setVerificationMode] = useState<"AUTO" | "AUTO_LEGACY">("AUTO");
   // A 409 from POST /sessions means another changeover is still in progress and
@@ -156,15 +176,50 @@ export default function SessionNew() {
     };
   }, []);
 
-  const machineScanner = useScanner({
-    onSubmit: (v) => setMachineName(v),
-    autoFocus: false,
-  });
+  // Which machines belong to which line (/api/lines). Line is the primary filter: picking a
+  // line narrows the machine list to that line's machines, so a machine configured on
+  // another line cannot be picked by mistake. The API enforces the same chain on submit —
+  // this is the convenience, that is the guarantee.
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      try {
+        const res = await fetch("/api/lines", { credentials: "include" });
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          lines?: { id: number; name: string; machines: { id: number; value: string }[] }[];
+        };
+        if (!active) return;
+        setLinesWithMachines(Array.isArray(data.lines) ? data.lines : []);
+      } catch {
+        // Leave empty: the machine list then falls back to every machine, which is the
+        // behaviour before this feature existed.
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const bomsArray = (Array.isArray(boms) ? boms : []).filter(
     (bom: any) => (bom.status ?? "active") === "active",
   );
   const selectedBom = bomsArray.find((bom) => bom.id.toString() === bomId);
+
+  // The line picked in step 1, resolved to its id. Step 3 filters the BOM list by it.
+  const selectedLineId = linesWithMachines.find((l) => l.name === lineName)?.id ?? null;
+
+  // Step 3 offers the BOMs assigned to this line, plus any BOM that was never assigned a line
+  // — every BOM predating assignment — so a line whose BOMs are not tagged yet stays usable.
+  // Generated types do not carry lineId yet, hence the cast.
+  const bomsForLine = bomsArray.filter((bom) =>
+    bomMatchesLine(bom as { lineId?: number | null }, selectedLineId),
+  );
+
+  // Step 3 depends on both earlier picks — the list is filtered by the line, and the machine
+  // is what the changeover records. Gating the picker here makes the 1 → 2 → 3 order the
+  // screen enforces rather than a convention the operator has to remember.
+  const bomPickerLocked = !lineName || !machineName;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -196,6 +251,7 @@ export default function SessionNew() {
         shiftDate,
         machineName: resolvedMachine,
         lineName,
+        // Optional; the API rejects a program that is not one of the chosen machine's.
         logoUrl: defaultLogoUrl,
         verificationMode,
         bomVerificationSkipped,
@@ -229,12 +285,12 @@ export default function SessionNew() {
   const normalizedBomSearch = bomSearch.trim().toLowerCase();
   const showBomSearchResults = normalizedBomSearch.length >= 1;
   const filteredBoms = showBomSearchResults
-    ? bomsArray.filter((bom) => {
+    ? bomsForLine.filter((bom) => {
         const name = (bom.name || "").toLowerCase();
         const description = (bom.description || "").toLowerCase();
         return name.includes(normalizedBomSearch) || description.includes(normalizedBomSearch);
       })
-    : bomsArray;
+    : bomsForLine;
 
   const canStart =
     !createSession.isPending &&
@@ -260,9 +316,51 @@ export default function SessionNew() {
       </div>
 
       <form onSubmit={handleSubmit} className="mx-auto max-w-3xl bg-card p-4 sm:p-6 lg:p-8 border border-border rounded-sm space-y-6 sm:space-y-8 font-mono">
-        {/* Step 1: BOM */}
+                {/* Step 1: Line — the primary filter; machine and BOM follow it */}
+        <div className="space-y-4">
+          <h2 className="text-base sm:text-lg font-bold text-primary border-b border-border pb-2 tracking-wide">1 · LINE</h2>
+          <NameSelect
+            label="Line Number"
+            names={lineNames}
+            value={lineName}
+            // Changing the line invalidates everything picked under the old one: the machine
+            // list re-narrows to the new line and the BOM list to the new line's BOMs, so a
+            // machine, program or BOM from the previous line would otherwise survive as a
+            // selection that is no longer offered anywhere on screen.
+            onChange={(v) => {
+              setLineName(v);
+              setMachineName("");
+              setBomId("");
+            }}
+            required
+          />
+        </div>
+
+{/* Step 2: Machine — picked from the selected line's machines (/api/lines) */}
         <div className="space-y-3">
-          <h2 className="text-base sm:text-lg font-bold text-primary border-b border-border pb-2 tracking-wide">1 · SELECT BOM</h2>
+          <h2 className="text-base sm:text-lg font-bold text-primary border-b border-border pb-2 tracking-wide">2 · MACHINE</h2>
+          <NameSelect
+            label="Machine"
+            names={machineNamesForLine}
+            value={machineName}
+            onChange={setMachineName}
+            required
+          />
+          {/* A line with a known-but-empty roster now has no machines to offer — the API
+              refuses any machine not on the roster, so this is a dead end until the roster
+              is set up, and it should say so rather than show a blank dropdown. */}
+          {lineName && linesWithMachines.some((l) => l.name === lineName) && machineNamesForLine.length === 0 && (
+            <p className="text-xs text-muted-foreground -mt-1">
+              No machines are configured on {lineName}. Add them under Manage Approvers before running a
+              changeover on this line.
+            </p>
+          )}
+
+        </div>
+
+        {/* Step 3: BOM */}
+        <div className="space-y-3">
+          <h2 className="text-base sm:text-lg font-bold text-primary border-b border-border pb-2 tracking-wide">3 · SELECT BOM</h2>
           {canFreeScan && (
             <div className="flex items-center gap-2">
               <input
@@ -287,11 +385,16 @@ export default function SessionNew() {
                 <Button
                   type="button"
                   variant="outline"
+                  disabled={bomPickerLocked}
                   className="flex w-full items-center justify-between whitespace-nowrap border px-3 py-2 shadow-sm bg-background rounded-sm border-primary text-sm h-10"
                   aria-expanded={bomPickerOpen}
                 >
                   <span className="truncate">
-                    {selectedBom ? `${selectedBom.name} (${selectedBom.itemCount} items)` : "Select a BOM..."}
+                    {bomPickerLocked
+                      ? "Select a line and machine first..."
+                      : selectedBom
+                        ? `${selectedBom.name} (${selectedBom.itemCount} items)`
+                        : "Select a BOM..."}
                   </span>
                   <ChevronDown className="h-4 w-4 opacity-50 shrink-0" />
                 </Button>
@@ -317,7 +420,11 @@ export default function SessionNew() {
                 <ScrollArea className="h-72 w-full">
                   <div className="p-1">
                     {filteredBoms.length === 0 ? (
-                      <div className="px-3 py-6 text-center text-sm text-muted-foreground">No BOMs match your search.</div>
+                      <div className="px-3 py-6 text-center text-sm text-muted-foreground">
+                        {showBomSearchResults
+                          ? "No BOMs match your search."
+                          : "No BOMs for this line — assign one under Manage Approvers."}
+                      </div>
                     ) : (
                       filteredBoms.map((bom) => (
                         <button
@@ -389,43 +496,19 @@ export default function SessionNew() {
           </div>
         </div>
 
-        {/* Step 2: Approvers */}
+                {/* Step 4: Approvers */}
         <div className="space-y-4">
-          <h2 className="text-base sm:text-lg font-bold text-primary border-b border-border pb-2 tracking-wide">2 · LINE & APPROVERS</h2>
-          <NameSelect label="Line Number" names={lineNames} value={lineName} onChange={setLineName} required />
-          <NameSelect label="Supervisor" names={supervisorNames} value={supervisorName} onChange={setSupervisorName} required />
+          <h2 className="text-base sm:text-lg font-bold text-primary border-b border-border pb-2 tracking-wide">4 · SUPERVISOR &amp; APPROVERS</h2>
+<NameSelect label="Supervisor" names={supervisorNames} value={supervisorName} onChange={setSupervisorName} required />
           <NameSelect label="QA" names={qaNames} value={qaName} onChange={setQaName} required />
-        </div>
+                </div>
 
-        {/* Auto shift + date */}
+{/* Auto shift + date */}
         <div className="rounded-sm border border-border bg-background px-4 py-3 text-sm">
           <span className="text-muted-foreground">Shift (auto): </span>
           <span className="font-bold text-foreground">{shiftName}</span>
           <span className="text-muted-foreground"> · </span>
           <span className="font-bold text-foreground">{shiftDate}</span>
-        </div>
-
-        {/* Step 3: Machine — pick from the shared machine list (/api/masters) or scan its QR */}
-        <div className="space-y-3">
-          <h2 className="text-base sm:text-lg font-bold text-primary border-b border-border pb-2 tracking-wide">3 · MACHINE</h2>
-          <NameSelect label="Machine" names={machineNames} value={machineName} onChange={setMachineName} required />
-          <div className="flex items-center gap-3 text-xs text-muted-foreground">
-            <span className="h-px flex-1 bg-border" />
-            or scan
-            <span className="h-px flex-1 bg-border" />
-          </div>
-          <div className="flex items-center gap-2 rounded-sm border border-primary bg-background px-3 py-2">
-            <ScanLine className="h-4 w-4 shrink-0 opacity-50" />
-            <Input
-              ref={machineScanner.inputRef}
-              value={machineScanner.value}
-              onChange={(e) => machineScanner.setValue(e.target.value)}
-              onKeyDown={machineScanner.handleKeyDown}
-              placeholder="Click here, then scan the machine QR..."
-              className="h-auto border-0 bg-transparent p-0 shadow-none focus-visible:ring-0 text-sm"
-              autoComplete="off"
-            />
-          </div>
         </div>
 
         {/* Single-active-changeover notice */}

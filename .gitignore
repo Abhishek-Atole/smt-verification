@@ -193,8 +193,11 @@ artifacts/api-server/.env
 # Database backups
 backup-*.sql
 *.backup.sql
+# pg_dump -Fc output (pre-operation backups). Never commit a database dump.
+backups/
+*.dump
 
-# Business documents  
+# Business documents
 *.docx
 *.xlsx
 *.pptx
@@ -225,13 +228,26 @@ release/
 *.tar.gz
 # Release-artifact checksums belong with the GitHub Release, not the tree.
 *.tar.gz.sha256
-# Per-version client hand-over updaters. Generated per release and handed over
-# out of band; shipping a previous version's updater inside the tarball only
-# confuses whoever is doing the install.
-update-client-v*.sh
+# Per-version client hand-over updaters are tracked (the F3 re-lock fix lives
+# in them) and pruned from the release tarball by scripts/package-release.sh.
 
 # Server-side report archive (generated at runtime; never commit report PDFs)
 /report-archive/
 
 # Stale compiled twins accidentally committed under the TS source tree
 artifacts/api-server/src/**/*.js
+
+# Local agent tooling and generated indexes (dev-only; never ship)
+graphify-out/
+.claude/
+.agents/
+
+# Local copies of client backups — kept off-repo on purpose
+backups/client-pre-upgrade-*/
+
+# Arena tournament scratch (local only)
+.arena/
+
+# ActivationGuard key material — developer machine only
+tools/keygen/private-key.pem
+tools/keygen/issued-keys.log

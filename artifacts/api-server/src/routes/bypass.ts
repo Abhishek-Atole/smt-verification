@@ -2,17 +2,21 @@ import { Router, type IRouter, type Response } from "express";
 import { db } from "@workspace/db";
 import { bypassLogTable } from "@workspace/db/schema";
 import { and, desc, eq, sql, type SQL } from "drizzle-orm";
-import { attachActor, requireAuth, requireRole, type AuthRequest } from "../middleware/auth";
+import { attachActor, requireRole, type AuthRequest } from "../middleware/auth";
 
 const router: IRouter = Router();
 
 // Module 8: manual per-stage bypass log (AOI / SPI). The stage column gives the
 // AOI-vs-SPI split that the changeover-level BOM-skip metric (/analytics/bypass)
-// cannot. Any authenticated user may read; only qa/supervisor/admin may enter.
+// cannot. QA-only on both sides: entry was qa/supervisor/admin, but the read was
+// `requireAuth` — every signed-in role could pull the series — while the page was
+// gated. Bypass Tracking is QA's screen (lib/access.ts), and its only caller is
+// BypassTracking.tsx, so read and write now match it.
+const bypassQaOnly = requireRole("qa");
 router.post(
   "/bypass-log",
   attachActor,
-  requireRole("qa", "supervisor", "admin"),
+  bypassQaOnly,
   async (req: AuthRequest, res: Response) => {
     const actor = req.actor!;
     const entryDate = String(req.body?.entryDate ?? "").trim();
@@ -55,7 +59,7 @@ router.post(
 );
 
 // Datewise or shiftwise AOI + SPI series, filtered by range/line/shift.
-router.get("/bypass-log", attachActor, requireAuth, async (req: AuthRequest, res: Response) => {
+router.get("/bypass-log", attachActor, bypassQaOnly, async (req: AuthRequest, res: Response) => {
   const from = typeof req.query.from === "string" ? req.query.from : null;
   const to = typeof req.query.to === "string" ? req.query.to : null;
   const line = typeof req.query.line === "string" && req.query.line ? req.query.line : null;

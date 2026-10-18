@@ -11,7 +11,8 @@
     "start:server": "node --enable-source-maps artifacts/api-server/dist/index.mjs",
     "typecheck:libs": "tsc --build",
     "typecheck": "pnpm run typecheck:libs && pnpm -r --filter \"./artifacts/**\" --filter \"./scripts\" --if-present run typecheck",
-    "smoke": "node scripts/smoke-endpoints.mjs"
+    "smoke": "node scripts/smoke-endpoints.mjs",
+    "verify": "bash scripts/verify.sh"
   },
   "private": true,
   "engines": {
@@ -53,6 +54,7 @@
   },
   "devDependencies": {
     "esbuild": "^0.28.1",
+    "playwright": "^1.63.0",
     "prettier": "^3.8.1",
     "typescript": "~5.9.2"
   },

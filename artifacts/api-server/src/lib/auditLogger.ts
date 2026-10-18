@@ -10,6 +10,13 @@ type AuditEvent =
   | "SPLICE_RECORDED"
   | "UNAUTHORIZED_ACCESS"
   | "BOM_IMPORTED"
+  // A re-import DELETES the previous line items outright, so it gets its own event rather than
+  // hiding inside BOM_IMPORTED: this entry is the only surviving record of what was replaced.
+  | "BOM_REIMPORTED"
+  // 2.2 — an irreversible delete performed through the Trash Bin. It had NO audit record at all
+  // until this: the whole trash router wrote nothing to the chain, so the only evidence a BOM had
+  // been permanently destroyed was the absence of the row.
+  | "TRASH_PERMANENT_DELETE"
   | "BOM_CREATED"
   | "BOM_UPDATED"
   | "BOM_DELETED"
@@ -51,7 +58,29 @@ type AuditEvent =
   // Module 14 — admin notification broadcast
   | "NOTIFICATION_BROADCAST"
   // Module 15b — report output destinations (client folder policy + archive root)
-  | "REPORT_OUTPUT_SETTINGS_UPDATED";
+  | "REPORT_OUTPUT_SETTINGS_UPDATED"
+  // Line → Machine configuration: which machines belong to a production line
+  | "LINE_MACHINES_UPDATED"
+  // Machine programs (line → machine → program)
+  | "PROGRAM_CREATED"
+  | "PROGRAM_UPDATED"
+  | "PROGRAM_DELETED"
+  // Deviation components (non-BOM part used under approval)
+  | "DEVIATION_RAISED"
+  | "DEVIATION_APPROVED"
+  | "DEVIATION_REJECTED"
+  | "DEVIATION_ATTACHMENT_ADDED"
+  | "DEVIATION_ATTACHMENT_REMOVED"
+  | "DEVIATION_UPDATED"
+  // Admin 200% QA verification toggle (splicing gate)
+  | "QA_VERIFICATION_SETTINGS_UPDATED"
+  | "SPLICING_QA_AUTO_APPROVED"
+  // The loading gate's equivalent — a completed load auto-confirmed without a QA officer.
+  | "LOADING_QA_AUTO_APPROVED"
+  // A changeover left untouched for hours, submitted to QA by the background job rather
+  // than by a person. Recorded so an auto-submission is never mistaken for a deliberate
+  // one when someone reads the changeover's history.
+  | "SESSION_AUTO_SUBMITTED_STALE";
 
 import crypto from "node:crypto";
 import { desc, isNotNull } from "drizzle-orm";

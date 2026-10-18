@@ -3,6 +3,9 @@ import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod/v4";
 import { bomsTable } from "./bom";
 import { usersTable } from "./users";
+import { approversTable } from "./approvers";
+import { masterListsTable } from "./master_lists";
+import { programsTable } from "./programs";
 
 export const changeoverSessionStatusEnum = pgEnum("changeover_session_status", [
   "active",
@@ -26,6 +29,21 @@ export const feederScanStatusEnum = pgEnum("feeder_scan_status", ["verified", "f
 export const sessionsTable = pgTable("sessions", {
   id: serial("id").primaryKey(),
   bomId: integer("bom_id").references(() => bomsTable.id),
+  // The BOM items AS THEY WERE when this changeover started. Reports read this instead of the
+  // live BOM so that editing a BOM cannot rewrite a finished changeover's history.
+  //
+  // Without it, `missing` and `completionPercent` are computed by comparing the CURRENT
+  // bom_items against the scans taken at the time — so renaming a feeder made a completed
+  // changeover report it as missing, trashing items shrank the denominator, and sessions
+  // 12/17/19 were left reporting 300% (three verified feeders against a BOM that now holds one).
+  //
+  // Same reasoning as the 200%-QA flag snapshotted at splicing submission: a setting that can
+  // change later must not retroactively change what a finished record says.
+  //
+  // Nullable, and that is load-bearing: every session that predates this has none, and the
+  // report falls back to the live BOM for those, so the change is inert until a session is
+  // backfilled. Free-scan sessions (no bomId) legitimately stay null.
+  bomSnapshot: jsonb("bom_snapshot"),
   companyName: text("company_name").notNull(),
   customerName: text("customer_name"),
   panelName: text("panel_name").notNull(),
@@ -43,6 +61,14 @@ export const sessionsTable = pgTable("sessions", {
   productionCount: integer("production_count").default(0),
   verificationMode: text("verification_mode").notNull().default("AUTO"),
   status: text("status").notNull().default("active"),
+  // Phase 1.4 — set when the stale-session background job promotes this changeover to QA, so a
+  // session can never be promoted without the mark. NULL means a human submitted it (or it predates
+  // this column). Never cleared.
+  autoSubmittedAt: timestamp("auto_submitted_at"),
+  // How many feeders were missing AT THE MOMENT of auto-submission. A historical fact, never
+  // recomputed: QA working the queue afterwards would drive a live count to zero and make the flag
+  // read as a clean submission. NULL exactly when autoSubmittedAt is NULL.
+  autoSubmittedMissingCount: integer("auto_submitted_missing_count"),
   startTime: timestamp("start_time").defaultNow().notNull(),
   endTime: timestamp("end_time"),
   // Splicing 200% QA deadline. Stamped when the operator submits splicing to QA
@@ -51,6 +77,25 @@ export const sessionsTable = pgTable("sessions", {
   splicingSubmittedAt: timestamp("splicing_submitted_at"),
   machineName: text("machine_name"),
   lineName: text("line_name"),
+  // Machine program used for this changeover, and the line it ran on. Both are additive:
+  // line_name/machine_name above stay as the free-text record they have always been, so
+  // every historical session and report keeps rendering. These carry the structured,
+  // filterable reference for new sessions.
+  lineId: integer("line_id").references(() => approversTable.id),
+  machineId: integer("machine_id").references(() => masterListsTable.id),
+  programId: uuid("program_id").references(() => programsTable.id),
+  // 200% QA verification, snapshotted at submission so flipping the admin setting never
+  // changes a changeover already in the QA queue. NULL means "created before this existed"
+  // and is read as TRUE — the behaviour every existing session already went through.
+  // splicing_qa_mode records how the gate was satisfied: 'qa' | 'auto'.
+  splicingQaRequired: boolean("splicing_qa_required"),
+  splicingQaMode: text("splicing_qa_mode"),
+  // The LOADING gate's equivalent. loading_qa_required is snapshotted when the load completes
+  // (NULL = created before this existed, read as TRUE), and loading_qa_mode records how it was
+  // satisfied: 'qa' | 'auto'. Mirrors the splicing pair exactly, including the reason — an
+  // auto-confirmed load must never be mistakable for one a QA officer confirmed.
+  loadingQaRequired: boolean("loading_qa_required"),
+  loadingQaMode: text("loading_qa_mode"),
   // Module 1: BOM verification skip + single-approver gate. When skipped, either
   // a QA or a Supervisor (one is sufficient) must approve before progression.
   bomVerificationSkipped: boolean("bom_verification_skipped").notNull().default(false),
@@ -247,6 +292,21 @@ export const changeoverOperatorsTable = pgTable(
     status: text("status").notNull().default("accepted"), // "accepted" | "pending" | "rejected"
     fromOperatorId: uuid("from_operator_id").references(() => usersTable.id), // initiator of a handover row
     notes: text("notes"),
+    // ── One handover row = one shift SEGMENT, filled from both ends ──────────────
+    // The outgoing operator records what the shift produced and any remark on the way out
+    // (production_qty + notes); the incoming operator records which supervisor and QA they
+    // are continuing under at the moment they accept (supervisor_name + qa_name, spec 4.5).
+    //
+    // production_qty is that shift's OWN output, not a running total — the shifts sum to the
+    // session's total, and no operator has to know what came before them. It sits on the
+    // segment rather than on sessions because sessions.total_production_quantity is already
+    // spoken for: it is the figure entered at CLOSURE (Module 3.1).
+    //
+    // All three are nullable for the same reason: every row that predates this change has
+    // none of them, and a rejected handover never reaches the accept step at all.
+    productionQty: integer("production_qty"),
+    supervisorName: text("supervisor_name"), // named at accept — the CONTINUATION record
+    qaName: text("qa_name"), // named at accept — the CONTINUATION record
     acceptedAt: timestamp("accepted_at"),
     addedAt: timestamp("added_at").defaultNow().notNull(),
   },

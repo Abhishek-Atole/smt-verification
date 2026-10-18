@@ -381,11 +381,15 @@ router.post("/bom-items", requireRole("qa", "supervisor", "admin"), async (req: 
         bomId,
         srNo: finalSrNo,
         feederNumber,
-        ucalIntPn,
+        // The add-item form still posts the legacy names, so those are what arrive here — but they
+        // are STORED in the canonical columns, the ones the report, the PDF and verification read.
+        // Writing the legacy columns instead kept a manually added item invisible everywhere that
+        // mattered. See the PATCH handler for the edit-side half of this split.
+        internalPartNumber: ucalIntPn,
         quantity,
-        reference,
+        referenceLocation: reference,
         description,
-        package: pkg,
+        packageDescription: pkg,
         make1: make1,
         mpn1: mpn1,
         make2: make2,
@@ -430,11 +434,15 @@ router.patch("/bom-items/:id", requireRole("qa", "supervisor", "admin"), async (
     const {
       srNo,
       feederNumber,
-      ucalIntPn,
+      // The edit dialog sends the whole row back, so these arrive under their canonical names.
+      // bom_items carries a second, vestigial set (ucal_int_pn / reference / package) that nothing
+      // reads — writing those made edits invisible to the report, the PDF and verification, which
+      // all read the columns below.
+      internalPartNumber,
       quantity,
-      reference,
+      referenceLocation,
       description,
-      package: pkg,
+      packageDescription,
       make1, mpn1,
       make2, mpn2,
       make3, mpn3,
@@ -450,11 +458,11 @@ router.patch("/bom-items/:id", requireRole("qa", "supervisor", "admin"), async (
     const updateData: any = {};
     if (srNo !== undefined) updateData.srNo = srNo;
     if (feederNumber !== undefined) updateData.feederNumber = feederNumber;
-    if (ucalIntPn !== undefined) updateData.ucalIntPn = ucalIntPn;
+    if (internalPartNumber !== undefined) updateData.internalPartNumber = internalPartNumber;
     if (quantity !== undefined) updateData.quantity = quantity;
-    if (reference !== undefined) updateData.reference = reference;
+    if (referenceLocation !== undefined) updateData.referenceLocation = referenceLocation;
     if (description !== undefined) updateData.description = description;
-    if (pkg !== undefined) updateData.package = pkg;
+    if (packageDescription !== undefined) updateData.packageDescription = packageDescription;
     if (make1 !== undefined) updateData.make1 = make1;
     if (mpn1 !== undefined) updateData.mpn1 = mpn1;
     if (make2 !== undefined) updateData.make2 = make2;

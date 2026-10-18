@@ -30,10 +30,15 @@ export default function RealTimeDashboard() {
       try {
         const res = await fetch(`${API_BASE}/api/sessions`, { credentials: "include" });
         if (res.ok) {
-          const data = await res.json();
-          setSessions(data.sessions || []);
-          if (data.sessions?.length > 0 && !sessionId) {
-            setSessionId(String(data.sessions[0].id));
+          // GET /sessions returns a bare ARRAY, not `{ sessions: [...] }`. Reading
+          // `.sessions` always yielded undefined, so this list stayed empty, no
+          // session was ever selected, and every query below fell back to its
+          // all-sessions aggregate instead of the session the user picked.
+          const payload = await res.json();
+          const list = Array.isArray(payload) ? payload : [];
+          setSessions(list);
+          if (list.length > 0 && !sessionId) {
+            setSessionId(String(list[0].id));
           }
         }
       } catch (err) {

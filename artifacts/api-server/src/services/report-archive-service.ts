@@ -7,6 +7,7 @@ import { db } from "@workspace/db";
 import { reportArchiveRecordTable } from "@workspace/db/schema";
 import { getEffectiveArchiveRoot } from "../lib/reportOutputStore";
 import { logger } from "../lib/logger";
+import { pushNotification } from "../lib/notify";
 
 // Module 15 — report archival to a fixed filesystem path.
 //
@@ -31,8 +32,37 @@ export interface ReportArchiveSink {
   finalize: () => Promise<void>;
 }
 
-function archiveRoot(): string | null {
-  const root = process.env.REPORT_ARCHIVE_ROOT?.trim();
+// Throttle so a persistently broken archive root cannot flood the admin feed:
+// the writer runs once per report download, so without this a bad path produces
+// a notification per download instead of one per problem.
+let lastArchiveAlertAt = 0;
+const ARCHIVE_ALERT_THROTTLE_MS = 5 * 60 * 1000;
+
+/**
+ * Report an archive write failure somewhere an admin can actually see it.
+ *
+ * The archive writer swallows write failures by design — a failed archive must
+ * never break the report download — which meant a bad archive root, a full disk,
+ * or a permissions problem produced one line in the server log and nothing else.
+ * Nothing told an admin that every report since some moment had silently stopped
+ * being archived, which is only discoverable when the archive is needed.
+ *
+ * Best-effort: a failed notification must not itself break the download.
+ */
+async function alertArchiveFailure(stage: string, detail: string): Promise<void> {
+  const now = Date.now();
+  if (now - lastArchiveAlertAt < ARCHIVE_ALERT_THROTTLE_MS) return;
+  lastArchiveAlertAt = now;
+  await pushNotification({
+    type: "error",
+    message: "Report archive write failed",
+    detail: `${stage}: ${detail}`,
+    eventClass: "report_archive_failed",
+    targetRole: "admin",
+  });
+}
+
+function archiveRoot(): string | null {  const root = process.env.REPORT_ARCHIVE_ROOT?.trim();
   return root ? root : null;
 }
 
@@ -139,6 +169,7 @@ export async function beginReportArchive(
     stream.on("error", (err) => {
       streamError = err;
       logger.error({ err, filePath }, "report archive stream error");
+      void alertArchiveFailure("stream", `${filePath}: ${err instanceof Error ? err.message : String(err)}`);
     });
 
     const finished = new Promise<void>((resolve) => {
@@ -150,6 +181,9 @@ export async function beginReportArchive(
         await finished;
         if (streamError) {
           await unlink(filePath).catch(() => undefined);
+          // Previously a bare return — the file was dropped with only the stream
+          // handler's log line, so this path was silent to an admin.
+          await alertArchiveFailure("finalize", `dropped ${filePath} after a stream error`);
           return;
         }
         const [{ size }, checksum] = await Promise.all([stat(filePath), sha256File(filePath)]);
@@ -165,6 +199,10 @@ export async function beginReportArchive(
         }
       } catch (err) {
         logger.error({ err, reportType, entityId }, "report archive finalize failed");
+        await alertArchiveFailure(
+          "finalize",
+          `${reportType} ${entityId}: ${err instanceof Error ? err.message : String(err)}`,
+        );
         await unlink(filePath).catch(() => undefined);
       }
     };
@@ -172,6 +210,10 @@ export async function beginReportArchive(
     return { stream, filePath, finalize };
   } catch (err) {
     logger.error({ err, reportType, entityId }, "report archive setup failed");
+    await alertArchiveFailure(
+      "setup",
+      `${reportType} ${entityId}: ${err instanceof Error ? err.message : String(err)}`,
+    );
     return null;
   }
 }

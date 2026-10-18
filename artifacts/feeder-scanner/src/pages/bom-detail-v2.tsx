@@ -14,6 +14,7 @@ import Papa from "papaparse";
 import { format } from "date-fns";
 import { logger } from "../lib/logger";
 import { PasswordConfirmModal } from "@/components/PasswordConfirmModal";
+import { BomReimportDialog } from "@/components/bom/BomReimportDialog";
 
 export default function BomDetailV2() {
   const [isLoading, setIsLoading] = useState(true);
@@ -52,6 +53,8 @@ export default function BomDetailV2() {
   const [detailDialogOpen, setDetailDialogOpen] = useState(false);
   const [detailConfirmOpen, setDetailConfirmOpen] = useState(false);
   const [isSavingDetails, setIsSavingDetails] = useState(false);
+  // Feature 1: replace this BOM's line items from an updated file, in place.
+  const [reimportOpen, setReimportOpen] = useState(false);
 
   useEffect(() => {
     const urlParams = new URLSearchParams(window.location.search);
@@ -909,7 +912,15 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
 
       {/* Edit BOM details — opens the edit window (dialog) */}
       {isEditMode && (
-        <div className="mb-4 flex justify-end">
+        <div className="mb-4 flex justify-end gap-3">
+          <Button
+            variant="outline"
+            onClick={() => setReimportOpen(true)}
+            className="px-4 py-2 rounded-lg border-navy text-navy font-semibold"
+          >
+            <Upload className="w-4 h-4 mr-2" />
+            Re-import BOM
+          </Button>
           <Button onClick={() => setDetailDialogOpen(true)} className={`${btnPrimary} px-4 py-2 rounded-lg`}>
             <Edit2 className="w-4 h-4 mr-2" />
             Edit Details
@@ -1311,8 +1322,8 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
                     <Label htmlFor="edit-ucal">UCAL Int PN</Label>
                     <Input
                       id="edit-ucal"
-                      value={editingItem?.ucalIntPn ?? ""}
-                      onChange={(e) => updateEditingItemField("ucalIntPn", e.target.value)}
+                      value={editingItem?.internalPartNumber ?? ""}
+                      onChange={(e) => updateEditingItemField("internalPartNumber", e.target.value)}
                       placeholder="Internal part number"
                     />
                   </div>
@@ -1331,8 +1342,8 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
                     <Label htmlFor="edit-ref">Reference</Label>
                     <Input
                       id="edit-ref"
-                      value={editingItem?.reference ?? ""}
-                      onChange={(e) => updateEditingItemField("reference", e.target.value)}
+                      value={editingItem?.referenceLocation ?? ""}
+                      onChange={(e) => updateEditingItemField("referenceLocation", e.target.value)}
                       placeholder="Reference designator"
                     />
                   </div>
@@ -1349,8 +1360,8 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
                     <Label htmlFor="edit-package">Package</Label>
                     <Input
                       id="edit-package"
-                      value={editingItem?.package ?? ""}
-                      onChange={(e) => updateEditingItemField("package", e.target.value)}
+                      value={editingItem?.packageDescription ?? ""}
+                      onChange={(e) => updateEditingItemField("packageDescription", e.target.value)}
                       placeholder="Package"
                     />
                   </div>
@@ -1945,6 +1956,14 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
         }
         confirmLabel="Save Details"
         onConfirmed={saveDetails}
+      />
+
+      <BomReimportDialog
+        bomId={Number(bomId)}
+        bomName={bomData?.name || "this BOM"}
+        open={reimportOpen}
+        onOpenChange={setReimportOpen}
+        onSuccess={fetchBomData}
       />
     </div>
   );

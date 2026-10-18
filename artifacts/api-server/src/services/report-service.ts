@@ -113,6 +113,29 @@ export interface TrendReportData {
 }
 
 /**
+ * The deviation register — what the shop keeps on paper. One row per deviation with what was
+ * substituted, why, who raised it, and who decided it. Deliberately includes the DECISION
+ * columns: a register that only listed pending items would be a queue, not a record.
+ */
+export interface DeviationRegisterData {
+  sessionId: number;
+  feederNumber: string;
+  standardComponent: string | null;
+  deviationComponent: string;
+  reason: string;
+  referenceNumber: string | null;
+  qaStatus: string;
+  raisedByName: string | null;
+  raisedAt: string;
+  qaApproverName: string | null;
+  qaApprovedAt: string | null;
+  qaDetail: string | null;
+  includeInReport: boolean;
+  panelName: string | null;
+  lineName: string | null;
+}
+
+/**
  * ReportService - Generates all 10 priority reports with SQL queries
  */
 export class ReportService {
@@ -586,6 +609,74 @@ export class ReportService {
       }));
     } catch (error) {
       logger.error({ err: error }, "Trend Report generation failed");
+      return [];
+    }
+  }
+
+  /**
+   * 13. Deviation Register — every deviation with its decision, over a date range.
+   *
+   * The on-screen History tab filters more finely (feeder, free-text, status); this export is the
+   * date-ranged register the shop files, so it keeps the same shape as the other generators rather
+   * than trying to mirror every UI filter. `line` is honoured when supplied — the null-guard means
+   * an omitted line returns every line rather than nothing.
+   */
+  static async generateDeviationRegisterReport(filters: ReportFilters): Promise<DeviationRegisterData[]> {
+    try {
+      FilterService.validateFilters(filters);
+      const dateFilter = filters.dateFilter || "custom";
+      const { startDate, endDate } = FilterService.buildDateQuery(
+        dateFilter as any,
+        filters.startDate && filters.endDate
+          ? { startDate: filters.startDate, endDate: filters.endDate }
+          : undefined
+      );
+      const line = filters.lineId ?? null;
+
+      const query = sql`
+        SELECT
+          cd.session_id          AS "sessionId",
+          cd.feeder_number       AS "feederNumber",
+          cd.standard_component  AS "standardComponent",
+          cd.deviation_component AS "deviationComponent",
+          cd.reason              AS "reason",
+          cd.reference_number    AS "referenceNumber",
+          cd.qa_status           AS "qaStatus",
+          cd.raised_by_name      AS "raisedByName",
+          cd.raised_at           AS "raisedAt",
+          cd.qa_approver_name    AS "qaApproverName",
+          cd.qa_approved_at      AS "qaApprovedAt",
+          cd.qa_detail           AS "qaDetail",
+          cd.include_in_report   AS "includeInReport",
+          s.panel_name           AS "panelName",
+          s.line_name            AS "lineName"
+        FROM component_deviations cd
+        LEFT JOIN sessions s ON s.id = cd.session_id
+        WHERE cd.raised_at BETWEEN ${startDate} AND ${endDate}
+          AND (${line}::text IS NULL OR s.line_name ILIKE '%' || ${line}::text || '%')
+        ORDER BY cd.raised_at DESC;
+      `;
+
+      const results = await db.execute(query);
+      return extractRows(results).map((row) => ({
+        sessionId: Number(row.sessionId),
+        feederNumber: String(row.feederNumber ?? ""),
+        standardComponent: row.standardComponent ?? null,
+        deviationComponent: String(row.deviationComponent ?? ""),
+        reason: String(row.reason ?? ""),
+        referenceNumber: row.referenceNumber ?? null,
+        qaStatus: String(row.qaStatus ?? "pending"),
+        raisedByName: row.raisedByName ?? null,
+        raisedAt: row.raisedAt,
+        qaApproverName: row.qaApproverName ?? null,
+        qaApprovedAt: row.qaApprovedAt ?? null,
+        qaDetail: row.qaDetail ?? null,
+        includeInReport: row.includeInReport !== false,
+        panelName: row.panelName ?? null,
+        lineName: row.lineName ?? null,
+      }));
+    } catch (error) {
+      logger.error({ err: error }, "Deviation Register Report generation failed");
       return [];
     }
   }

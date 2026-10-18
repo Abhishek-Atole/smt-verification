@@ -1,6 +1,6 @@
 import { db } from "@workspace/db";
-import { sessionsTable, changeoverOperatorsTable } from "@workspace/db/schema";
-import { and, asc, eq, inArray, isNull, lt, sql } from "drizzle-orm";
+import { sessionsTable, changeoverOperatorsTable, usersTable } from "@workspace/db/schema";
+import { and, asc, eq, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
 
 /**
  * Single-active-changeover guards, scoped PER LOGIN (approved scope).
@@ -96,6 +96,56 @@ function sessionOwners(sessionId: number) {
         eq(changeoverOperatorsTable.status, "accepted"),
       ),
     );
+}
+
+export interface OutgoingHandover {
+  toOperatorId: string;
+  toName: string | null;
+  status: "pending" | "accepted";
+}
+
+// The handover this actor gave away on this session, if any — pending (awaiting acceptance)
+// or accepted (transferred). Drives both the read-only guard and what the session detail
+// returns so the UI can explain the state rather than just failing to save.
+export async function outgoingHandover(
+  sessionId: number,
+  actorId: string,
+): Promise<OutgoingHandover | null> {
+  const [row] = await db
+    .select({
+      toOperatorId: changeoverOperatorsTable.operatorId,
+      toName: usersTable.name,
+      status: changeoverOperatorsTable.status,
+    })
+    .from(changeoverOperatorsTable)
+    .leftJoin(usersTable, eq(usersTable.id, changeoverOperatorsTable.operatorId))
+    .where(
+      and(
+        eq(changeoverOperatorsTable.sessionId, sessionId),
+        eq(changeoverOperatorsTable.fromOperatorId, actorId),
+        ne(changeoverOperatorsTable.operatorId, actorId),
+        or(
+          eq(changeoverOperatorsTable.status, "pending"),
+          eq(changeoverOperatorsTable.status, "accepted"),
+        ),
+      ),
+    )
+    .limit(1);
+
+  if (!row) return null;
+  return {
+    toOperatorId: row.toOperatorId,
+    toName: row.toName,
+    status: row.status === "accepted" ? "accepted" : "pending",
+  };
+}
+
+// Is this actor read-only on the session because they handed it over? They keep their own
+// accepted row, which is what keeps the changeover READABLE to them; this is what stops
+// them WRITING to it. Read access is deliberately untouched: the point is to stop two
+// people recording work against one changeover, not to hide the history from whoever ran it.
+export async function hasOutgoingHandover(sessionId: number, actorId: string): Promise<boolean> {
+  return (await outgoingHandover(sessionId, actorId)) !== null;
 }
 
 export async function findBlockingSession(actorId: string): Promise<BlockingSession | null> {

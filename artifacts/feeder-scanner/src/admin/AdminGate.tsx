@@ -18,6 +18,7 @@ import IntegrityCheckPage from "./pages/IntegrityCheck";
 import NotificationsPage from "./pages/Notifications";
 import PrintLabels from "./pages/PrintLabels";
 import ReportOutput from "./pages/ReportOutput";
+import VerificationSettings from "./pages/VerificationSettings";
 import LicensePage from "./pages/License";
 
 export function AdminGate() {
@@ -102,6 +103,8 @@ function AdminRouter() {
       return <PrintLabels />;
     case "reports":
       return <ReportOutput />;
+    case "verification-settings":
+      return <VerificationSettings />;
     case "license":
       return <LicensePage />;
     default:

@@ -1,5 +1,6 @@
 import { db } from "@workspace/db";
 import { scanRecordsTable, sessionsTable } from "@workspace/db/schema";
+import { normalizeFeederNumber } from "../lib/feederNumber";
 import { eq, sql } from "drizzle-orm";
 import { logger } from "../lib/logger";
 
@@ -213,10 +214,13 @@ export class AnalyticsService {
     const feederMap = new Map<string, FeederMetrics>();
 
     for (const scan of scans) {
-      const feederNum = scan.feederNumber;
+      // Normalised key: one physical feeder restyled from "FL-32" to "FL32" must not be counted as
+      // two feeders across sessions. Display keeps the first spelling seen.
+      const feederNum = normalizeFeederNumber(scan.feederNumber);
+      if (!feederNum) continue;
       if (!feederMap.has(feederNum)) {
         feederMap.set(feederNum, {
-          feederNumber: feederNum,
+          feederNumber: scan.feederNumber,
           scanCount: 0,
           passCount: 0,
           defectCount: 0,

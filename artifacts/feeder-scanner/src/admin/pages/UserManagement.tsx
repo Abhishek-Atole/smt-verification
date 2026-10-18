@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react";
+import { Fragment, useState, useMemo } from "react";
 import { useAdmin } from "../admin-context";
 import { adminApi, ApiError, type AdminUser, type UserRole } from "../api";
 import ConfirmModal from "../components/ConfirmModal";
@@ -73,7 +73,17 @@ export default function UserManagement() {
     if (roleFilter) items = items.filter((u) => u.role === roleFilter);
     if (statusFilter === "active") items = items.filter((u) => u.isActive);
     if (statusFilter === "disabled") items = items.filter((u) => !u.isActive);
-    return items;
+    // Group by role, most privileged first, then by name. The API returns everyone in name
+    // order, which interleaves the roles — with ~30 accounts that makes it hard to see who
+    // is what. Grouping does more for identification than any colour can.
+    // Copy first: with no search/filter applied `items` IS the `users` state array, and
+    // sort() mutates in place.
+    const rank: Record<string, number> = { admin: 0, supervisor: 1, qa: 2, operator: 3, storekeeper: 4 };
+    return [...items].sort(
+      (a, b) =>
+        (rank[a.role] ?? 99) - (rank[b.role] ?? 99) ||
+        String(a.name).localeCompare(String(b.name)),
+    );
   }, [users, search, roleFilter, statusFilter]);
 
   function reportError(e: unknown, fallback: string) {
@@ -154,14 +164,6 @@ export default function UserManagement() {
     }
   }
 
-  const roleColors: Record<string, { bg: string; color: string }> = {
-    operator: { bg: "rgba(0,212,255,0.12)", color: "#00d4ff" },
-    qa: { bg: "rgba(0,255,136,0.12)", color: "#00ff88" },
-    supervisor: { bg: "rgba(255,170,0,0.12)", color: "#ffaa00" },
-    admin: { bg: "rgba(139,92,246,0.12)", color: "#8b5cf6" },
-    storekeeper: { bg: "rgba(236,72,153,0.12)", color: "#ec4899" },
-  };
-
   return (
     <div>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "1rem" }}>
@@ -220,27 +222,32 @@ export default function UserManagement() {
             {filtered.length === 0 && (
               <tr><td colSpan={6} style={{ padding: "2rem", textAlign: "center", color: "#475569" }}>No users found</td></tr>
             )}
-            {filtered.map((u) => (
-              <tr key={u.id} style={{ borderBottom: "1px solid rgba(30,42,58,0.5)", background: u.isActive ? undefined : "rgba(255,68,68,0.03)" }}>
+            {filtered.map((u, index) => {
+              // One labelled section per role: a divider before the first row of each group,
+              // so the roles are separated rather than merely sorted together.
+              const startsRole = index === 0 || filtered[index - 1].role !== u.role;
+              return (
+              <Fragment key={u.id}>
+                {startsRole && (
+                  <tr>
+                    <td colSpan={6} style={{
+                      padding: "1.1rem 0.75rem 0.4rem",
+                      color: "#94a3b8", fontSize: 11, fontWeight: 700,
+                      letterSpacing: "0.1em", textTransform: "uppercase",
+                      borderBottom: "1px solid #1e2a3a",
+                    }}>
+                      {u.role}
+                    </td>
+                  </tr>
+                )}
+              <tr style={{ borderBottom: "1px solid rgba(30,42,58,0.5)" }}>
                 <td style={{ padding: "0.5rem 0.75rem", color: "#cbd5e1" }}>{u.name}</td>
                 <td style={{ padding: "0.5rem 0.75rem", color: "#94a3b8", fontSize: 12 }}>{u.employeeId ?? "—"}</td>
-                <td style={{ padding: "0.5rem 0.75rem" }}>
-                  <span style={{
-                    fontSize: 11, padding: "2px 7px", borderRadius: 4,
-                    background: roleColors[u.role]?.bg ?? "rgba(100,116,139,0.15)",
-                    color: roleColors[u.role]?.color ?? "#94a3b8",
-                  }}>
-                    {u.role}
-                  </span>
+                <td style={{ padding: "0.5rem 0.75rem", color: "#94a3b8", fontSize: 12, textTransform: "uppercase", letterSpacing: "0.04em" }}>
+                  {u.role}
                 </td>
-                <td style={{ padding: "0.5rem 0.75rem" }}>
-                  <span style={{
-                    fontSize: 11, padding: "2px 7px", borderRadius: 4,
-                    background: u.isActive ? "rgba(0,255,136,0.15)" : "rgba(255,68,68,0.15)",
-                    color: u.isActive ? "#00ff88" : "#ff4444",
-                  }}>
-                    {u.isActive ? "Active" : "Disabled"}
-                  </span>
+                <td style={{ padding: "0.5rem 0.75rem", color: u.isActive ? "#94a3b8" : "#64748b", fontSize: 12 }}>
+                  {u.isActive ? "Active" : "Disabled"}
                 </td>
                 <td style={{ padding: "0.5rem 0.75rem", color: "#64748b", fontSize: 12 }}>
                   {u.createdAt ? new Date(u.createdAt).toLocaleDateString() : "—"}
@@ -266,7 +273,9 @@ export default function UserManagement() {
                   </div>
                 </td>
               </tr>
-            ))}
+              </Fragment>
+              );
+            })}
           </tbody>
         </table>
       </div>

@@ -1,5 +1,4 @@
 import type { LicenseInfo, LicenseStatus } from './types';
-import { LEGACY_GRACE_PERIOD_DAYS } from './types';
 import { getMachineId } from './machineId';
 
 const SCHEMA_VERSION = 2;
@@ -39,22 +38,15 @@ export async function computeLicenseSignature(
 }
 
 export async function validateLicense(info: LicenseInfo): Promise<LicenseStatus> {
+  // The signature is checked FIRST, and it is the only thing that can produce a
+  // usable status. It used to run last, behind an early return for
+  // `schemaVersion < 2` that granted active/trial_active with no verification at
+  // all: a license claiming `schemaVersion: 1` was accepted outright, and the
+  // 30-day grace it was given was measured from its own (attacker-controlled)
+  // `activatedAt`, so setting that to today renewed it indefinitely. The schema
+  // check is now a gate rather than an alternative path.
   if (!info.schemaVersion || info.schemaVersion < SCHEMA_VERSION) {
-    const activated = new Date(info.activatedAt);
-    const graceEnd = new Date(activated.getTime() + LEGACY_GRACE_PERIOD_DAYS * 24 * 60 * 60 * 1000);
-    if (new Date() > graceEnd) {
-      return 'invalid_schema';
-    }
-    return info.status === 'trial_active' ? 'trial_active' : info.status === 'active' ? 'active' : 'not_activated';
-  }
-
-  const currentMachineId = await getMachineId();
-  if (info.machineId && info.machineId !== currentMachineId) {
-    return 'wrong_machine';
-  }
-
-  if (new Date(info.expiresAt) < new Date()) {
-    return 'expired';
+    return 'invalid_schema';
   }
 
   const hmacKey = import.meta.env.VITE_LICENSE_HMAC_KEY;
@@ -66,6 +58,20 @@ export async function validateLicense(info: LicenseInfo): Promise<LicenseStatus>
   const expectedSig = await computeLicenseSignature(info, hmacKey);
   if (info.signature !== expectedSig) {
     return 'invalid_signature';
+  }
+
+  // Everything below is covered by the signature, so it can be trusted.
+  //
+  // A falsy machineId used to skip this check entirely (`if (info.machineId && …)`),
+  // so a license carrying no machine at all was accepted on any machine.
+  // getMachineId() returns a constant in a browser, so this is not real binding
+  // — but "absent" must not be more permissive than "present and wrong".
+  if (!info.machineId || info.machineId !== (await getMachineId())) {
+    return 'wrong_machine';
+  }
+
+  if (new Date(info.expiresAt) < new Date()) {
+    return 'expired';
   }
 
   if (info.status === 'trial_active') return 'trial_active';

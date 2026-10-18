@@ -17,7 +17,8 @@ type ReportType =
   | "error-analysis"
   | "component"
   | "lot-traceability"
-  | "trend";
+  | "trend"
+  | "deviations";
 
 const REPORT_TYPES: { id: ReportType; name: string; description: string }[] = [
   {
@@ -74,6 +75,11 @@ const REPORT_TYPES: { id: ReportType; name: string; description: string }[] = [
     id: "trend",
     name: "Trend Report",
     description: "Daily trends and historical analysis",
+  },
+  {
+    id: "deviations",
+    name: "Deviation Register",
+    description: "Substituted components with their approval decision",
   },
 ];
 
@@ -240,6 +246,23 @@ export default function Reports() {
             format: (v: number) => `${v.toFixed(2)}%`,
           },
         ];
+      case "deviations":
+        return [
+          { key: "sessionId", label: "Changeover" },
+          { key: "feederNumber", label: "Feeder" },
+          { key: "standardComponent", label: "BOM requires" },
+          { key: "deviationComponent", label: "Used instead" },
+          { key: "reason", label: "Reason" },
+          { key: "qaStatus", label: "Decision" },
+          { key: "raisedByName", label: "Raised by" },
+          {
+            key: "raisedAt",
+            label: "Raised at",
+            format: (v: string) => (v ? new Date(v).toLocaleString() : "—"),
+          },
+          { key: "qaApproverName", label: "Decided by" },
+          { key: "lineName", label: "Line" },
+        ];
       default:
         return [];
     }
@@ -284,6 +307,9 @@ export default function Reports() {
           break;
         case "trend":
           reportFn = ReportApi.fetchTrendReport;
+          break;
+        case "deviations":
+          reportFn = ReportApi.fetchDeviationRegisterReport;
           break;
       }
 

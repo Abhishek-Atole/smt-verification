@@ -1,0 +1,77 @@
+- generic [ref=f4e2]:
+  - generic [ref=f4e3]: TRIAL VERSION — 14 day(s) remaining. Contact Infizent Technology to activate a full license.
+  - generic [ref=f4e28]:
+    - banner [ref=f4e29]:
+      - generic [ref=f4e30]:
+        - generic [ref=f4e31]:
+          - img "UCAL" [ref=f4e32]
+          - generic [ref=f4e33]:
+            - heading "UCAL — SMT Changeover Verification System" [level=1] [ref=f4e34]
+            - paragraph [ref=f4e35]: UCAL ELECTRONICS PVT.LTD.
+        - generic [ref=f4e36]:
+          - time [ref=f4e41]: 5:39:07 PM
+          - generic "Latest changeover in system" [ref=f4e42]:
+            - paragraph [ref=f4e43]: "Latest: SMT_20260924_001114"
+    - main [ref=f4e44]:
+      - generic [ref=f4e45]: Ready
+      - generic [ref=f4e48]:
+        - complementary [ref=f4e49]:
+          - generic [ref=f4e50]:
+            - generic [ref=f4e51]:
+              - img "UCAL" [ref=f4e52]
+              - generic [ref=f4e53]: SMT Changeover Verification System
+            - generic [ref=f4e54]:
+              - button "Notifications (30 unread)" [ref=f4e56]:
+                - generic [ref=f4e60]: "30"
+              - button "Toggle theme" [ref=f4e61]
+              - button "Minimize sidebar" [ref=f4e62]
+          - generic [ref=f4e64]:
+            - generic [ref=f4e65]: operator1
+            - generic [ref=f4e66]: operator
+          - navigation [ref=f4e67]:
+            - link "Dashboard" [ref=f4e68] [cursor=pointer]:
+              - /url: /
+            - link "New Session" [ref=f4e75] [cursor=pointer]:
+              - /url: /feeder/sessions/new
+            - link "Active Sessions" [ref=f4e79] [cursor=pointer]:
+              - /url: /feeder/sessions/active
+            - link "Session History" [ref=f4e83] [cursor=pointer]:
+              - /url: /feeder/sessions/history
+          - generic [ref=f4e89]:
+            - generic [ref=f4e90]: TRIAL 14d
+            - button "Logout" [ref=f4e92]
+        - main [ref=f4e94]:
+          - generic [ref=f4e96]:
+            - generic [ref=f4e97]:
+              - generic [ref=f4e98]:
+                - img "UCAL" [ref=f4e99]
+                - generic [ref=f4e101]:
+                  - paragraph [ref=f4e102]: Welcome • UCAL
+                  - heading "Ready to Scan" [level=1] [ref=f4e103]
+              - paragraph [ref=f4e104]: Start a new verification session or resume an active one to begin quality assurance checks.
+              - link "⚡ Start New Session" [ref=f4e106] [cursor=pointer]:
+                - /url: /session/new
+            - generic [ref=f4e107]:
+              - heading "Active Sessions" [level=2] [ref=f4e109]
+              - generic [ref=f4e113] [cursor=pointer]:
+                - generic [ref=f4e115]:
+                  - generic [ref=f4e116]:
+                    - generic [ref=f4e117]: D104
+                    - generic [ref=f4e118]: Active
+                  - paragraph [ref=f4e119]: Afternoon
+                - generic [ref=f4e120]:
+                  - generic [ref=f4e121]: "BOM: D104"
+                  - link "▶ RESUME" [ref=f4e122]:
+                    - /url: /session/1114
+    - contentinfo [ref=f4e123]:
+      - generic [ref=f4e124]:
+        - generic [ref=f4e125]:
+          - generic [ref=f4e126]:
+            - generic [ref=f4e127]: Operator Mode
+            - generic [ref=f4e128]: operator1 — operator
+          - generic [ref=f4e129]:
+            - generic [ref=f4e130]: Last Action
+            - time [ref=f4e131]: 5:38:52 PM
+        - generic [ref=f4e132]: BOM Loaded
+  - region "Notifications (F8)":
+    - list

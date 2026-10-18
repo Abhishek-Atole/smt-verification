@@ -83,7 +83,171 @@ export default function ManageApprovers() {
         <ApproverSection title="Lines" category="line" names={lines} onChanged={load} />
         <MachineSection />
       </div>
+
+      {/* Full width: which machines each line runs. Lines and machines are managed
+          separately above; this is the relationship between them, and it is what makes
+          line selection filter the machine list during a changeover. */}
+      <LineMachineSection />
+      <BomLineMachineSection />
     </div>
+  );
+}
+
+interface LineWithMachines {
+  id: number;
+  name: string;
+  machines: { id: number; value: string }[];
+}
+
+// Assign machines to a line. A machine belongs to exactly ONE line, so picking a machine
+// that currently sits on another line MOVES it here — the API re-points the row rather than
+// duplicating it. Lines with no machines fall back to the full machine list during
+// changeover, so leaving a line unconfigured keeps it usable rather than blocking it.
+function LineMachineSection() {
+  const { toast } = useToast();
+  const [lines, setLines] = useState<LineWithMachines[]>([]);
+  const [allMachines, setAllMachines] = useState<{ id: number; value: string }[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busyLine, setBusyLine] = useState<number | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const [linesRes, mastersRes] = await Promise.all([
+        fetch("/api/lines", { credentials: "include" }),
+        fetch("/api/masters", { credentials: "include" }),
+      ]);
+      if (linesRes.ok) {
+        const data = (await linesRes.json()) as { lines?: LineWithMachines[] };
+        setLines(Array.isArray(data.lines) ? data.lines : []);
+      }
+      if (mastersRes.ok) {
+        const data = (await mastersRes.json()) as { machines?: { id: number; value: string }[] };
+        setAllMachines(Array.isArray(data.machines) ? data.machines : []);
+      }
+    } catch (err) {
+      logger.warn("line/machine load failed", err);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const assign = async (lineId: number, machineIds: number[]) => {
+    setBusyLine(lineId);
+    try {
+      const res = await fetch(`/api/lines/${lineId}/machines`, {
+        method: "PUT",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ machineIds }),
+      });
+      if (!res.ok) {
+        const payload = await res.json().catch(() => null);
+        throw new Error(payload?.error ?? "Failed to update the line");
+      }
+      await load();
+    } catch (err) {
+      toast({
+        title: "Update failed",
+        description: err instanceof Error ? err.message : "Failed to update the line",
+        variant: "destructive",
+      });
+    } finally {
+      setBusyLine(null);
+    }
+  };
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-base">Line → Machine</CardTitle>
+        <p className="text-sm text-muted-foreground">
+          Which machines each line runs. Selecting a line on New Changeover then offers only
+          its machines, so one from another line cannot be picked by mistake.
+        </p>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {loading ? (
+          <div className="flex justify-center py-6">
+            <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+          </div>
+        ) : lines.length === 0 ? (
+          <p className="text-sm text-muted-foreground">
+            No lines yet — add them under “Lines” above, then assign their machines here.
+          </p>
+        ) : (
+          lines.map((line) => {
+            const onThisLine = new Set(line.machines.map((m) => m.id));
+            const assignable = allMachines.filter((m) => !onThisLine.has(m.id));
+            return (
+              <div
+                key={line.id}
+                className="flex flex-wrap items-center gap-2 rounded-sm border border-border bg-background px-3 py-2"
+              >
+                <span className="min-w-[10rem] font-bold text-sm">{line.name}</span>
+
+                {line.machines.length === 0 ? (
+                  <span className="text-xs text-muted-foreground italic">
+                    no machines — all machines offered
+                  </span>
+                ) : (
+                  line.machines.map((m) => (
+                    <span
+                      key={m.id}
+                      className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-xs font-mono"
+                    >
+                      {m.value}
+                      <button
+                        type="button"
+                        aria-label={`Remove ${m.value} from ${line.name}`}
+                        className="text-muted-foreground hover:text-destructive"
+                        disabled={busyLine === line.id}
+                        onClick={() =>
+                          assign(
+                            line.id,
+                            line.machines.filter((x) => x.id !== m.id).map((x) => x.id),
+                          )
+                        }
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))
+                )}
+
+                <select
+                  className="ml-auto h-8 rounded-sm border border-border bg-background px-2 text-xs"
+                  value=""
+                  disabled={busyLine === line.id || assignable.length === 0}
+                  onChange={(e) => {
+                    const id = Number(e.target.value);
+                    if (Number.isInteger(id) && id > 0) {
+                      void assign(line.id, [...line.machines.map((m) => m.id), id]);
+                    }
+                  }}
+                >
+                  <option value="">
+                    {assignable.length === 0 ? "all assigned" : "+ add machine…"}
+                  </option>
+                  {assignable.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.value}
+                    </option>
+                  ))}
+                </select>
+
+                {busyLine === line.id && (
+                  <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
+                )}
+              </div>
+            );
+          })
+        )}
+      </CardContent>
+    </Card>
   );
 }
 
@@ -329,6 +493,183 @@ function MachineSection() {
               ))}
             </TableBody>
           </Table>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+
+interface BomAssignmentRow {
+  id: number;
+  name: string;
+  lineId: number | null;
+  machineId: number | null;
+}
+
+// Tag an EXISTING BOM with the line and machine it runs on.
+//
+// Creation can tag a BOM, but the client already holds BOMs from before that existed and
+// they could never be tagged — which left the changeover's line/machine filter with almost
+// nothing to filter. This is that missing half.
+//
+// Writes go to PATCH /api/bom/:id/assignment, which is deliberately role-guarded rather
+// than step-up: the line and machine are planning data, not BOM content, and the same
+// class of change already writes role-only on the line roster and on session creation.
+function BomLineMachineSection() {
+  const { toast } = useToast();
+  const [boms, setBoms] = useState<BomAssignmentRow[]>([]);
+  const [lines, setLines] = useState<{ id: number; name: string; machines: { id: number; value: string }[] }[]>([]);
+  const [draft, setDraft] = useState<Record<number, { lineId: string; machineId: string }>>({});
+  const [busyId, setBusyId] = useState<number | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [showAssigned, setShowAssigned] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const [bomRes, lineRes] = await Promise.all([
+        fetch("/api/bom", { credentials: "include" }),
+        fetch("/api/lines", { credentials: "include" }),
+      ]);
+      if (bomRes.ok) {
+        const data = (await bomRes.json()) as BomAssignmentRow[];
+        setBoms(Array.isArray(data) ? data : []);
+      }
+      if (lineRes.ok) {
+        const data = (await lineRes.json()) as { lines?: typeof lines };
+        setLines(Array.isArray(data.lines) ? data.lines : []);
+      }
+    } catch (err) {
+      logger.warn("BOM assignment load failed", err);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const assign = async (bomId: number) => {
+    const d = draft[bomId] ?? { lineId: "", machineId: "" };
+    if (!d.lineId) {
+      toast({ title: "Pick a line first", variant: "destructive" });
+      return;
+    }
+    setBusyId(bomId);
+    try {
+      const res = await fetch(`/api/bom/${bomId}/assignment`, {
+        method: "PATCH",
+        credentials: "include",
+        headers: { "Content-Type": "application/json", "X-Requested-With": "XMLHttpRequest" },
+        body: JSON.stringify({
+          lineId: Number(d.lineId),
+          machineId: d.machineId ? Number(d.machineId) : null,
+        }),
+      });
+      if (!res.ok) {
+        const payload = await res.json().catch(() => null);
+        throw new Error(payload?.error ?? "Failed to assign");
+      }
+      setDraft((prev) => {
+        const next = { ...prev };
+        delete next[bomId];
+        return next;
+      });
+      await load();
+    } catch (err) {
+      toast({
+        title: "Could not assign",
+        description: err instanceof Error ? err.message : "Failed to assign",
+        variant: "destructive",
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const pending = boms.filter((b) => b.lineId == null);
+  const assigned = boms.filter((b) => b.lineId != null);
+  const shown = showAssigned ? boms : pending;
+  const lineName = (id: number | null) => lines.find((l) => l.id === id)?.name ?? `#${id}`;
+  const machineName = (id: number | null) =>
+    id == null ? "—" : lines.flatMap((l) => l.machines).find((m) => m.id === id)?.value ?? `#${id}`;
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-base">BOM Line &amp; Machine</CardTitle>
+        <p className="text-sm text-muted-foreground">
+          Assign the line and machine each BOM runs on. Untagged BOMs still work — the
+          changeover falls back to picking the line and machine by hand — but only an
+          assigned BOM appears in the filtered selection.
+        </p>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {loading ? (
+          <div className="flex justify-center py-6">
+            <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+          </div>
+        ) : (
+          <>
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold uppercase tracking-wide text-muted-foreground">
+                {pending.length} pending · {assigned.length} assigned
+              </span>
+              <Button variant="outline" size="sm" onClick={() => setShowAssigned((v) => !v)}>
+                {showAssigned ? "Show pending only" : "Show all"}
+              </Button>
+            </div>
+
+            {shown.length === 0 ? (
+              <p className="text-sm text-muted-foreground">Every BOM is assigned.</p>
+            ) : (
+              shown.map((bom) => {
+                const d = draft[bom.id] ?? { lineId: "", machineId: "" };
+                const machinesForLine = lines.find((l) => String(l.id) === d.lineId)?.machines ?? [];
+                return (
+                  <div
+                    key={bom.id}
+                    className="flex flex-wrap items-center gap-2 rounded-sm border border-border bg-background px-3 py-2"
+                  >
+                    <span className="min-w-[10rem] font-bold text-sm">{bom.name}</span>
+                    {bom.lineId != null && (
+                      <span className="text-xs text-muted-foreground">
+                        {lineName(bom.lineId)} · {machineName(bom.machineId)}
+                      </span>
+                    )}
+                    <select
+                      className="ml-auto h-8 rounded-sm border border-border bg-background px-2 text-xs"
+                      value={d.lineId}
+                      disabled={busyId === bom.id}
+                      onChange={(e) => setDraft((prev) => ({ ...prev, [bom.id]: { lineId: e.target.value, machineId: "" } }))}
+                    >
+                      <option value="">— pick line —</option>
+                      {lines.map((l) => (
+                        <option key={l.id} value={l.id}>{l.name}</option>
+                      ))}
+                    </select>
+                    <select
+                      className="h-8 rounded-sm border border-border bg-background px-2 text-xs"
+                      value={d.machineId}
+                      disabled={busyId === bom.id || !d.lineId || machinesForLine.length === 0}
+                      onChange={(e) => setDraft((prev) => ({ ...prev, [bom.id]: { lineId: d.lineId, machineId: e.target.value } }))}
+                    >
+                      <option value="">
+                        {!d.lineId ? "pick line first" : machinesForLine.length === 0 ? "no machines" : "— machine —"}
+                      </option>
+                      {machinesForLine.map((m) => (
+                        <option key={m.id} value={m.id}>{m.value}</option>
+                      ))}
+                    </select>
+                    <Button size="sm" disabled={busyId === bom.id || !d.lineId} onClick={() => void assign(bom.id)}>
+                      {busyId === bom.id ? <Loader2 className="h-4 w-4 animate-spin" /> : "Assign"}
+                    </Button>
+                  </div>
+                );
+              })
+            )}
+          </>
         )}
       </CardContent>
     </Card>

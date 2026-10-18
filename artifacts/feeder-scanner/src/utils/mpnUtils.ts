@@ -1,3 +1,5 @@
+import { internalPartNumberCandidates } from "./scanMatch";
+
 export type MpnCandidate = {
   value: string;
   label: string;
@@ -37,24 +39,25 @@ export function buildCandidates(bomItem: any): MpnCandidate[] {
     }
   }
 
-  const ipn = normalizeMpn(bomItem.internalPartNumber ?? bomItem.internal_part_number);
+  // Exactly the candidates the server will accept — whole value, each whitespace token, and each
+  // token with its edge "/" trimmed (internalPartNumberCandidates in utils/scanMatch).
+  //
+  // This used to split on `/[\s/]+/`, which offered `INTBUZ`, `R1.1` and `R&D` as valid scans of
+  // `INTBUZ/R&D/R1.1 /T-206506` while every server path except one refused them: the screen promised
+  // what the server would not honour. The two agree now, and the fragments are gone — a token is
+  // never split further, so a revision number can no longer be offered as a scan.
+  //
+  // Filtered through normalizeMpn to keep the existing N/A / "-" / NONE placeholder guard, which
+  // internalPartNumberCandidates deliberately does not do (the server has never filtered here, and
+  // quietly adding a filter would change what the two sides accept).
+  const ipnCandidates = internalPartNumberCandidates(
+    bomItem.internalPartNumber ?? bomItem.internal_part_number
+  ).filter((candidate) => normalizeMpn(candidate) !== "");
 
-  if (ipn) {
-    // Accept the full normalized internalPartNumber string as a candidate
-    // (in addition to the individual tokens) so that scanning the entire
-    // multi-word value matches without false "MPN Mismatch" errors.
-    if (!candidates.some((c) => c.value === ipn)) {
-      candidates.push({ value: ipn, label: "Internal ID", make: "", isPrimary: false });
+  for (const candidate of ipnCandidates) {
+    if (!candidates.some((c) => c.value === candidate)) {
+      candidates.push({ value: candidate, label: "Internal ID", make: "", isPrimary: false });
     }
-    ipn
-      .split(/[\s/]+/)
-      .map((token) => token.trim().toUpperCase())
-      .filter(Boolean)
-      .forEach((token) => {
-        if (!candidates.some((c) => c.value === token)) {
-          candidates.push({ value: token, label: "Internal ID", make: "", isPrimary: false });
-        }
-      });
   }
 
   return candidates;

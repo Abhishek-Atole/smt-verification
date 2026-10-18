@@ -10,7 +10,11 @@ if (testDatabaseUrl) {
   process.env.DATABASE_URL = testDatabaseUrl;
 }
 
-process.env.JWT_SECRET ??= "integration-test-secret";
+// Must be >= 32 chars. At 23 the guards rejected every token it produced, so every authed
+// request in this file 401ed — and since `??=` only assigns when the var is unset, whichever
+// file ran FIRST in a worker decided the secret for the rest of that worker. That made the
+// failure order-dependent rather than deterministic. Matches the other integration files.
+process.env.JWT_SECRET ??= "integration-test-secret-0123456789";
 process.env.ALLOWED_ORIGINS ??= "http://localhost:5173";
 
 const runIntegration = Boolean(process.env.DATABASE_URL_TEST);

@@ -1,4 +1,5 @@
 import { createRoot } from "react-dom/client";
+import { getInstallId } from "./activation/installId";
 import { setBaseUrl } from "@workspace/api-client-react";
 import App from "./App";
 import "./index.css";
@@ -24,6 +25,11 @@ const originalFetch = window.fetch.bind(window);
 window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
   const headers = new Headers(init?.headers);
   if (!headers.has("X-Requested-With")) headers.set("X-Requested-With", "XMLHttpRequest");
+  // The server-side activation gate needs to know WHICH install is calling. Set here rather than in
+  // each caller for the same reason as the header above: there are ~113 raw fetch() calls across 32
+  // files, and a gate that only some requests carry is a gate that can be bypassed by calling the
+  // others. getInstallId() is the real per-browser UUID, not getMachineId()'s browser constant.
+  if (!headers.has("x-install-id")) headers.set("x-install-id", getInstallId());
   const response = await originalFetch(input, { ...init, headers });
 
   if (response.status === 401) {

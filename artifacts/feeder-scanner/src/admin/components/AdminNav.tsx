@@ -14,6 +14,7 @@ const NAV_ITEMS = [
   { path: "notifications", label: "Notifications", icon: "\u25C9" },
   { path: "labels", label: "Print Labels", icon: "\u25C9" },
   { path: "reports", label: "Report Output", icon: "\u25C9" },
+  { path: "verification-settings", label: "200% QA Verification", icon: "\u25C9" },
   { path: "license", label: "License", icon: "\u25C9" },
 ];
 

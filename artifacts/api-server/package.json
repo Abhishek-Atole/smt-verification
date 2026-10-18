@@ -12,7 +12,8 @@
     "test:unit": "vitest run",
     "test:coverage": "vitest run --coverage --coverage.reporter=text",
     "test:integration": "vitest run src/__tests__/integration",
-    "seed:users": "tsx scripts/seed-users.ts"
+    "seed:users": "tsx scripts/seed-users.ts",
+    "backfill:bom-snapshots": "tsx scripts/backfill-bom-snapshots.ts"
   },
   "dependencies": {
     "@types/compression": "^1.8.1",
@@ -37,6 +38,7 @@
     "pino": "^9",
     "pino-http": "^10",
     "qrcode": "^1.5.4",
+    "sharp": "^0.35.4",
     "zod": "catalog:"
   },
   "devDependencies": {

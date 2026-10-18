@@ -77,7 +77,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [activeSession, setActiveSession] = useState<ActiveSession | null>(null);
   const [loading, setLoading] = useState(true);
 
-  const loadActiveSession = async () => {
+  // `silent` is for the periodic refresh below. Without it this set `loading` true every 10
+  // seconds, and every consumer falls back to its loading state when it does — the app shell and
+  // the whole splicing workflow were replaced by a "Loading…" card on a timer, which reads as the
+  // page reloading itself every few seconds. The poll still updates `activeSession`; it just stops
+  // claiming the session is unknown while it does.
+  const loadActiveSession = async ({ silent = false }: { silent?: boolean } = {}) => {
     if (authLoading) {
       return;
     }
@@ -88,7 +93,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       return;
     }
 
-    setLoading(true);
+    if (!silent) setLoading(true);
     try {
       const response = await fetch("/api/verification/sessions/active", {
         credentials: "include",
@@ -114,10 +119,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     void loadActiveSession();
   }, [user, authLoading, location]);
 
-  // Periodic refresh every 10 seconds to catch active sessions
+  // Periodic refresh every 10 seconds to catch active sessions. Silent: this runs on a timer, so
+  // it must never put the screen back into a loading state.
   useEffect(() => {
     const interval = setInterval(() => {
-      void loadActiveSession();
+      void loadActiveSession({ silent: true });
     }, 10000);
     return () => clearInterval(interval);
   }, [authLoading, user]);

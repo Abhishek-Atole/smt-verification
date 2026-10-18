@@ -11,6 +11,8 @@ import router from "./routes";
 import { logger } from "./lib/logger";
 import { validateEnv } from "./lib/validateEnv";
 import { requireXmlHttpRequest } from "./middleware/csrf";
+import { requireApiAuth } from "./middleware/auth";
+import { activationGate } from "./middleware/activationGate";
 import { scanLimiter, overrideLimiter } from "./middleware/rateLimiters";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
@@ -181,6 +183,13 @@ app.use((req, res, next) => {
   next();
 });
 
+// A whole BOM sheet is POSTed as one JSON array (or a `csv` string). A 300-row
+// program is ~150 KB, so the 10 KB cap below rejected it before the import
+// route ever ran. These are mounted AHEAD of the global parser and scoped to
+// that one path: body-parser leaves an already-parsed body alone, so every
+// other route keeps the tight limit.
+app.use("/api/bom/:bomId/import", express.json({ limit: "5mb" }));
+app.use("/api/bom/:bomId/import", express.urlencoded({ extended: true, limit: "5mb" }));
 app.use(express.json({ limit: "10kb" }));
 app.use(express.urlencoded({ extended: true, limit: "10kb" }));
 
@@ -239,6 +248,25 @@ app.use((req, res, next): void => {
 });
 
 app.use("/api/admin", adminRouter);
+
+// 2d sweep — FAIL-CLOSED BY DEFAULT. Until now there was no global auth on `/api/`: authority was
+// decided route by route through three different mechanisms (requireRole, a router-level
+// `router.use(attachActor)`, or an inline check), so whether a new route was protected depended on
+// whoever wrote it remembering. An audit of "which routes are open" could only be answered by
+// reading all 243 of them, and three attempts at doing that by hand gave three different answers.
+//
+// This flips the default: a session is required unless the path is explicitly listed as public.
+// `/api/admin` is skipped because adminRouter authenticates with its own token scheme, and the
+// public list is deliberately tiny — login/refresh must work logged out, and health/timestamp are
+// infrastructure probes.
+//
+// `attachActor` is the enforcement: it 401s when there is no valid session.
+// Server-side licence gate. AFTER deviceGuard: device identity is decided first, then whether this
+// install is licensed. Mounted before the routers so no handler runs for a refused install.
+app.use("/api", activationGate);
+
+app.use("/api", requireApiAuth);
+
 app.use("/api", router);
 
 // Serve the built renderer (LAN / single-server mode). The Express server
@@ -293,8 +321,25 @@ app.use(
     next: express.NextFunction,
   ) => {
     res.setHeader("Content-Security-Policy", cspDirectives);
-    logger.error({ err }, "Unhandled error");
-    res.status(500).json({ error: "Internal Server Error" });
+    // body-parser reports its own rejections with a real status (413 when the
+    // body is over the limit, 400 for malformed JSON). Answering a flat 500 to
+    // those turned "your import is too big" into "Internal Server Error" —
+    // which is exactly what a >30-row BOM import looked like. Honour it.
+    const raw = Number(err?.status ?? err?.statusCode);
+    const status = raw >= 400 && raw <= 599 ? raw : 500;
+    if (status === 500) {
+      logger.error({ err }, "Unhandled error");
+      res.status(500).json({ error: "Internal Server Error" });
+      return;
+    }
+    const message =
+      err?.type === "entity.too.large"
+        ? "Request body is too large"
+        : err?.type === "entity.parse.failed"
+          ? "Malformed JSON in request body"
+          : "Request rejected";
+    logger.warn({ err, path: req.path, status }, "Request rejected before reaching a route");
+    res.status(status).json({ error: message });
   },
 );
 

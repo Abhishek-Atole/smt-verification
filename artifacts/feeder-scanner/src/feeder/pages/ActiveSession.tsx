@@ -18,6 +18,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { AlternateSelector } from "@/components/alternate-selector";
 import { ModeToggle } from "@/components/ModeToggle";
 import { HandoverModal } from "@/feeder/HandoverModal";
+import { DeviationModal } from "@/feeder/DeviationModal";
 import { useNotification } from "@/hooks/use-notification";
 import { useNotification as useToastNotification } from "@/components/NotificationSystem";
 import { useScanner } from "@/hooks/useScanner";
@@ -42,7 +43,9 @@ import { useNotificationStore } from "@/store/useNotificationStore";
 import type { FeederScan, SplicingRecord } from "@/types";
 import { AppLogo } from "@/components/AppLogo";
 import { buildCandidates, normalizeMpn } from "@/utils/mpnUtils";
+import { matchesBomValue } from "@/utils/scanMatch";
 import { compareBomOrder, pickNextLegacyFeeder } from "@/utils/bomOrder";
+import { normalizeFeederNumber, sameFeederNumber } from "@/utils/feederNumber";
 import { logger } from "@/lib/logger";
 import { ACCEPT_TOKEN, isAcceptToken } from "@/lib/accept-token";
 import { registerScanResult, resetStrikes, signalError, signalSuccess } from "@/utils/indication";
@@ -206,8 +209,18 @@ export default function SessionActive() {
       // the moment QA confirms — for loading (status → qa_confirmed, auto-redirect
       // to splicing) and for splicing (status → completed, auto-redirect to report).
       refetchInterval: (query) => {
-        const s = String((query.state.data as { status?: string } | undefined)?.status ?? "");
-        return s === "pending_qa" || s === "qa_in_review" || s === "splicing_pending_qa" ? 5000 : false;
+        const d = query.state.data as
+          | { status?: string; handoverGivenAway?: { status?: string } | null }
+          | undefined;
+        const s = String(d?.status ?? "");
+        if (s === "pending_qa" || s === "qa_in_review" || s === "splicing_pending_qa") return 5000;
+        // A handover this login is waiting on. The giver goes read-only the moment they hand
+        // over, and a REJECTION restores their write access server-side — but with no polling
+        // the screen kept showing the read-only banner and disabled controls until a reload,
+        // so the operator had no way to tell the rejection had landed. Poll only while it is
+        // pending: accepted is terminal for the giver, and rejection drops the field entirely.
+        if (d?.handoverGivenAway?.status === "pending") return 5000;
+        return false;
       },
       // Keep polling even while the operator's tab is backgrounded, so QA's
       // confirmation is observed and the auto-redirect fires without the operator
@@ -220,6 +233,13 @@ export default function SessionActive() {
   // in the feeder step, but any scanned MPN is accepted — no BOM part match.
   const bomVerificationSkipped =
     (session as { bomVerificationSkipped?: boolean } | undefined)?.bomVerificationSkipped === true;
+  // Set once this login hands the changeover over: the write routes answer 409 from then on
+  // (server-enforced, so another tab can't get around it). The UI mirrors that so the
+  // operator understands why, instead of scanning into an error.
+  const handoverGivenAway =
+    (session as
+      | { handoverGivenAway?: { toName: string | null; status: "pending" | "accepted" } | null }
+      | undefined)?.handoverGivenAway ?? null;
   // Free Scan Mode: no BOM attached (stored as NULL in the DB). Every scan is
   // captured with no validation. Keyed off the absence of a bomId — not `=== 0`,
   // which never matches the NULL the backend actually stores.
@@ -297,6 +317,70 @@ export default function SessionActive() {
     },
     enabled: isValidSessionId,
   });
+
+  // Deviations raised on this changeover. The session detail response does not carry them, so
+  // this is its own fetch. It drives the "deviation raised" marking on the feeder rows, and the
+  // modal invalidates it on success so the marking appears without a reload.
+  const { data: deviationList, refetch: refetchDeviations } = useQuery({
+    queryKey: ["session-deviations", sessionId],
+    queryFn: async () => {
+      const response = await fetch(`/api/sessions/${sessionId}/deviations`, {
+        credentials: "include",
+      });
+      if (!response.ok) throw new Error("Failed to load deviations");
+      return (await response.json()) as {
+        deviations: Array<{
+          id: string;
+          feederNumber: string;
+          standardComponent: string | null;
+          deviationComponent: string;
+          reason: string;
+          remarks: string | null;
+          referenceNumber: string | null;
+          qaStatus: string;
+          raisedByName: string | null;
+        }>;
+      };
+    },
+    enabled: isValidSessionId,
+    // QA approves in their own browser. Without this the feeder rows kept saying "pending" after
+    // the decision had landed, and the operator had no way to tell short of a reload. 15s is the
+    // interval the notification bell already uses on every screen — same cost, one small query.
+    refetchInterval: 15_000,
+  });
+
+  // Keyed the same way every other feeder comparison is, so a deviation raised against
+  // "ysmf-135" still marks the row the BOM writes as "YSMF135".
+  const deviationsByFeeder = useMemo(() => {
+    const byFeeder = new Map<string, NonNullable<typeof deviationList>["deviations"][number]>();
+    for (const d of deviationList?.deviations ?? []) {
+      byFeeder.set(normalizeFeederNumber(d.feederNumber), d);
+    }
+    return byFeeder;
+  }, [deviationList]);
+
+  // QA decides in their own browser, so the cached list can be minutes stale by the time the
+  // operator scans the part again. Refetched at the moment of a mismatch — the only moment the
+  // answer matters — rather than polled, which would keep the scanner waiting on every scan.
+  //
+  // APPROVED only. A pending deviation must not carry a part (the changeover's closure gate
+  // depends on it still being undecided), and a rejected one must not either — that is the
+  // whole point of the decision.
+  const findApprovedDeviationFor = useCallback(
+    async (scanned: string, feeder: string) => {
+      const fresh = await refetchDeviations();
+      const feederKey = normalizeFeederNumber(feeder);
+      return (
+        (fresh.data?.deviations ?? []).find(
+          (d) =>
+            d.qaStatus === "approved" &&
+            normalizeFeederNumber(d.feederNumber) === feederKey &&
+            normalizeMpn(d.deviationComponent) === normalizeMpn(scanned),
+        ) ?? null
+      );
+    },
+    [refetchDeviations],
+  );
 
   const scanFeeder = useScanFeeder();
   const updateSession = useUpdateSession();
@@ -433,6 +517,21 @@ export default function SessionActive() {
   const lastNotifiedRef = useRef<string>("");
   const wasAllRequiredVerifiedRef = useRef(false);
   const [showHandoverModal, setShowHandoverModal] = useState(false);
+  // Set when a scan does not match the BOM; drives the deviation dialog.
+  const [deviationDraft, setDeviationDraft] = useState<{
+    feederNumber: string;
+    standardComponent: string;
+    deviationComponent: string;
+  } | null>(null);
+  // The last scan that did not match the BOM. RECORDED, not acted on: a mismatch is not
+  // automatically a substitution — the operator may simply have the wrong reel — and this
+  // used to open the deviation form on every wrong scan. The "Raise Deviation" button
+  // pre-fills from it if the operator decides a substitution is what is actually happening.
+  const [lastMismatch, setLastMismatch] = useState<{
+    feederNumber: string;
+    standardComponent: string;
+    deviationComponent: string;
+  } | null>(null);
 
   const scanLogRows = scanLog?.scans ?? [];
 
@@ -464,7 +563,6 @@ export default function SessionActive() {
   const upsertVerifiedFeeder = useVerificationStore((state) => state.upsertVerifiedFeeder);
   const verificationBomEntries = useVerificationStore((state) => state.bomEntries);
   const scannedFeeders = useVerificationStore((state) => state.scannedFeeders);
-  const verificationScans = useMemo(() => Array.from(scannedFeeders.values()), [scannedFeeders]);
   const verificationProgress = useMemo(() => {
     // After QA confirmation, loading verification is already complete — enable
     // splicing. Stays true through the splicing phase (active_splicing /
@@ -604,6 +702,17 @@ export default function SessionActive() {
 
     if (verificationLocked) {
       logger.debug('[BLOCKED] verificationLocked is true');
+      return;
+    }
+
+    // Guarded here rather than at each input: auto-scan, Enter and the form submit all
+    // funnel through this one handler, and the server rejects the write anyway.
+    if (handoverGivenAway) {
+      showErrorAlert(
+        `You handed this changeover over to ${handoverGivenAway.toName ?? "another operator"} — it is read-only for you now.`,
+        "high",
+      );
+      clearScanInput();
       return;
     }
 
@@ -818,6 +927,31 @@ export default function SessionActive() {
         const match = candidates.find((candidate) => candidate.value === normalizedScanned);
 
         if (!match) {
+          // Before refusing it: is this the component QA approved a deviation for, on this
+          // changeover and this feeder? Then it is the expected part here, and refusing it would
+          // make the approval decorative — the operator would have to scan the BOM part anyway.
+          const approved = await findApprovedDeviationFor(
+            normalizedScanned,
+            lockedFeeder?.feederNumber ?? pendingFeeder,
+          );
+          if (approved) {
+            setInternalIdType("mpn");
+            showWarningAlert(
+              `⚠ Accepted under approved deviation — ${approved.deviationComponent} on feeder ${approved.feederNumber} (${approved.reason})`,
+              "medium",
+            );
+            resetStrikes(normalizedScanned);
+            setInternalIdInput(normalizedScanned);
+            setCaseConverted(caseConverted || rawScanned !== normalizedScanned);
+            clearScanInput();
+            const devDuration = feederScanTime ? Date.now() - feederScanTime : undefined;
+            setPendingMpnScan(normalizedScanned);
+            setPendingScanDuration(devDuration);
+            setScanStep("lot");
+            focusNextFrame(inputRef);
+            return;
+          }
+
           const expectedDisplay = candidates.map((candidate) => candidate.value).join(" | ");
           showErrorAlert(
             `MPN Mismatch for Feeder ${lockedFeeder?.feederNumber ?? pendingFeeder}. Expected: ${expectedDisplay}`,
@@ -828,6 +962,16 @@ export default function SessionActive() {
             false,
             `Component "${normalizedScanned}" rejected 3 times on feeder ${lockedFeeder?.feederNumber ?? pendingFeeder}. Verify the part or call a supervisor.`,
           );
+          // Offer the controlled alternative to a bare rejection, but do NOT open the form:
+          // the operator is stood at the feeder with the part in hand, which is the only
+          // moment the reason for a substitution is worth capturing — and also the moment
+          // they can tell a substitution from a plain wrong reel. Record what was seen so
+          // "Raise Deviation" can pre-fill from it, and leave the decision to them.
+          setLastMismatch({
+            feederNumber: lockedFeeder?.feederNumber ?? pendingFeeder,
+            standardComponent: expectedDisplay,
+            deviationComponent: normalizedScanned,
+          });
           clearScanInput();
           return;
         }
@@ -910,6 +1054,7 @@ export default function SessionActive() {
     verificationMode,
     legacyMode,
     bomVerificationSkipped,
+    handoverGivenAway,
     // State setters
     setVerificationInProgress,
     setScanStep,
@@ -965,7 +1110,7 @@ export default function SessionActive() {
     },
     delayMs: 300,
     minLength: 3,
-    enabled: session?.status === "active" && activeTab === "loading" && scanStep !== "lot" && !showClosureDialog && !showHandoverModal,
+    enabled: session?.status === "active" && activeTab === "loading" && scanStep !== "lot" && !showClosureDialog && !showHandoverModal && !handoverGivenAway,
   });
 
   const feederInputRef = inputRef;
@@ -1041,7 +1186,7 @@ export default function SessionActive() {
     const normalizedValue = scannedValue.trim().toUpperCase();
     const matchedAlternative =
       bomEntry?.alternatives.find(
-        (alt) => alt.mpn.toUpperCase() === normalizedValue || alt.partId.toUpperCase() === normalizedValue,
+        (alt) => matchesBomValue(scannedValue, alt.mpn) || matchesBomValue(scannedValue, alt.partId),
       ) || {
         mpn: normalizedValue || (sourcePartNumber || feederId).trim().toUpperCase(),
         partId: normalizedValue || feederId,
@@ -1127,6 +1272,17 @@ export default function SessionActive() {
   // Free Scan Mode: commit the captured Feeder + MPN + Lot with no validation.
   // The backend (bomId = null) auto-accepts and still rejects duplicate feeders.
   const handleFreeScanAccept = async () => {
+    // The free-scan path does NOT funnel through handleScanBarcode, so it needs its own copy
+    // of that guard — otherwise a giver can still capture against a changeover the server has
+    // already made read-only for them, and only finds out when the write is rejected.
+    if (handoverGivenAway) {
+      showErrorAlert(
+        `You handed this changeover over to ${handoverGivenAway.toName ?? "another operator"} — it is read-only for you now.`,
+        "high",
+      );
+      return;
+    }
+
     const feeder = freeFeeder.trim();
     if (!feeder || freeInFlightRef.current) return;
 
@@ -1397,6 +1553,18 @@ export default function SessionActive() {
   const totalRequiredFeeders = verificationProgress.totalRequired;
   const allRequiredFeedersVerified = verificationProgress.isComplete;
 
+  // The loading interlock. END closes the changeover, so it stays inert until every
+  // required feeder is verified — otherwise an unfinished load is recorded as
+  // finished and its missing count is frozen into the report. Same signal, and the
+  // same disabled/opacity/tooltip treatment, as the SPLICING tab, so the two cannot
+  // disagree. Cancel remains the way out while END is locked.
+  //
+  // Free Scan Mode is exempt: it has no BOM, so `totalRequired` stays 0 and
+  // `isComplete` is false for ever — gating it would leave the operator with no way
+  // to finish, and the session's work stranded.
+  const canEndSession = allRequiredFeedersVerified || isFreeScan;
+  const feedersRemaining = Math.max(0, totalRequiredFeeders - requiredFeedsVerifiedCount);
+
   useEffect(() => {
     const s = String(session?.status);
     if (
@@ -1489,10 +1657,14 @@ export default function SessionActive() {
     }
   });
   
-  const okScans = verificationScans;
-
-  const uniqueOkScans = new Set(okScans.map((s) => s.feederId)).size;
-  const totalBomItems = bomDetail?.items.length || 0;
+  // Counted in FEEDERS, not BOM rows. A feeder can span several rows (multiple
+  // reference designators, or a primary plus alternates), so a row-based
+  // denominator can never reach 100% on such a BOM — and "END unlocks at 100%"
+  // would be unreachable. These are the same two numbers the END interlock and
+  // the SPLICING tab read, so the bar cannot disagree with what END does: when it
+  // reads 100%, the gate is open.
+  const bomProgressTotal = totalRequiredFeeders;
+  const bomProgressPercent = bomProgressTotal > 0 ? Math.round((requiredFeedsVerifiedCount / bomProgressTotal) * 100) : 0;
 
   const handleResetSessionState = async () => {
     // Call backend to delete scan records from database
@@ -1560,11 +1732,13 @@ export default function SessionActive() {
 
   const feederStatusMap: Record<string, "ok" | "reject" | "pending"> = {};
   bomDetail?.items.forEach((item) => {
-    const okScan = session.scans.find((s) => s.feederNumber === item.feederNumber && s.status === "ok");
+    // Formatting-insensitive: a BOM item written "FL32" and a scan recorded as "FL-32" are the
+    // same slot. Strict equality here left the row reading "pending" for ever after a BOM edit.
+    const okScan = session.scans.find((s) => sameFeederNumber(s.feederNumber, item.feederNumber) && s.status === "ok");
     if (okScan) {
       feederStatusMap[item.feederNumber] = "ok";
     } else {
-      const rejectScan = session.scans.find((s) => s.feederNumber === item.feederNumber && s.status === "reject");
+      const rejectScan = session.scans.find((s) => sameFeederNumber(s.feederNumber, item.feederNumber) && s.status === "reject");
       feederStatusMap[item.feederNumber] = rejectScan ? "reject" : "pending";
     }
   });
@@ -1711,8 +1885,19 @@ export default function SessionActive() {
                 >
                   UNLOCK
                 </Button>
-                <Button variant="destructive" className="font-bold tracking-widest text-xs sm:text-sm py-1 sm:py-2 px-2 sm:px-4 h-auto" onClick={handleEndSession}>
+                <Button
+                  variant="destructive"
+                  className={`font-bold tracking-widest text-xs sm:text-sm py-1 sm:py-2 px-2 sm:px-4 h-auto ${
+                    !canEndSession ? "opacity-50 cursor-not-allowed" : ""
+                  }`}
+                  disabled={!canEndSession}
+                  title={!canEndSession ? "Complete all required feeder verification first" : ""}
+                  onClick={handleEndSession}
+                >
                   END
+                  {!canEndSession && feedersRemaining > 0 && (
+                    <span className="ml-2 text-xs font-medium">({feedersRemaining} remaining)</span>
+                  )}
                 </Button>
                 <Button
                   variant="outline"
@@ -1720,6 +1905,10 @@ export default function SessionActive() {
                   onClick={handleCancelSession}
                 >
                   <X className="w-3 h-3 sm:w-4 sm:h-4" />
+                  {/* While END is locked this is the only way out, so it stops being
+                      icon-only: an operator looking at a dead END needs to see what
+                      they can actually press. */}
+                  {!canEndSession && <span className="ml-2">CANCEL</span>}
                 </Button>
               </div>
             ) : isSpliceEligible ? (
@@ -1832,6 +2021,7 @@ export default function SessionActive() {
                           placeholder="SCAN FEEDER"
                           autoComplete="off"
                           autoFocus
+                          disabled={!!handoverGivenAway}
                           className="text-center text-xl lg:text-2xl h-12 lg:h-14 font-mono tracking-widest"
                         />
                       </div>
@@ -1844,6 +2034,7 @@ export default function SessionActive() {
                           onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); freeLotRef.current?.focus(); } }}
                           placeholder="SCAN MPN / ID"
                           autoComplete="off"
+                          disabled={!!handoverGivenAway}
                           className="text-center text-xl lg:text-2xl h-12 lg:h-14 font-mono tracking-widest"
                         />
                       </div>
@@ -1856,6 +2047,7 @@ export default function SessionActive() {
                           onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void handleFreeScanAccept(); } }}
                           placeholder="SCAN LOT (ENTER = ACCEPT)"
                           autoComplete="off"
+                          disabled={!!handoverGivenAway}
                           className="text-center text-xl lg:text-2xl h-12 lg:h-14 font-mono tracking-widest"
                         />
                       </div>
@@ -1864,7 +2056,7 @@ export default function SessionActive() {
                     <Button
                       className="w-full h-12 font-black tracking-widest"
                       onClick={() => handleFreeScanAccept()}
-                      disabled={!freeFeeder.trim() || freeSubmitting}
+                      disabled={!freeFeeder.trim() || freeSubmitting || !!handoverGivenAway}
                     >
                       {freeSubmitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                       ✓ ACCEPT & RECORD
@@ -1977,6 +2169,25 @@ export default function SessionActive() {
 
               {/* SCAN MODE - Primary Section */}
               <div className="bg-card border-2 border-primary/50 p-2 sm:p-4 lg:p-8 rounded-xl shadow-[0_0_20px_rgba(var(--primary),0.1)]">
+                {handoverGivenAway && (
+                  <div
+                    role="alert"
+                    className="mb-3 rounded-lg border-2 border-amber-400 bg-amber-50 dark:bg-amber-950/40 p-3 sm:p-4"
+                  >
+                    <div className="font-bold text-amber-900 dark:text-amber-200">
+                      ⇄ HANDED OVER — READ ONLY
+                    </div>
+                    <div className="mt-1 text-sm text-amber-800 dark:text-amber-300">
+                      You gave this changeover to{" "}
+                      <span className="font-bold">{handoverGivenAway.toName ?? "another operator"}</span>
+                      {handoverGivenAway.status === "pending" ? (
+                        <> and they have not accepted yet. You can watch progress here, but you cannot scan until they accept or reject it.</>
+                      ) : (
+                        <> and they have accepted it. It is theirs to run now — you can still view everything here.</>
+                      )}
+                    </div>
+                  </div>
+                )}
                 <form onSubmit={handleScanSubmit} className="flex flex-col items-center gap-2 sm:gap-3 lg:gap-6">
                   <Label className="text-xs sm:text-sm lg:text-lg xl:text-xl tracking-widest text-primary flex items-center gap-1 sm:gap-2 font-black uppercase text-center line-clamp-2">
                     <ScanLine className="w-3 h-3 sm:w-4 sm:h-4 lg:w-5 lg:h-5 xl:w-6 xl:h-6 flex-shrink-0" />
@@ -2028,6 +2239,7 @@ export default function SessionActive() {
                         className="flex-1 text-center text-2xl sm:text-3xl lg:text-4xl xl:text-5xl h-14 sm:h-16 lg:h-20 xl:h-24 font-mono tracking-[0.15em] sm:tracking-[0.2em] bg-background border-2 border-border focus-visible:border-primary rounded-lg shadow-inner text-xs sm:text-sm"
                         placeholder={needsAlternateSelection ? "Press ENTER..." : legacyMode ? (scanStep === "lot" ? "SCAN LOT CODE (ENTER=SKIP)" : "SCAN MPN/ID") : (scanStep === "feeder" ? "SCAN FEEDER..." : scanStep === "spool" ? (verificationMode === "AUTO" ? "SCAN MPN/ID" : "SCAN MPN/ID...") : "SCAN LOT CODE (ENTER=SKIP)")}
                         autoComplete="off"
+                        disabled={!!handoverGivenAway}
                       />
                     )}
                     {scanStep === "lot" && !needsAlternateSelection && !pendingVerification && (
@@ -2040,11 +2252,44 @@ export default function SessionActive() {
                         Skip
                       </Button>
                     )}
+
+                    {/* Declaring a substitution is the operator's call, not the scanner's — a
+                        mismatch no longer opens this form on its own. Appears once a feeder is in
+                        hand (scanned, or the one a mismatch was refused on) so it pre-fills from
+                        something real and does not crowd the scan input the rest of the time. */}
+                    {(pendingFeeder || lastMismatch) && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        title="Declare a component substitution for the current feeder"
+                        className="shrink-0 h-10 sm:h-12 lg:h-14 px-3 sm:px-4 font-bold border-amber-500 text-amber-700 hover:bg-amber-50 dark:text-amber-300 dark:hover:bg-amber-950/30"
+                        disabled={!!handoverGivenAway}
+                        onClick={() =>
+                          setDeviationDraft({
+                            feederNumber: lastMismatch?.feederNumber || pendingFeeder || "",
+                            standardComponent: lastMismatch?.standardComponent || "",
+                            deviationComponent: lastMismatch?.deviationComponent || scanInput.trim(),
+                          })
+                        }
+                      >
+                        Raise Deviation
+                      </Button>
+                    )}
                   </div>
                   {scanStep === "spool" && !needsAlternateSelection && !pendingVerification && (
                     <div className="w-full space-y-1 sm:space-y-2">
-                      <div className="bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 p-1.5 sm:p-2 lg:p-3 rounded text-center">
-                        <p className="text-xs sm:text-sm text-muted-foreground line-clamp-2">Feeder <strong className="text-foreground font-mono">{pendingFeeder}</strong> selected</p>
+                      <div className="bg-slate-50 dark:bg-slate-900 border border-primary/40 p-2 sm:p-3 lg:p-4 rounded text-center">
+                        {/* The feeder number is the one thing the operator must confirm from a
+                            distance, so it carries the size — matching the PASS/FAIL banner
+                            below. The "selected" caption stays small: it is scaffolding, not
+                            the datum being read. Shown at both the MPN and LOT steps. */}
+                        <p className="text-xs sm:text-sm text-muted-foreground line-clamp-2">
+                          Feeder{" "}
+                          <strong className="block font-mono font-black text-foreground text-2xl sm:text-3xl lg:text-4xl tracking-wider mt-1">
+                            {pendingFeeder}
+                          </strong>
+                          selected
+                        </p>
                       </div>
                       
                       <div className="bg-blue-50 dark:bg-blue-900/30 border border-blue-300 dark:border-blue-700 p-2 sm:p-3 rounded-lg">
@@ -2063,8 +2308,18 @@ export default function SessionActive() {
                   )}
                   {scanStep === "lot" && !needsAlternateSelection && !pendingVerification && (
                     <div className="w-full space-y-1 sm:space-y-2">
-                      <div className="bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 p-1.5 sm:p-2 lg:p-3 rounded text-center">
-                        <p className="text-xs sm:text-sm text-muted-foreground line-clamp-2">Feeder <strong className="text-foreground font-mono">{pendingFeeder}</strong> selected</p>
+                      <div className="bg-slate-50 dark:bg-slate-900 border border-primary/40 p-2 sm:p-3 lg:p-4 rounded text-center">
+                        {/* The feeder number is the one thing the operator must confirm from a
+                            distance, so it carries the size — matching the PASS/FAIL banner
+                            below. The "selected" caption stays small: it is scaffolding, not
+                            the datum being read. Shown at both the MPN and LOT steps. */}
+                        <p className="text-xs sm:text-sm text-muted-foreground line-clamp-2">
+                          Feeder{" "}
+                          <strong className="block font-mono font-black text-foreground text-2xl sm:text-3xl lg:text-4xl tracking-wider mt-1">
+                            {pendingFeeder}
+                          </strong>
+                          selected
+                        </p>
                       </div>
 
                       <div className="bg-blue-50 dark:bg-blue-900/30 border border-blue-300 dark:border-blue-700 p-2 sm:p-3 rounded-lg">
@@ -2261,10 +2516,32 @@ export default function SessionActive() {
         {/* Right Panel: BOM Checklist - Hidden on mobile, shown on lg, hidden if free scan mode */}
         {!isFreeScan && (
           <div className="w-80 hidden lg:flex flex-col bg-card shrink-0 shadow-[-4px_0_15px_-5px_rgba(0,0,0,0.1)] z-10 border-l border-border overflow-hidden">
-            <div className="p-3 border-b border-border bg-secondary/30 flex justify-between items-center gap-2 shrink-0">
-              <h2 className="font-bold tracking-wider uppercase text-xs truncate">BOM</h2>
-              <div className="text-xs font-bold bg-background px-2 py-1 rounded-full border border-border shadow-sm shrink-0">
-                <span className="text-success">{uniqueOkScans}</span> / {totalBomItems}
+            <div className="p-3 border-b border-border bg-secondary/30 shrink-0">
+              <div className="flex justify-between items-center gap-2">
+                <h2 className="font-bold tracking-wider uppercase text-xs truncate">BOM</h2>
+                <div className="text-xs font-bold bg-background px-2 py-1 rounded-full border border-border shadow-sm shrink-0">
+                  <span className="text-success">{requiredFeedsVerifiedCount}</span> / {bomProgressTotal}
+                </div>
+              </div>
+
+              {/* Progress lives in the BOM panel header, not the page header and not the
+                  panel footer. The footer sat below the ScrollArea, so the page scrolling
+                  as one column pushed it off-screen — which was the original complaint. */}
+              <div className="mt-2.5">
+                <div className="flex justify-between items-baseline mb-1.5">
+                  <span className="text-[10px] font-bold tracking-widest text-muted-foreground">
+                    PROGRESS
+                  </span>
+                  <span className="font-mono text-base font-black text-primary">
+                    {bomProgressPercent}%
+                  </span>
+                </div>
+                <div className="h-2.5 bg-background rounded-full overflow-hidden shadow-inner">
+                  <div
+                    className="h-full bg-primary transition-all duration-500 ease-out"
+                    style={{ width: `${bomProgressPercent}%` }}
+                  />
+                </div>
               </div>
             </div>
 
@@ -2274,6 +2551,10 @@ export default function SessionActive() {
                   const status = feederStatusMap[feederNum];
                   const hasSplice = splicingRecords.some((sp) => sp.feederId === feederNum);
                   const canRescan = session.status === "active" && (status === "reject" || status === "pending");
+                  // A component on this feeder was substituted under a raised deviation. Shown on
+                  // the row because that is where the operator looks when a scan is refused, and
+                  // it is the only place a substitution is visible without opening the QA list.
+                  const deviation = deviationsByFeeder.get(normalizeFeederNumber(feederNum));
 
                   return (
                     <div key={`feeder-${feederNum}`} className="space-y-1 w-full overflow-hidden">
@@ -2293,6 +2574,29 @@ export default function SessionActive() {
                               </span>
                             )}
                             {!primary?.isAlternate && <span className="text-xs font-bold text-success px-1.5 py-0.5 bg-success/10 rounded-full shrink-0 whitespace-nowrap">PRIMARY</span>}
+                            {/* Marked as a deviation-raised component, with the full record on
+                                hover: what replaced what, why, the reference, and QA's decision. */}
+                            {deviation && (
+                              <span
+                                title={
+                                  `Deviation raised — ${deviation.deviationComponent} replacing ${deviation.standardComponent ?? "the BOM part"}` +
+                                  `\nReason: ${deviation.reason}` +
+                                  (deviation.referenceNumber ? `\nReference: ${deviation.referenceNumber}` : "") +
+                                  (deviation.remarks ? `\nRemarks: ${deviation.remarks}` : "") +
+                                  (deviation.raisedByName ? `\nRaised by: ${deviation.raisedByName}` : "") +
+                                  `\nQA: ${deviation.qaStatus}`
+                                }
+                                className={`text-xs font-bold px-1.5 py-0.5 rounded-full shrink-0 whitespace-nowrap border ${
+                                  deviation.qaStatus === "approved"
+                                    ? "bg-emerald-100 text-emerald-800 border-emerald-400 dark:bg-emerald-950/40 dark:text-emerald-300"
+                                    : deviation.qaStatus === "rejected"
+                                      ? "bg-destructive/10 text-destructive border-destructive/40"
+                                      : "bg-amber-100 text-amber-800 border-amber-400 dark:bg-amber-950/40 dark:text-amber-300"
+                                }`}
+                              >
+                                DEVIATION
+                              </span>
+                            )}
                           </div>
 
                           {/* Row 2: Part Number */}
@@ -2384,19 +2688,9 @@ export default function SessionActive() {
               </div>
             )}
 
-            {/* Progress bar */}
-            <div className="p-2 border-t border-border bg-background shrink-0">
-              <div className="flex justify-between text-xs font-bold mb-2 tracking-wider text-muted-foreground">
-                <span>PROGRESS</span>
-                <span className="text-foreground">{totalBomItems > 0 ? Math.round((uniqueOkScans / totalBomItems) * 100) : 0}%</span>
-              </div>
-              <div className="h-2 bg-secondary rounded-full overflow-hidden shadow-inner">
-                <div
-                  className="h-full bg-primary transition-all duration-500 ease-out"
-                  style={{ width: `${totalBomItems > 0 ? (uniqueOkScans / totalBomItems) * 100 : 0}%` }}
-                />
-              </div>
-            </div>
+            {/* The progress bar that used to sit here moved to a sticky bar under the
+                page header. Keeping both would show the same number twice, and this one
+                was below the fold (and hidden below lg) anyway. */}
           </div>
         )}
         </div>
@@ -2535,6 +2829,22 @@ export default function SessionActive() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      <DeviationModal
+        open={deviationDraft !== null}
+        onOpenChange={(open) => { if (!open) setDeviationDraft(null); }}
+        sessionId={sessionId}
+        feederNumber={deviationDraft?.feederNumber ?? ""}
+        standardComponent={deviationDraft?.standardComponent ?? ""}
+        deviationComponent={deviationDraft?.deviationComponent ?? ""}
+        onSuccess={() => {
+          queryClient.invalidateQueries({ queryKey: getGetSessionQueryKey(sessionId) });
+          // Refetch the deviation list too, so the feeder row is marked as soon as it is raised
+          // rather than on the next reload.
+          queryClient.invalidateQueries({ queryKey: ["session-deviations", sessionId] });
+          showSuccessAlert("Deviation sent to QA — the changeover cannot close until they approve it.");
+        }}
+      />
 
       <HandoverModal
         open={showHandoverModal}

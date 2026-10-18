@@ -1,0 +1,1 @@
+{"ts":"2026-09-24T12:48:24.368Z","run":"hopilot-2026-09-24T12-47-52-120Z","seq":1,"kind":"handover","step":"failed","ok":false,"error":"page.waitForURL: Timeout 20000ms exceeded.\n=========================== logs ===========================\nwaiting for navigation until \"commit\"\n============================================================"}

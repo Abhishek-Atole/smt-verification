@@ -41,7 +41,7 @@ export function ScanNotification({ notifications, onDismiss }: ScanNotificationP
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
 
   return (
-    <div className="fixed top-4 right-4 z-[9999] flex w-[320px] max-w-[calc(100vw-2rem)] flex-col gap-2">
+    <div className="fixed top-4 right-4 z-[9999] flex w-[420px] max-w-[calc(100vw-2rem)] flex-col gap-2">
       <AnimatePresence>
         {reversed.map((entry) => {
           const tone = styleByType[entry.type];
@@ -71,14 +71,14 @@ export function ScanNotification({ notifications, onDismiss }: ScanNotificationP
 
               <div className="p-3 pr-8">
                 <div className="flex items-start gap-2">
-                  <Icon className="mt-0.5 h-7 w-7 shrink-0" style={{ color: tone.border }} />
+                  <Icon className="mt-0.5 h-9 w-9 shrink-0" style={{ color: tone.border }} />
                   <div className="min-w-0">
-                    <h4 className="text-[15px] font-semibold leading-5">{entry.title}</h4>
-                    <p className={`mt-1 text-[13px] text-muted-foreground whitespace-pre-line ${isExpanded ? "" : "line-clamp-2"}`}>
+                    <h4 className="text-lg font-bold leading-6">{entry.title}</h4>
+                    <p className={`mt-1 text-base text-muted-foreground whitespace-pre-line ${isExpanded ? "" : "line-clamp-2"}`}>
                       {entry.message}
                     </p>
                     {entry.feederId && (
-                      <p className="mt-2 text-xs text-muted-foreground">Feeder: {entry.feederId}</p>
+                      <p className="mt-2 font-mono text-sm font-bold text-muted-foreground">Feeder: {entry.feederId}</p>
                     )}
                     {hasDetails && (
                       <button

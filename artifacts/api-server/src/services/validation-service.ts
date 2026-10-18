@@ -5,6 +5,7 @@ import { FeederService } from "./feeder-service";
 import { eq, and } from "drizzle-orm";
 import Fuse from "fuse.js";
 import { logger } from "../lib/logger";
+import { matchesBomValue } from "../lib/scanMatch";
 
 const FUZZY_THRESHOLD = 0.95;
 const SUGGESTION_COUNT = 3;
@@ -123,8 +124,10 @@ export class ValidationService {
         };
       }
 
-      // Check if scanned MPN matches expected
-      if (scannedMpn === expectedMpn) {
+      // Check if scanned MPN matches expected — exact, or after stripping one configured vendor
+      // prefix/suffix (lib/scanMatch). The fuzzy pass below is for SUGGESTIONS only; it must never
+      // decide acceptance.
+      if (matchesBomValue(scannedMpn, expectedMpn)) {
         return {
           status: "pass",
           message: `✓ Correct component: ${scannedMpn}`,

@@ -90,6 +90,41 @@ router.get("/reports/fpy", validateDateFilters, async (req, res) => {
 });
 
 /**
+ * GET /api/reports/deviations - Deviation Register
+ *
+ * The on-screen counterpart to the export, so the /reports page can preview before filing.
+ */
+router.get("/reports/deviations", validateDateFilters, async (req, res) => {
+  try {
+    const filters: ReportFilters = {
+      startDate: req.query.startDate ? new Date(req.query.startDate as string) : undefined,
+      endDate: req.query.endDate ? new Date(req.query.endDate as string) : undefined,
+      dateFilter: req.query.dateFilter as any,
+      lineId: req.query.line as string,
+      pcbId: req.query.pcb as string,
+      operatorId: req.query.operator as string,
+      shiftId: req.query.shift as string,
+    };
+
+    const startTime = Date.now();
+    const data = await ReportService.generateDeviationRegisterReport(filters);
+    const queryTime = Date.now() - startTime;
+
+    return res.json({
+      report: data,
+      metadata: {
+        generatedAt: new Date(),
+        queryTimeMs: queryTime,
+        recordCount: data.length,
+      },
+    });
+  } catch (err) {
+    req.log.error(err);
+    return res.status(500).json({ error: "Failed to generate the deviation register" });
+  }
+});
+
+/**
  * GET /api/reports/oee - OEE Report
  */
 router.get("/reports/oee", validateDateFilters, async (req, res) => {
@@ -414,6 +449,8 @@ router.post("/reports/export/:reportType", requireRole("qa", "supervisor", "admi
       "lot-traceability",
       "trend",
       "bom",
+      // The deviation register — the shop's paper record of substituted components.
+      "deviations",
     ];
 
     if (!validReportTypes.includes(reportType as string)) {
@@ -475,12 +512,39 @@ router.post("/reports/export/:reportType", requireRole("qa", "supervisor", "admi
           .from(bomItemsTable)
           .where(and(eq(bomItemsTable.bomId, parsedBomId), not(eq(bomItemsTable.isDeleted, true))));
         reportData = items.map((item) => ({
+          // Feature 2.3: Sr No leads the export, as it leads the UI table. Column order in every
+          // format comes from these keys' insertion order — export-service derives the xlsx
+          // columns, the PDF headers and the CSV header from Object.keys(reportData[0]).
+          "Sr No": item.srNo ?? "—",
           Feeder: item.feederNumber ?? "—",
           "MPN/Part": item.mpn ?? item.partNumber ?? "—",
           Manufacturer: item.manufacturer ?? "—",
           Package: item.packageSize ?? item.package ?? "—",
           Qty: item.quantity ?? 1,
           Description: item.description ?? "—",
+        }));
+        break;
+      }
+      case "deviations": {
+        // The flat register the shop files: one row per deviation, decision included. Column keys
+        // are the header text, matching how the BOM export above is shaped.
+        const rows = await ReportService.generateDeviationRegisterReport(filters);
+        reportData = rows.map((d) => ({
+          "Changeover": d.sessionId,
+          Feeder: d.feederNumber || "—",
+          "BOM requires": d.standardComponent ?? "—",
+          "Used instead": d.deviationComponent,
+          Reason: d.reason,
+          "Reference": d.referenceNumber ?? "—",
+          Decision: d.qaStatus,
+          "Raised by": d.raisedByName ?? "—",
+          "Raised at": d.raisedAt ? new Date(d.raisedAt as unknown as string).toISOString() : "—",
+          "Decided by": d.qaApproverName ?? "—",
+          "Decided at": d.qaApprovedAt ? new Date(d.qaApprovedAt as unknown as string).toISOString() : "—",
+          "QA detail": d.qaDetail ?? "—",
+          "In report": d.includeInReport ? "yes" : "no",
+          Panel: d.panelName ?? "—",
+          Line: d.lineName ?? "—",
         }));
         break;
       }

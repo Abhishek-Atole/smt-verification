@@ -1,0 +1,391 @@
+- generic:
+  - generic [aria-hidden]:
+    - generic: TRIAL VERSION — 14 day(s) remaining. Contact Infizent Technology to activate a full license.
+    - generic:
+      - banner:
+        - generic:
+          - generic:
+            - generic:
+              - heading [level=1]: UCAL — SMT Changeover Verification System
+              - paragraph: UCAL ELECTRONICS PVT.LTD.
+          - generic:
+            - generic:
+              - time: 5:22:50 PM
+            - generic:
+              - paragraph: "Session: SMT_20260924_001110"
+      - main:
+        - generic: Ready
+        - generic:
+          - complementary:
+            - generic:
+              - generic: SMT Changeover Verification System
+              - generic:
+                - generic:
+                  - button:
+                    - generic: "30"
+                - button
+                - button
+            - generic:
+              - generic:
+                - generic: operator1
+                - generic: operator
+            - navigation:
+              - link:
+                - /url: /
+                - generic: Dashboard
+              - link:
+                - /url: /feeder/sessions/new
+                - generic: New Session
+              - link:
+                - /url: /feeder/sessions/active
+                - generic: Active Sessions
+              - link:
+                - /url: /feeder/sessions/history
+                - generic: Session History
+            - generic:
+              - generic: TRIAL 14d
+              - button:
+                - generic: Logout
+          - main:
+            - generic:
+              - generic:
+                - generic:
+                  - generic:
+                    - generic:
+                      - generic:
+                        - text: "PANEL:"
+                        - generic: D104
+                      - generic:
+                        - text: "BOM:"
+                        - generic: D104
+                      - generic:
+                        - text: "OP:"
+                        - generic: Operator 1
+                      - generic:
+                        - text: "SHIFT:"
+                        - generic: Afternoon
+                  - generic:
+                    - generic:
+                      - generic: TIME
+                      - generic: 00:10:00
+                    - generic:
+                      - button: 📄 PDF
+                      - button: RESET
+                      - button: ⇄ H/O
+                      - button: UNLOCK
+                      - button: END
+                      - button
+                - generic:
+                  - generic:
+                    - generic:
+                      - generic:
+                        - button: AUTO MODE
+                    - generic: ⚡ AUTO — STRICT
+                    - generic:
+                      - generic:
+                        - generic: STEP 1 — Scan FEEDER NUMBER (Auto-Advance)
+                        - generic: ⚡ AUTO — STRICT
+                        - generic:
+                          - textbox:
+                            - /placeholder: SCAN FEEDER...
+                    - generic: Ready — scan to begin
+                    - generic:
+                      - generic:
+                        - generic:
+                          - generic: Log
+                          - generic:
+                            - generic: "0"
+                            - generic: 0S
+                      - generic:
+                        - generic:
+                          - generic:
+                            - generic:
+                              - generic:
+                                - generic:
+                                  - generic:
+                                    - generic:
+                                      - generic:
+                                        - generic:
+                                          - table:
+                                            - rowgroup:
+                                              - row:
+                                                - columnheader: Time
+                                                - columnheader: Feeder No.
+                                                - columnheader: Ref / Des
+                                                - columnheader: Component
+                                                - columnheader: Package
+                                                - columnheader: Internal P/N
+                                                - columnheader: Expected MPN
+                                                - columnheader: Scanned (Actual)
+                                                - columnheader: Matched As
+                                                - columnheader: Lot Code
+                                                - columnheader: Mode
+                                                - columnheader: Status
+                                            - rowgroup:
+                                              - row:
+                                                - cell: No scans yet
+                    - generic:
+                      - generic:
+                        - generic:
+                          - heading [level=3]: Log Panel
+                          - generic:
+                            - button: EXPORT LOG
+                            - button: CLEAR LOG
+                        - generic: No events recorded yet
+                  - generic:
+                    - generic:
+                      - heading [level=2]: BOM
+                      - generic: 0 / 24
+                    - generic:
+                      - generic:
+                        - generic:
+                          - generic:
+                            - generic:
+                              - generic:
+                                - generic:
+                                  - generic:
+                                    - generic: YSMF020
+                                    - generic: PRIMARY
+                                  - generic: CQ05S8F5600T5E
+                                - generic:
+                                  - button
+                            - generic:
+                              - generic:
+                                - generic:
+                                  - generic:
+                                    - generic: YSMF021
+                                    - generic: PRIMARY
+                                  - generic: BZX84B2V4-HE3
+                                - generic:
+                                  - button
+                            - generic:
+                              - generic:
+                                - generic:
+                                  - generic:
+                                    - generic: YSMF022
+                                    - generic: PRIMARY
+                                  - generic: 06035A101F4T4A
+                                - generic:
+                                  - button
+                            - generic:
+                              - generic:
+                                - generic:
+                                  - generic:
+                                    - generic: YSMF023
+                                    - generic: PRIMARY
+                                  - generic: CQ06S4F270JT5E
+                                - generic:
+                                  - button
+                            - generic:
+                              - generic:
+                                - generic:
+                                  - generic:
+                                    - generic: YSMF024
+                                    - generic: PRIMARY
+                                  - generic: CQ06S4F3302T5E
+                                - generic:
+                                  - button
+                            - generic:
+                              - generic:
+                                - generic:
+                                  - generic:
+                                    - generic: YSMF025
+                                    - generic: PRIMARY
+                                  - generic: CQ05S8F1002T5E
+                                - generic:
+                                  - button
+                            - generic:
+                              - generic:
+                                - generic:
+                                  - generic:
+                                    - generic: YSMF026
+                                    - generic: PRIMARY
+                                  - generic: DMN5L06KQ-7
+                                - generic:
+                                  - button
+                            - generic:
+                              - generic:
+                                - generic:
+                                  - generic:
+                                    - generic: YSMF027
+                                    - generic: PRIMARY
+                                  - generic: BZX84B20-HE3
+                                - generic:
+                                  - button
+                            - generic:
+                              - generic:
+                                - generic:
+                                  - generic:
+                                    - generic: YSMF028
+                                    - generic: PRIMARY
+                                  - generic: CQ06S4F2201T5E
+                                - generic:
+                                  - button
+                            - generic:
+                              - generic:
+                                - generic:
+                                  - generic:
+                                    - generic: YSMF029
+                                    - generic: PRIMARY
+                                  - generic: CQ05S8F6801T5E
+                                - generic:
+                                  - button
+                            - generic:
+                              - generic:
+                                - generic:
+                                  - generic:
+                                    - generic: YSMF030
+                                    - generic: PRIMARY
+                                  - generic: CQ06S4F2702T5E
+                                - generic:
+                                  - button
+                            - generic:
+                              - generic:
+                                - generic:
+                                  - generic:
+                                    - generic: YSMF031
+                                    - generic: PRIMARY
+                                  - generic: BAS21-HE3-08
+                                - generic:
+                                  - button
+                            - generic:
+                              - generic:
+                                - generic:
+                                  - generic:
+                                    - generic: YSMF032
+                                    - generic: PRIMARY
+                                  - generic: 2N7002Q-7-F
+                                - generic:
+                                  - button
+                            - generic:
+                              - generic:
+                                - generic:
+                                  - generic:
+                                    - generic: YSMF134
+                                    - generic: PRIMARY
+                                  - generic: BC817-40,215
+                                - generic:
+                                  - button
+                            - generic:
+                              - generic:
+                                - generic:
+                                  - generic:
+                                    - generic: YSMF135
+                                    - generic: PRIMARY
+                                  - generic: 08055C104K4Z4A
+                                - generic:
+                                  - button
+                            - generic:
+                              - generic:
+                                - generic:
+                                  - generic:
+                                    - generic: YSMF136
+                                    - generic: PRIMARY
+                                  - generic: CQ06S4F5600T5E
+                                - generic:
+                                  - button
+                            - generic:
+                              - generic:
+                                - generic:
+                                  - generic:
+                                    - generic: YSMF137
+                                    - generic: PRIMARY
+                                  - generic: CQ06S8F1000T5E
+                                - generic:
+                                  - button
+                            - generic:
+                              - generic:
+                                - generic:
+                                  - generic:
+                                    - generic: YSMF140
+                                    - generic: PRIMARY
+                                  - generic: CQ06S4F4701T5E�
+                                - generic:
+                                  - button
+                            - generic:
+                              - generic:
+                                - generic:
+                                  - generic:
+                                    - generic: YSMF141
+                                    - generic: PRIMARY
+                                  - generic: GCM31CR71H225KA55L
+                                - generic:
+                                  - button
+                            - generic:
+                              - generic:
+                                - generic:
+                                  - generic:
+                                    - generic: YSMF142
+                                    - generic: PRIMARY
+                                  - generic: CQ06S4F1002T5E
+                                - generic:
+                                  - button
+                            - generic:
+                              - generic:
+                                - generic:
+                                  - generic:
+                                    - generic: YSMF143
+                                    - generic: PRIMARY
+                                  - generic: US1MHE3_A/I
+                                - generic:
+                                  - button
+                            - generic:
+                              - generic:
+                                - generic:
+                                  - generic:
+                                    - generic: YSMF145
+                                    - generic: PRIMARY
+                                  - generic: NSV60601MZ4
+                                - generic:
+                                  - button
+                            - generic:
+                              - generic:
+                                - generic:
+                                  - generic:
+                                    - generic: YSMF147
+                                    - generic: PRIMARY
+                                  - generic: SM15T39AY
+                                - generic:
+                                  - button
+                            - generic:
+                              - generic:
+                                - generic:
+                                  - generic:
+                                    - generic: YSMF149
+                                    - generic: PRIMARY
+                                  - generic: KW DMLN31.SG-7J5K-ebxD46ebzB46-8E8G-R18 (Q65112A1234)
+                                - generic:
+                                  - button
+                    - generic:
+                      - generic:
+                        - generic: PROGRESS
+                        - generic: 0%
+      - contentinfo:
+        - generic:
+          - generic:
+            - generic:
+              - generic: Operator Mode
+              - generic: operator1 — operator
+            - generic:
+              - generic: Last Action
+              - time: 5:22:47 PM
+          - generic: BOM Loaded
+    - list
+  - dialog [ref=f3e6]:
+    - generic [ref=f3e7]:
+      - heading "Continue this changeover" [level=2] [ref=f3e8]
+      - paragraph [ref=f3e9]: "Line - 01 · Changeover #85 · REVERSE BUZZER"
+    - generic [ref=f3e10]:
+      - paragraph [ref=f3e12]: "Handed over by: Suraj Gurav"
+      - generic [ref=f3e13]:
+        - text: Supervisor *
+        - combobox "Supervisor *" [active] [ref=f3e14]:
+          - generic: Select supervisor
+      - generic [ref=f3e17]:
+        - text: QA *
+        - combobox "QA *" [ref=f3e18]:
+          - generic: Select QA
+    - generic [ref=f3e21]:
+      - button "Cancel" [ref=f3e22]
+      - button "Continue changeover" [disabled]
+    - button "Close" [ref=f3e23]

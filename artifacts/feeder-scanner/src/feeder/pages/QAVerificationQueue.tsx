@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { AppLogo } from "@/components/AppLogo";
+import { AutoSubmittedBadge } from "@/components/AutoSubmittedBadge";
 import { formatSmtSessionCode } from "@/lib/session-code";
 import { Loader2, Search, ChevronRight, AlertCircle, Clock, CheckCircle2, XCircle } from "lucide-react";
 import { format, differenceInMinutes } from "date-fns";
@@ -29,6 +30,12 @@ interface QASession {
   spliceCount: number;
   unverifiedSplices: number;
   hasPendingSplices: boolean;
+  /**
+   * Phase 1.4 — null for a session a human submitted, which is the overwhelming majority. Non-null
+   * only for a changeover the stale-session job promoted to QA, and `label` is the SERVER's wording
+   * (see AutoSubmittedBadge) so it matches the report exactly.
+   */
+  autoSubmitted: { at: string; missingCount: number; label: string } | null;
 }
 
 function PriorityIndicator({ startedAt }: { startedAt: string }) {
@@ -99,10 +106,13 @@ export default function QAVerificationQueue() {
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [pages, setPages] = useState(1);
+  // Phase 1.4 — pull up just the changeovers that promoted themselves to QA.
+  const [autoSubmittedOnly, setAutoSubmittedOnly] = useState(false);
 
   const loadQueue = (p: number, silent: boolean) => {
     if (!silent) setLoading(true);
-    fetch(`/api/verification/qa-queue?page=${p}&limit=50`, { credentials: "include" })
+    const filter = autoSubmittedOnly ? "&autoSubmitted=true" : "";
+    fetch(`/api/verification/qa-queue?page=${p}&limit=50${filter}`, { credentials: "include" })
       .then((r) => r.json())
       .then((data) => {
         setSessions(data.data ?? []);
@@ -115,7 +125,7 @@ export default function QAVerificationQueue() {
 
   const fetchQueue = (p = 1) => loadQueue(p, false);
 
-  useEffect(() => { fetchQueue(1); }, []);
+  useEffect(() => { fetchQueue(1); }, [autoSubmittedOnly]);
 
   // Live queue: silently refresh the current page every 5s so splices submitted
   // one-by-one during active_splicing surface without a manual Refresh. Silent =
@@ -186,6 +196,14 @@ export default function QAVerificationQueue() {
               </TableCell>
               <TableCell>
                 <StatusBadge status={session.status} discrepancyFound={session.qaDiscrepancyFound} />
+                {/* Phase 1.4 — the server renders this sentence (summary.autoSubmitNote and the
+                    board row's autoSubmitted.label), so the shop floor, the report PDF and the
+                    xlsx header all read the SAME words instead of three copies that drift. */}
+                {session.autoSubmitted && (
+                  <div className="mt-1">
+                    <AutoSubmittedBadge label={session.autoSubmitted.label} />
+                  </div>
+                )}
                 {session.status === "splicing_pending_qa" && session.splicingSubmittedAt && (
                   <div className="mt-1"><SplicingCountdown submittedAt={session.splicingSubmittedAt} /></div>
                 )}
@@ -231,6 +249,16 @@ export default function QAVerificationQueue() {
             className="pl-9 w-full bg-background border-border font-mono text-sm rounded-sm"
           />
         </div>
+
+        {/* Phase 1.4 — the queue is otherwise indistinguishable from one an operator submitted. */}
+        <Button
+          variant={autoSubmittedOnly ? "default" : "outline"}
+          onClick={() => setAutoSubmittedOnly((on) => !on)}
+          className="font-mono text-xs rounded-sm"
+          aria-pressed={autoSubmittedOnly}
+        >
+          Auto-submitted only
+        </Button>
 
         {sessions.length === 0 ? (
           <div className="border border-border rounded-sm p-12 text-center text-muted-foreground font-mono text-sm">

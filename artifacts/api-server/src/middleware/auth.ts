@@ -132,6 +132,51 @@ export function requireStepUp(req: AuthRequest, res: Response, next: NextFunctio
 }
 
 /**
+ * Paths that must answer WITHOUT a session. Deliberately tiny.
+ *
+ * `/auth/login` and `/auth/refresh` are how a session is obtained, so they cannot require one.
+ * `/healthz`, `/health` and `/ping` are infrastructure probes used by the systemd unit and the
+ * deploy scripts before any credential exists. `/timestamp/*` is the clock-sync service.
+ */
+const PUBLIC_API_PREFIXES = [
+  "/auth/login",
+  "/auth/refresh",
+  "/auth/logout",
+  "/health",
+  "/healthz",
+  "/ping",
+  "/timestamp",
+];
+
+/**
+ * FAIL-CLOSED default for `/api`. A session is required unless the path is listed public.
+ *
+ * WHY THIS EXISTS. Authority used to be decided route by route through three different mechanisms
+ * — `requireRole`, a router-level `router.use(attachActor)`, or an inline check — so whether a new
+ * route was protected depended on its author remembering. Answering "which routes are open?" then
+ * meant reading all 243 of them, and three hand-rolled attempts gave three different answers.
+ *
+ * Two things learned the hard way while writing this, both worth keeping:
+ *   * `attachActor` is a GUARD, not a populator — it answers 401 when there is no valid session.
+ *     Several routes were wrongly called unauthenticated in an audit for exactly this reason.
+ *   * `/api/admin` authenticates with its OWN token scheme (requireAdminAuth), so it is skipped
+ *     here; requiring a user session would lock the admin portal out.
+ */
+export function requireApiAuth(req: AuthRequest, res: Response, next: NextFunction): void {
+  const p = req.path;
+  if (p === "/admin" || p.startsWith("/admin/")) {
+    next();
+    return;
+  }
+  if (PUBLIC_API_PREFIXES.some((prefix) => p === prefix || p.startsWith(prefix + "/"))) {
+    next();
+    return;
+  }
+  // Not public: a valid session is now required. attachActor enforces it.
+  attachActor(req, res, next);
+}
+
+/**
  * Authentication guard — requires valid authentication only (any role)
  * Usage: router.get("/path", requireAuth, handler)
  */

@@ -11,13 +11,12 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import { Loader2, AlertCircle } from "lucide-react";
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
+import { cn } from "@/lib/utils";
+import { Loader2, AlertCircle, Check, ChevronsUpDown } from "lucide-react";
 
 interface OperatorEntry {
   id: string;
@@ -33,6 +32,113 @@ interface HandoverModalProps {
   onSuccess?: () => void;
 }
 
+function labelFor(person: OperatorEntry): string {
+  return `${person.name ?? "Unnamed"}${person.employeeId ? ` (${person.employeeId})` : ""}`;
+}
+
+// Searchable, scrolling replacement for the plain Select these pickers used to be. The
+// roster runs long enough that finding someone by eye — and scrolling a native menu —
+// was the slow part of handing a changeover over.
+function PersonPicker({
+  id,
+  label,
+  placeholder,
+  emptyLabel,
+  people,
+  value,
+  onChange,
+  disabled,
+}: {
+  id: string;
+  label: string;
+  placeholder: string;
+  emptyLabel: string;
+  people: OperatorEntry[];
+  value: string;
+  onChange: (id: string) => void;
+  disabled?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const selected = people.find((person) => person.id === value);
+
+  const needle = query.trim().toLowerCase();
+  const matches = needle
+    ? people.filter(
+        (person) =>
+          (person.name ?? "").toLowerCase().includes(needle) ||
+          (person.employeeId ?? "").toLowerCase().includes(needle),
+      )
+    : people;
+
+  const setOpenAndReset = (next: boolean) => {
+    setOpen(next);
+    if (!next) setQuery("");
+  };
+
+  return (
+    <div className="space-y-2">
+      <Label htmlFor={id}>{label}</Label>
+      <Popover open={open} onOpenChange={setOpenAndReset}>
+        <PopoverTrigger asChild>
+          <Button
+            id={id}
+            type="button"
+            variant="outline"
+            role="combobox"
+            aria-expanded={open}
+            disabled={disabled}
+            className="w-full justify-between font-normal"
+          >
+            <span className="truncate">{selected ? labelFor(selected) : placeholder}</span>
+            <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
+          </Button>
+        </PopoverTrigger>
+        <PopoverContent align="start" className="w-[--radix-popover-trigger-width] p-0">
+          <div className="border-b p-2">
+            <Input
+              autoFocus
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search by name or ID..."
+              className="h-8"
+              disabled={disabled}
+            />
+          </div>
+          {/* Bounded height so a long roster scrolls instead of running off-screen. */}
+          <div className="max-h-56 overflow-y-auto py-1">
+            {matches.length === 0 ? (
+              <div className="px-3 py-2 text-sm text-muted-foreground">
+                {needle ? "No match for that search" : emptyLabel}
+              </div>
+            ) : (
+              matches.map((person) => (
+                <button
+                  key={person.id}
+                  type="button"
+                  onClick={() => {
+                    onChange(person.id);
+                    setOpenAndReset(false);
+                  }}
+                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm hover:bg-accent"
+                >
+                  <Check
+                    className={cn(
+                      "h-4 w-4 shrink-0",
+                      value === person.id ? "opacity-100" : "opacity-0",
+                    )}
+                  />
+                  <span className="truncate">{labelFor(person)}</span>
+                </button>
+              ))
+            )}
+          </div>
+        </PopoverContent>
+      </Popover>
+    </div>
+  );
+}
+
 export function HandoverModal({
   open,
   onOpenChange,
@@ -44,6 +150,9 @@ export function HandoverModal({
   const [toOperatorId, setToOperatorId] = useState("");
   const [toSupervisorId, setToSupervisorId] = useState("");
   const [notes, setNotes] = useState("");
+  // What THIS shift produced. Required, and kept as a string so an empty box stays empty rather
+  // than becoming 0 the moment it is touched.
+  const [productionQty, setProductionQty] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [fetching, setFetching] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -64,9 +173,13 @@ export function HandoverModal({
         }
         const data = await res.json();
         setOperators(data.operators ?? []);
+        // The supervisor picker was permanently empty because this was never set — the
+        // endpoint did not return supervisors either. Both were fixed together.
+        setSupervisors(data.supervisors ?? []);
       } catch (err) {
         setError(err instanceof Error ? err.message : "Failed to load operators");
         setOperators([]);
+        setSupervisors([]);
       } finally {
         setFetching(false);
       }
@@ -93,6 +206,14 @@ export function HandoverModal({
       setError("Session ID is missing");
       return;
     }
+    // Same rule the server enforces, said before the round-trip. Whole numbers only, and 0 is a
+    // real answer (a shift that produced nothing) — but a BLANK is not, since a skipped question
+    // and a genuine zero must not look alike in the report.
+    const qty = productionQty.trim();
+    if (!/^\d+$/.test(qty)) {
+      setError("Enter the quantity this shift produced (a whole number — 0 if none).");
+      return;
+    }
 
     setSubmitting(true);
     setError(null);
@@ -108,6 +229,7 @@ export function HandoverModal({
             toOperatorId,
             toSupervisorId: toSupervisorId || undefined,
             notes: notes.trim() || undefined,
+            productionQty: Number(productionQty.trim()),
           }),
         },
       );
@@ -145,58 +267,46 @@ export function HandoverModal({
             </div>
           ) : (
             <>
-              <div className="space-y-2">
-                <Label htmlFor="handover-operator">Incoming Operator *</Label>
-                <Select
-                  value={toOperatorId}
-                  onValueChange={setToOperatorId}
-                  disabled={submitting}
-                >
-                  <SelectTrigger id="handover-operator">
-                    <SelectValue placeholder="Select operator" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {operators.length === 0 && (
-                      <SelectItem value="__none__" disabled>
-                        No operators available
-                      </SelectItem>
-                    )}
-                    {operators.map((op) => (
-                      <SelectItem key={op.id} value={op.id}>
-                        {op.name ?? "Unnamed"}{" "}
-                        {op.employeeId ? `(${op.employeeId})` : ""}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
+              <PersonPicker
+                id="handover-operator"
+                label="Incoming Operator *"
+                placeholder="Select operator"
+                emptyLabel="No operators available"
+                people={operators}
+                value={toOperatorId}
+                onChange={setToOperatorId}
+                disabled={submitting}
+              />
+
+              <PersonPicker
+                id="handover-supervisor"
+                label="Supervisor (optional)"
+                placeholder="Select supervisor"
+                emptyLabel="No supervisors available"
+                people={supervisors}
+                value={toSupervisorId}
+                onChange={setToSupervisorId}
+                disabled={submitting}
+              />
 
               <div className="space-y-2">
-                <Label htmlFor="handover-supervisor">
-                  Supervisor (optional)
-                </Label>
-                <Select
-                  value={toSupervisorId}
-                  onValueChange={setToSupervisorId}
+                <Label htmlFor="handover-production">Production this shift *</Label>
+                <Input
+                  id="handover-production"
+                  type="number"
+                  min={0}
+                  step={1}
+                  inputMode="numeric"
+                  value={productionQty}
+                  onChange={(e) => setProductionQty(e.target.value)}
+                  placeholder="e.g. 1200"
                   disabled={submitting}
-                >
-                  <SelectTrigger id="handover-supervisor">
-                    <SelectValue placeholder="Select supervisor" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {supervisors.length === 0 && (
-                      <SelectItem value="__none__" disabled>
-                        No supervisors available
-                      </SelectItem>
-                    )}
-                    {supervisors.map((sup) => (
-                      <SelectItem key={sup.id} value={sup.id}>
-                        {sup.name ?? "Unnamed"}{" "}
-                        {sup.employeeId ? `(${sup.employeeId})` : ""}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                  autoComplete="off"
+                />
+                <p className="text-xs text-muted-foreground">
+                  What YOUR shift produced — not the running total. The next shift records its own
+                  and the changeover total is the sum.
+                </p>
               </div>
 
               <div className="space-y-2">
@@ -230,7 +340,7 @@ export function HandoverModal({
           </Button>
           <Button
             onClick={handleSubmit}
-            disabled={submitting || !toOperatorId || fetching}
+            disabled={submitting || !toOperatorId || !productionQty.trim() || fetching}
           >
             {submitting && (
               <Loader2 className="mr-2 h-4 w-4 animate-spin" />

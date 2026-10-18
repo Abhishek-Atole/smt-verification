@@ -152,6 +152,11 @@ set -a; source $APP_DIR/.env; set +a
 psql "\$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/ops/0003_add_constraints_and_indexes.sql
 psql "\$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/ops/0004_manage_analytics_views.sql
 psql "\$DATABASE_URL" -v ON_ERROR_STOP=1 -f scripts/add-indexes.sql
+# Column migrations push may not apply. ORDER MATTERS: before the service starts, because the
+# build refuses to boot without these columns (lib/schemaGuard.ts). `pnpm push` above is a DIFF,
+# and on a database with drift a non-interactive push is where a column silently does not get
+# added — so these run explicitly and idempotently rather than being left to it.
+pnpm --filter @workspace/db exec tsx src/add-auto-submit-columns.ts
 pnpm --filter @workspace/api-server run seed:users
 PHASE2
 

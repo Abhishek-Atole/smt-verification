@@ -33,6 +33,12 @@
 
   --color-destructive: hsl(var(--destructive));
   --color-destructive-foreground: hsl(var(--destructive-foreground));
+
+  /* button.tsx pairs `border` with these on the default/destructive variants.
+     Both were undefined, so the border silently fell back to the global
+     `* { border-border }` colour — a grey hairline around every primary button. */
+  --color-primary-border: hsl(var(--primary));
+  --color-destructive-border: hsl(var(--destructive));
   
   --color-success: hsl(var(--success));
   --color-success-foreground: hsl(var(--success-foreground));
@@ -62,6 +68,13 @@
   --radius-xl: calc(var(--radius) + 4px);
 
   /* Annexure: Navy scale (industrial primary) */
+  /* The bare `navy` alias is the one the class names actually use: text-navy /
+     border-navy / bg-navy appear ~74 times across 10 files, but only the
+     numbered shades below were ever defined. Every one of those classes
+     therefore compiled to nothing — verified as 0 occurrences in the built
+     bundle — which is what left the active BOM tab white-on-white and the
+     "Create Manual BOM" button with no background at all. */
+  --color-navy: #1B3A6B;
   --color-navy-50: #EFF3F9;
   --color-navy-400: #4A6FA0;
   --color-navy-600: #1B3A6B;
@@ -82,6 +95,10 @@
   --color-border-subtle: #E5E7EB;
   --color-border-default: #D1D5DB;
   --color-border-strong: #9CA3AF;
+
+  /* Read by the Badge `outline` variant through [border-color:var(--badge-outline)].
+     Undefined, so those badges fell back to the global border colour. */
+  --badge-outline: #D1D5DB;
 
   /* Annexure: Stage colors */
   --color-stage-laser: #1A4A6B;
@@ -363,9 +380,13 @@
     padding: 12px;
   }
 
-  /* Tables and list containers never cause horizontal scroll */
-  table,
-  [role="grid"],
+  /* Explicit opt-in scroll container. This used to also match `table` and
+     `[role="grid"]`, which broke every table on a phone: `display: block`
+     discards table layout, so `w-full` and column sizing stop meaning anything.
+     It was also redundant — `components/ui/table.tsx` already wraps each table
+     in `<div className="relative w-full overflow-auto">`, and every raw <table>
+     in the codebase sits inside its own overflow container too. Tables now get
+     the scroll behaviour from their wrapper, which is where it belongs. */
   .overflow-table {
     overflow-x: auto;
     display: block;
@@ -659,5 +680,44 @@ textarea:focus {
   @keyframes adminPulse {
     0%, 100% { opacity: 1; }
     50% { opacity: 0.5; }
+  }
+}
+
+/* ============================================================================
+ * REDUCED MOTION
+ * ============================================================================
+ * Four animations here run `infinite` — the 7s decorative sweep over every
+ * .scan-surface, the progress-ring glow, the feeder dots, and the focused scan
+ * input. On a wall-mounted panel left open for a whole shift they never stop.
+ * None of them carries state: the ring still shows progress through
+ * stroke-dashoffset, and the scan result is on screen as text regardless.
+ *
+ * flash-green / flash-red are deliberately NOT disabled. They report scan
+ * pass/fail, and they animate background-color only — no motion to suppress —
+ * so switching them off would cost real feedback to buy nothing.
+ */
+@media (prefers-reduced-motion: reduce) {
+  .scan-surface::before,
+  .progress-ring,
+  .feeder-dot,
+  .scan-input-surface,
+  .panel-pop,
+  .completion-celebration,
+  .recent-log-highlight,
+  .scan-entry-highlight,
+  .confetti,
+  .animate-logEntryFadeIn,
+  input:focus,
+  textarea:focus {
+    animation: none !important;
+  }
+
+  /* Keep state changes instant rather than animated, but do not remove them:
+     hover/focus colours still apply, they just stop easing in. */
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }

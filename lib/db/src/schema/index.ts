@@ -19,8 +19,11 @@ export * from "./qa_rejections";
 export * from "./daily_inspection_log";
 export * from "./bypass_log";
 export * from "./master_lists";
+export * from "./line_machines";
+export * from "./component_deviations";
+export * from "./verification_settings";
 export * from "./document_control";
 export * from "./devices";
 export * from "./reels";
 export * from "./report_output";
-
+export * from "./activation";

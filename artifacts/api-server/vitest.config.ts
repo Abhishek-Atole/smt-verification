@@ -12,4 +12,14 @@ export default defineConfig({
   resolve: {
     extensions: [".ts", ".mts", ".mjs", ".js", ".tsx", ".jsx", ".json"],
   },
+  test: {
+    // Every integration file's beforeAll does `await import("../../app")` — a heavy
+    // cold import of the whole API — and vitest runs the files in parallel. With nine
+    // integration files that import alone exceeds the 10s default under contention, and
+    // the hook is killed mid-setup: the fixtures are left half-created and the file
+    // reports as failed with every test skipped, which looks like a product failure and
+    // is not one. Raise the ceiling rather than serialise the suite.
+    hookTimeout: 60_000,
+    testTimeout: 30_000,
+  },
 });

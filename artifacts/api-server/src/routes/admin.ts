@@ -2,6 +2,7 @@ import { Router, type IRouter, type Request, type Response } from "express";
 import bcrypt from "bcryptjs";
 import path from "node:path";
 import { existsSync } from "node:fs";
+import { mkdir, unlink, writeFile } from "node:fs/promises";
 import { and, desc, eq, gt, isNull, sql } from "drizzle-orm";
 import { db, pool } from "@workspace/db";
 import { getBackupStorageStatus, backupDir, estimateNextBackupAt } from "../services/backup-service";
@@ -38,6 +39,7 @@ import { snapshot as metricsSnapshot, latest as metricsLatest } from "../lib/met
 import { checkLockout, recordFailure, recordSuccess } from "../lib/lockoutStore";
 import { userCache, buildKey, getCached, invalidatePrefix, setCached, getCacheStats } from "../lib/cache";
 import { pushNotification, type NotificationType } from "../lib/notify";
+import { getQaRequired, setQaRequired } from "./verification-settings";
 
 const DEVICE_TYPES: DeviceType[] = ["end_device", "admin_device", "store_device", "server"];
 const DEVICE_STATUSES: DeviceStatus[] = ["active", "blocked", "pending"];
@@ -121,7 +123,16 @@ router.post("/auth/login", async (req, res) => {
     must_change_password: usersTable.must_change_password,
   })
     .from(usersTable)
-    .where(and(eq(usersTable.role, "admin"), eq(usersTable.employee_id, username)))
+    // is_active is part of the credential check. Without it, deactivating an admin — the
+    // normal way to take access away — left them able to sign in to the admin portal
+    // exactly as before, so offboarding silently did nothing.
+    .where(
+      and(
+        eq(usersTable.role, "admin"),
+        eq(usersTable.employee_id, username),
+        eq(usersTable.is_active, true),
+      ),
+    )
     .limit(1);
 
   if (!user || !user.password_hash) {
@@ -275,11 +286,16 @@ router.get("/users", requireAdminAuth, slideAdminCookie, async (_req, res) => {
     return;
   }
 
+  // The master (break-glass) account is excluded from admin listings. Matched on is_master
+  // rather than a literal employee_id, so the master's id never appears in this source —
+  // hardcoding it here would hand the most privileged login to anyone reading the repo.
   const rows = await db.execute<{
     id: string; name: string; role: string; employee_id: string;
     is_active: boolean; created_at: Date;
   }>(sql`SELECT id, name, role, employee_id, is_active, created_at
-         FROM users ORDER BY name`);
+         FROM users
+         WHERE is_master = false
+         ORDER BY name`);
   const payload = {
     users: rows.rows.map((r) => ({
       id: r.id, name: r.name, role: r.role,
@@ -433,6 +449,29 @@ router.post("/users/:id/reset-password", requireAdminAuth, slideAdminCookie, asy
     return;
   }
   const password_hash = await bcrypt.hash(password, 12);
+
+  // The master (break-glass) account cannot be reset from the panel. Its whole purpose is to
+  // be the credential that no other admin can take over — if any admin could reset it, the
+  // first compromised admin account would hand over the most privileged login in the system.
+  // Recovery is deliberately still possible, but only from the server console
+  // (scripts/reset-admin.mjs), which needs shell access to the host.
+  const masterCheck = await db.execute<{ is_master: boolean }>(
+    sql`SELECT is_master FROM users WHERE id = ${id}`,
+  );
+  if (masterCheck.rows[0]?.is_master) {
+    await auditLog({
+      event: "USER_PASSWORD_RESET",
+      operatorId: req.admin?.adminId,
+      detail: `REFUSED: attempted panel reset of the master account (${id})`,
+      ip: req.ip,
+    });
+    res.status(403).json({
+      error: "master_protected",
+      message: "The master account can only be reset from the server console.",
+    });
+    return;
+  }
+
   // PRD §Phase-1:203 — an admin reset sets a temporary password, so re-arm the
   // forced-change flag: the user must set their own password on next login,
   // exactly like first login (APP-FLOW §5). Without this, a user whose flag was
@@ -832,6 +871,41 @@ router.patch("/report-output-settings", requireAdminAuth, slideAdminCookie, asyn
         res.status(400).json({ error: "invalid_archive_root", message: "archiveRoot max 500 chars." });
         return;
       }
+      // Verify the path is usable NOW, rather than letting the first report
+      // download discover it. The archive writer swallows write failures by
+      // design — archival must never break a download — so an unwritable root
+      // used to fail silently at write time as a server log line: every report
+      // stopped being archived and nothing said so. Probing here turns that into
+      // an immediate error the admin sees while setting the value.
+      //
+      // This creates the directory if it does not exist, which the writer would
+      // have done on the first archive anyway.
+      //
+      // Bounded by a timeout on purpose: a probe against a pseudo-filesystem
+      // (e.g. /proc/...) can block rather than fail, which would hang the admin's
+      // save request indefinitely. Better to report "not usable" than to hang.
+      try {
+        const probe = async () => {
+          await mkdir(root, { recursive: true });
+          const file = path.join(root, `.write-probe-${process.pid}`);
+          await writeFile(file, "");
+          await unlink(file);
+        };
+        let timer: NodeJS.Timeout | undefined;
+        await Promise.race([
+          probe(),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error("timed out after 5000ms")), 5000);
+            timer.unref?.();
+          }),
+        ]).finally(() => clearTimeout(timer));
+      } catch (err) {
+        res.status(400).json({
+          error: "invalid_archive_root",
+          message: `archiveRoot is not writable: ${err instanceof Error ? err.message : String(err)}`,
+        });
+        return;
+      }
     }
     patch.archiveRoot = root || null;
   }
@@ -963,6 +1037,59 @@ router.post("/notifications/broadcast", requireAdminAuth, slideAdminCookie, asyn
   });
 
   res.status(201).json({ success: true, targetRole: rawRole });
+});
+
+// ─── 200% QA verification (loading + splicing gates) ────────────────────────────
+// The admin portal carries its own cookie, so it cannot use the attachActor route the
+// operator screens read (/api/verification-settings). Both doors call the same helpers —
+// one implementation, no chance of the two drifting apart.
+//
+// The GET here exists so the admin page can prefill the current values; the operator-facing
+// GET already serves everyone else.
+router.get("/verification-settings", requireAdminAuth, slideAdminCookie, async (_req, res) => {
+  res.json({
+    settings: {
+      loadingQaRequired: await getQaRequired("loadingQaRequired"),
+      splicingQaRequired: await getQaRequired("splicingQaRequired"),
+    },
+  });
+});
+
+router.patch("/verification-settings", requireAdminAuth, slideAdminCookie, async (req: AdminAuthRequest, res: Response) => {
+  const body = req.body as { loadingQaRequired?: unknown; splicingQaRequired?: unknown } | null;
+
+  // Either gate, or both — the two are independent, so a partial body must not rewrite the
+  // other one.
+  const changes: string[] = [];
+  for (const gate of ["loadingQaRequired", "splicingQaRequired"] as const) {
+    const next = body?.[gate];
+    if (next === undefined) continue;
+    if (typeof next !== "boolean") {
+      res.status(400).json({ error: `${gate} must be a boolean` });
+      return;
+    }
+    const { before } = await setQaRequired(gate, next, req.admin?.username);
+    changes.push(`${gate} ${before} -> ${next}`);
+  }
+
+  if (changes.length === 0) {
+    res.status(400).json({ error: "Provide loadingQaRequired, splicingQaRequired, or both" });
+    return;
+  }
+
+  await auditLog({
+    event: "QA_VERIFICATION_SETTINGS_UPDATED",
+    operatorId: req.admin?.adminId,
+    detail: `${changes.join("; ")} (admin portal)`,
+    ip: req.ip,
+  });
+
+  res.json({
+    settings: {
+      loadingQaRequired: await getQaRequired("loadingQaRequired"),
+      splicingQaRequired: await getQaRequired("splicingQaRequired"),
+    },
+  });
 });
 
 export default router;

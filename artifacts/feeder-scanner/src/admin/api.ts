@@ -150,7 +150,29 @@ export const adminApi = {
     archiveEnabled?: boolean;
     archiveRoot?: string | null;
   }) => call<{ settings: ReportOutputSettings }>("PATCH", "/admin/report-output-settings", patch),
+
+  // 200% QA verification — the splicing gate. Off auto-approves the splices instead of
+  // skipping the step; the value is snapshotted per session, so flipping it never changes a
+  // changeover already in the QA queue.
+  getVerificationSettings: () =>
+    call<{ settings: QaVerificationSettings }>("GET", "/admin/verification-settings"),
+  updateVerificationSettings: (patch: Partial<QaVerificationSettings>) =>
+    call<{ settings: QaVerificationSettings }>("PATCH", "/admin/verification-settings", patch),
 };
+
+/**
+ * The two 200% QA gates, one per stage. They are independent — flipping one must not silently
+ * rewrite the other, which is why the PATCH takes a Partial.
+ *
+ *   loadingQaRequired  — a completed load goes to QA (ON) or auto-confirms (OFF)
+ *   splicingQaRequired — splicing queues for QA (ON) or is auto-approved at submission (OFF)
+ *
+ * Both default ON, so they only change when someone deliberately switches them off.
+ */
+export interface QaVerificationSettings {
+  loadingQaRequired: boolean;
+  splicingQaRequired: boolean;
+}
 
 export interface ReportOutputSettings {
   clientFolderEnabled: boolean;

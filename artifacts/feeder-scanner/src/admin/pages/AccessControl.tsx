@@ -35,6 +35,24 @@ const EMPTY_DEVICE: NewDevice = {
   status: "active",
 };
 
+/**
+ * Does this allow-list entry admit EVERY address?
+ *
+ * `0.0.0.0/0` is a legitimate admin choice, but in the UI it looked exactly like
+ * `192.168.10.0/24` — same grey row, same plain text — so a range that disables
+ * the device guard entirely was indistinguishable from a normal subnet. This
+ * exists to make that case visible and to force a confirmation before saving it.
+ *
+ * Deliberately a shape check, not a re-implementation of the server's parser:
+ * the server validates and rejects malformed entries on save
+ * (`isValidIpOrCidr`, api-server/src/lib/ipMatch.ts), and a false positive here
+ * costs one extra confirm click while a false negative would hide an allow-all
+ * range. A bare `/0` suffix is what both `0.0.0.0/0` and `::/0` reduce to.
+ */
+function coversAllAddresses(entry: string): boolean {
+  return /\/0$/.test(entry.trim());
+}
+
 export default function AccessControl() {
   const [devices, setDevices] = useState<Device[]>([]);
   const [settings, setSettings] = useState<SecuritySettings | null>(null);
@@ -65,6 +83,15 @@ export default function AccessControl() {
     if (!editDevice) return;
     if (!editForm.deviceName.trim() || !editForm.allowedIp.trim()) {
       setError("Device name and allowed IP are required.");
+      return;
+    }
+    // Same guard as the create path — an edit can widen a subnet to everything.
+    if (
+      coversAllAddresses(editForm.allowedIp) &&
+      !window.confirm(
+        `"${editForm.allowedIp.trim()}" allows EVERY address — the device allow-list will stop restricting anything. Save it anyway?`,
+      )
+    ) {
       return;
     }
     try {
@@ -119,6 +146,16 @@ export default function AccessControl() {
   async function handleAddDevice() {
     if (!newDevice.deviceName.trim() || !newDevice.allowedIp.trim()) {
       setError("Device name and allowed IP are required.");
+      return;
+    }
+    // An allow-all range disables the device guard for every address. Make it an
+    // explicit choice rather than something one keystroke away from a normal subnet.
+    if (
+      coversAllAddresses(newDevice.allowedIp) &&
+      !window.confirm(
+        `"${newDevice.allowedIp.trim()}" allows EVERY address — the device allow-list will stop restricting anything. Save it anyway?`,
+      )
+    ) {
       return;
     }
     try {
@@ -260,6 +297,23 @@ export default function AccessControl() {
                             }}
                           >
                             ⚠ Invalid IP entry — review and correct
+                          </span>
+                        )}
+                        {/* A /0 is valid, so it passes the check above and used to
+                            render as plain text — indistinguishable from a normal
+                            subnet, while actually switching the device guard off
+                            for every address on the network. Amber, not red: this
+                            is a legitimate choice, just a loud one. */}
+                        {d.allowedIpValid !== false && coversAllAddresses(d.allowedIp) && (
+                          <span
+                            title="This range covers EVERY address — while it is in place the device allow-list does not restrict anything."
+                            style={{
+                              marginLeft: 8, fontSize: 11, padding: "2px 7px", borderRadius: 4,
+                              background: "rgba(255,170,0,0.15)", color: "#ffaa00",
+                              whiteSpace: "nowrap", fontWeight: 600,
+                            }}
+                          >
+                            ⚠ ALLOW ALL
                           </span>
                         )}
                       </td>

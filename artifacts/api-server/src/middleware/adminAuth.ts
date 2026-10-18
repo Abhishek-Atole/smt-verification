@@ -1,4 +1,5 @@
 import type { NextFunction, Request, Response } from "express";
+import { matchesIp } from "../lib/ipMatch";
 import jwt, { type JwtPayload } from "jsonwebtoken";
 import { logger } from "../lib/logger";
 
@@ -107,9 +108,21 @@ export function requireAdminIp(req: Request, res: Response, next: NextFunction):
     next();
     return;
   }
-  const allowed = new Set(raw.split(",").map((s) => s.trim()).filter(Boolean));
+  const allowed = raw.split(",").map((s) => s.trim()).filter(Boolean);
   const ip = (req.ip ?? "").replace(/^::ffff:/, "");
-  if (!allowed.has(ip)) {
+  // matchesIp, NOT an exact Set lookup.
+  //
+  // The exact match silently refused every CIDR entry: a shop's operator PCs are a SUBNET, not a
+  // list of literals anyone knows at install time, so `192.168.10.0/24` sat in the allow-list
+  // matching nothing. This is the same matcher the Module 10 device guard uses, so the two layers
+  // cannot disagree about what an entry means — and it is why the shipped allow-list can be widened
+  // to the shop's subnet rather than left empty (empty means ALLOW ALL, which deletes the layer
+  // instead of widening it).
+  //
+  // The recovery path depends on this: while the app is locked, the administrator reaches the
+  // Activation page from an OPERATOR PC — a different box from the server — and the admin router's
+  // IP gate runs before any credential check and answers 404 to a non-allowlisted IP.
+  if (!allowed.some((entry) => matchesIp(ip, entry))) {
     logger.warn({ ip }, "Admin request from non-allowlisted IP");
     res.status(404).json({ error: "Not found" });
     return;

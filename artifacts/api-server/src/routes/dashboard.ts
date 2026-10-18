@@ -1,7 +1,9 @@
 import { Router, type IRouter } from "express";
 import { db } from "@workspace/db";
 import { sessionsTable, scanRecordsTable, spliceRecordsTable } from "@workspace/db/schema";
-import { eq, sql, desc, and, gte } from "drizzle-orm";
+import { normalizeFeederNumber } from "../lib/feederNumber";
+import { getLiveSessionIds } from "../lib/liveSessions";
+import { eq, sql, desc, and, gte, isNull, inArray } from "drizzle-orm";
 import { AnalyticsService } from "../services/analytics-service";
 import { attachActor, requireRole, type AuthRequest } from "../middleware/auth";
 
@@ -9,14 +11,36 @@ const router: IRouter = Router();
 
 router.use(attachActor);
 
+/**
+ * The session ids a dashboard aggregate is allowed to read.
+ *
+ * Every endpoint below aggregates scans in memory, and `scan_records` carries no
+ * `deletedAt` of its own — a scan disappears with its session. So "which scans
+ * count?" is really "which sessions still exist?", and answering that separately
+ * in each endpoint is how the numbers drifted: none of them asked at all, so a
+ * changeover sitting in the Trash kept counting toward the KPIs.
+ *
+ * A requested `?sessionId=` is intersected with the live set rather than
+ * trusted: asking for a trashed session must return nothing, not its history.
+ */
+async function scopedSessionIds(requested: number | null): Promise<number[]> {
+  const live = await getLiveSessionIds();
+  if (requested === null) return live;
+  return live.includes(requested) ? [requested] : [];
+}
+
+/** Scans belonging to the sessions an endpoint may read. */
+async function scopedScans(ids: number[]): Promise<Array<typeof scanRecordsTable.$inferSelect>> {
+  if (ids.length === 0) return [];
+  return db.select().from(scanRecordsTable).where(inArray(scanRecordsTable.sessionId, ids));
+}
+
 // Dashboard KPI endpoint
 router.get("/dashboard/kpi", requireRole("operator", "qa", "supervisor", "admin"), async (req: AuthRequest, res) => {
   try {
     const sessionId = req.query.sessionId ? Number(req.query.sessionId) : null;
 
-    const scans = await (sessionId
-      ? db.select().from(scanRecordsTable).where(eq(scanRecordsTable.sessionId, sessionId))
-      : db.select().from(scanRecordsTable));
+    const scans = await scopedScans(await scopedSessionIds(sessionId));
 
     const validScans = scans
       .filter(scan => scan.validationResult !== null || scan.status !== null)
@@ -52,9 +76,7 @@ router.get("/dashboard/verification", requireRole("operator", "qa", "supervisor"
     const sessionId = req.query.sessionId ? Number(req.query.sessionId) : null;
     const limit = req.query.limit ? Number(req.query.limit) : 50;
 
-    const scans = await (sessionId
-      ? db.select().from(scanRecordsTable).where(eq(scanRecordsTable.sessionId, sessionId))
-      : db.select().from(scanRecordsTable));
+    const scans = await scopedScans(await scopedSessionIds(sessionId));
     
     // Return paginated results with most recent first
     const records = scans
@@ -89,12 +111,21 @@ router.get("/dashboard/alarms", requireRole("operator", "qa", "supervisor", "adm
   try {
     const sessionId = req.query.sessionId ? Number(req.query.sessionId) : null;
 
-    let query: any = db.select().from(scanRecordsTable).where(eq(scanRecordsTable.validationResult, "mismatch"));
-    if (sessionId) {
-      query = query.where(eq(scanRecordsTable.sessionId, sessionId));
-    }
-
-    const mismatchScans = await query;
+    // One explicit `and(...)` rather than a `query = query.where(...)` chain: the
+    // previous chain left it ambiguous whether the second `.where()` replaced the
+    // mismatch filter or added to it, and this endpoint is *only* about mismatches.
+    const alarmIds = await scopedSessionIds(sessionId);
+    const mismatchScans = alarmIds.length === 0
+      ? []
+      : await db
+          .select()
+          .from(scanRecordsTable)
+          .where(
+            and(
+              eq(scanRecordsTable.validationResult, "mismatch"),
+              inArray(scanRecordsTable.sessionId, alarmIds),
+            ),
+          );
 
     // Group by feeder to find problematic feeders
     const feederMap = new Map<
@@ -103,10 +134,12 @@ router.get("/dashboard/alarms", requireRole("operator", "qa", "supervisor", "adm
     >();
 
     for (const scan of mismatchScans) {
-      const key = scan.feederNumber;
+      // Normalised key so one physical feeder restyled between sessions is not split in two.
+      const key = normalizeFeederNumber(scan.feederNumber);
+      if (!key) continue;
       if (!feederMap.has(key)) {
         feederMap.set(key, {
-          feederNumber: key,
+          feederNumber: scan.feederNumber,
           mismatchCount: 0,
           lastOccurrence: new Date(scan.scannedAt),
           partNumbers: new Set(),
@@ -147,13 +180,7 @@ router.get("/dashboard/operator", requireRole("qa", "supervisor", "admin"), asyn
   try {
     const sessionId = req.query.sessionId ? Number(req.query.sessionId) : null;
 
-    // @ts-ignore - Drizzle query builder type inference issue
-    let query: any = db.select().from(scanRecordsTable);
-    if (sessionId) {
-      query = query.where(eq(scanRecordsTable.sessionId, sessionId));
-    }
-
-    const scans = await query;
+    const scans = await scopedScans(await scopedSessionIds(sessionId));
 
     // Since operatorId is not tracked per scan, provide session-level operator metrics
     const totalScans = scans.length;
@@ -168,10 +195,12 @@ router.get("/dashboard/operator", requireRole("qa", "supervisor", "admin"), asyn
     >();
 
     for (const scan of scans) {
-      const feederNum = scan.feederNumber;
+      // Normalised key — see the mismatch map above.
+      const feederNum = normalizeFeederNumber(scan.feederNumber);
+      if (!feederNum) continue;
       if (!feederMap.has(feederNum)) {
         feederMap.set(feederNum, {
-          feederNumber: feederNum,
+          feederNumber: scan.feederNumber,
           scanCount: 0,
           passCount: 0,
           defectCount: 0,
@@ -215,9 +244,7 @@ router.get("/dashboard/time-analysis", requireRole("qa", "supervisor", "admin"),
   try {
     const sessionId = req.query.sessionId ? Number(req.query.sessionId) : null;
 
-    const scans = await (sessionId
-      ? db.select().from(scanRecordsTable).where(eq(scanRecordsTable.sessionId, sessionId))
-      : db.select().from(scanRecordsTable));
+    const scans = await scopedScans(await scopedSessionIds(sessionId));
 
     const validScans = scans.filter(scan => scan.validationResult !== null);
 
@@ -242,9 +269,7 @@ router.get("/dashboard/feeder-analysis", requireRole("operator", "qa", "supervis
   try {
     const sessionId = req.query.sessionId ? Number(req.query.sessionId) : null;
 
-    const scans = await (sessionId
-      ? db.select().from(scanRecordsTable).where(eq(scanRecordsTable.sessionId, sessionId))
-      : db.select().from(scanRecordsTable));
+    const scans = await scopedScans(await scopedSessionIds(sessionId));
 
     const validScans = scans.filter(scan => scan.validationResult !== null);
 
@@ -278,9 +303,7 @@ router.get("/dashboard/component-analysis", requireRole("operator", "qa", "super
   try {
     const sessionId = req.query.sessionId ? Number(req.query.sessionId) : null;
 
-    const scans = await (sessionId
-      ? db.select().from(scanRecordsTable).where(eq(scanRecordsTable.sessionId, sessionId))
-      : db.select().from(scanRecordsTable));
+    const scans = await scopedScans(await scopedSessionIds(sessionId));
     const validScans = scans.filter(scan => scan.validationResult !== null);
     const componentMetrics = AnalyticsService.aggregateByComponent(validScans as Array<{ partNumber: string | null; description: string | null; validationResult: string }>);
 
@@ -313,12 +336,15 @@ router.get("/dashboard/traceability/:panelId", requireRole("operator", "qa", "su
   try {
     const { panelId } = req.params;
 
-    // Find scans matching this feeder or component ID
-    const allScans = await db.select().from(scanRecordsTable);
+    // Find scans matching this feeder or component ID. Scoped to live sessions —
+    // a thrown-away changeover's scans are not traceability anyone wants back.
+    const allScans = await scopedScans(await scopedSessionIds(null));
     
-    // Filter by panelId (can be feederNumber, feeder_id, or component_id)
-    const panelScans = allScans.filter((scan) => 
-      scan.feederNumber === panelId || 
+    // Filter by panelId (can be feederNumber, feeder_id, or component_id). The feeder arm is
+    // format-insensitive so searching "FL32" finds scans recorded as "FL-32".
+    const panelKey = normalizeFeederNumber(String(panelId));
+    const panelScans = allScans.filter((scan) =>
+      (panelKey !== "" && normalizeFeederNumber(scan.feederNumber) === panelKey) ||
       String(scan.feederId) === panelId ||
       String(scan.componentId) === panelId
     );
@@ -358,10 +384,15 @@ router.get("/dashboard/efficiency", requireRole("qa", "supervisor", "admin"), as
   try {
     const sessionId = req.query.sessionId ? Number(req.query.sessionId) : null;
 
-    // Get session info
+    // Get session info. Only a live session can carry an efficiency figure: a
+    // trashed one has no meaningful elapsed time, and reporting a duration for
+    // work that was thrown away is worse than reporting none.
     const sessionQuery = sessionId
-      ? await db.select().from(sessionsTable).where(eq(sessionsTable.id, sessionId))
-      : await db.select().from(sessionsTable);
+      ? await db
+          .select()
+          .from(sessionsTable)
+          .where(and(eq(sessionsTable.id, sessionId), isNull(sessionsTable.deletedAt)))
+      : await db.select().from(sessionsTable).where(isNull(sessionsTable.deletedAt));
 
     const sessionInfo = sessionQuery.length > 0 ? sessionQuery[0] : null;
 
@@ -404,6 +435,15 @@ router.get("/dashboard/efficiency", requireRole("qa", "supervisor", "admin"), as
 
 router.get("/dashboard/splice-stats", requireRole("operator", "qa", "supervisor", "admin"), async (req: AuthRequest, res) => {
   try {
+    // NOTE — deliberately NOT scoped to live sessions, unlike every other
+    // endpoint in this file. `splice_records.changeoverId` is a text column
+    // holding two different things depending on who wrote the row: sometimes the
+    // formatted session code (`SMT_YYYYMMDD_NNNNNN`, see sessions.ts:2789), and
+    // sometimes the bare numeric session id as a string (sessions.ts:2176).
+    // There is no single mapping from a live session to its splice rows, so any
+    // filter here would silently drop real splices for whichever form it guessed
+    // wrong. Left unfiltered on purpose; fixing it needs the write paths
+    // canonicalised first, not a guess at the read path.
     const [totals] = await db
       .select({
         total: sql<number>`count(*)::int`,

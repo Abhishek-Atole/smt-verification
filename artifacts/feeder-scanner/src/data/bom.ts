@@ -1,4 +1,5 @@
 import type { BOMEntry, ComponentOption } from "@/types";
+import { matchesBomValue } from "@/utils/scanMatch";
 
 export const BOM_DATA: BOMEntry[] = [
   {
@@ -35,11 +36,11 @@ export const validateComponent = (
     return null;
   }
 
-  const normalized = scannedValue.trim().toUpperCase();
-
+  // Exact, or after stripping one configured vendor prefix/suffix (utils/scanMatch) — a spool
+  // label that reads `30PCQ05S8F5600T5E` still matches the BOM's `CQ05S8F5600T5E`.
   return (
     entry.alternatives.find(
-      (alt) => alt.mpn.toUpperCase() === normalized || alt.partId.toUpperCase() === normalized,
+      (alt) => matchesBomValue(scannedValue, alt.mpn) || matchesBomValue(scannedValue, alt.partId),
     ) ?? null
   );
 };

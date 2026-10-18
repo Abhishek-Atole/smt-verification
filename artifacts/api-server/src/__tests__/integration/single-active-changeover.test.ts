@@ -38,12 +38,17 @@ let bomItemsTable: typeof import("@workspace/db/schema")["bomItemsTable"];
 let sessionsTable: typeof import("@workspace/db/schema")["sessionsTable"];
 let signAccessToken: typeof import("../../lib/authTokens")["signAccessToken"];
 
-const qaId = randomUUID(); // actor A — QA who can create + close
+// Actor A creates changeovers AND confirms them through the QA queue, so it must be a role
+// that can do both. It used to be `qa`: starting a changeover is now supervisor + operator
+// (lib/access.ts in feeder-scanner), while a supervisor may still complete a QA review, so A
+// is a supervisor. B stays an operator. The rule under test — one open changeover per login,
+// FIFO close — is role-agnostic; the roles only have to be distinct logins with create rights.
+const supId = randomUUID(); // actor A — supervisor who can create and confirm
 const opBId = randomUUID(); // actor B — independent operator
 let bomId: number;
 const createdIds: number[] = [];
 
-function cookie(userId: string, name: string, role: "qa" | "operator"): string {
+function cookie(userId: string, name: string, role: "qa" | "supervisor" | "operator"): string {
   const token = signAccessToken({
     userId,
     username: `sa-${role}-${userId.slice(0, 8)}`,
@@ -54,7 +59,7 @@ function cookie(userId: string, name: string, role: "qa" | "operator"): string {
   });
   return `smt_token=${token}`;
 }
-const cookieA = () => cookie(qaId, "SingleActive QA", "qa");
+const cookieA = () => cookie(supId, "SingleActive Supervisor", "supervisor");
 const cookieB = () => cookie(opBId, "SA Operator B", "operator");
 
 function createBody(panel: string) {
@@ -105,7 +110,7 @@ describe.runIf(runIntegration)("single-active changeover per login + FIFO close 
     app.set("trust proxy", 1);
 
     await db.insert(usersTable).values([
-      { id: qaId, name: "SingleActive QA", role: "qa", employee_id: `SA-QA-${Date.now()}` },
+      { id: supId, name: "SingleActive Supervisor", role: "supervisor", employee_id: `SA-SUP-${Date.now()}` },
       { id: opBId, name: "SA Operator B", role: "operator", employee_id: `SA-OPB-${Date.now()}` },
     ]);
     const [bom] = await db.insert(bomsTable)
@@ -120,7 +125,7 @@ describe.runIf(runIntegration)("single-active changeover per login + FIFO close 
       await db.delete(sessionsTable).where(eq(sessionsTable.id, id));
     }
     if (bomId) await db.delete(bomsTable).where(eq(bomsTable.id, bomId));
-    await db.delete(usersTable).where(eq(usersTable.id, qaId));
+    await db.delete(usersTable).where(eq(usersTable.id, supId));
     await db.delete(usersTable).where(eq(usersTable.id, opBId));
   });
 
@@ -135,7 +140,7 @@ describe.runIf(runIntegration)("single-active changeover per login + FIFO close 
     expect(res.body.status).toBe("active");
     // The operator of record must be the actor's REAL name (users.name), not the
     // login/username the body sent (createBody sends operatorName "SA Operator").
-    expect(res.body.operatorName).toBe("SingleActive QA");
+    expect(res.body.operatorName).toBe("SingleActive Supervisor");
   });
 
   test("report payload carries the real operator name + roster QA/supervisor names", async () => {
@@ -145,7 +150,7 @@ describe.runIf(runIntegration)("single-active changeover per login + FIFO close 
       .set("Cookie", cookieA());
     expect(res.status).toBe(200);
     // Operator = resolved real name (users.name), overriding the body's login-ish value.
-    expect(res.body.session.operatorName).toBe("SingleActive QA");
+    expect(res.body.session.operatorName).toBe("SingleActive Supervisor");
     // QA and Supervisor = whatever engineer names were chosen from the roster.
     expect(res.body.session.qaName).toBe("SA Roster QA");
     expect(res.body.session.supervisorName).toBe("SA Roster Supervisor");
