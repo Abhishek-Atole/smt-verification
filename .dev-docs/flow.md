@@ -7,7 +7,8 @@ made); this file records *what the code does*, so a change can be reasoned about
 live API/browser check). Sections marked ⚠️ are mapped by route/status only — the internals have not been
 traced yet. Do not treat ⚠️ as authoritative; verify before relying on it.
 
-Last traced: **2026-09-14** (release v2.5.2).
+Last traced: **2026-10-18** (activation gate, logging, and the three data-integrity fixes). Earlier
+sections carry their own trace dates; a section older than the code it describes is a bug in this file.
 
 ---
 
@@ -18,6 +19,11 @@ Last traced: **2026-09-14** (release v2.5.2).
 | API | `smtverify-api` systemd → `/usr/bin/node dist/index.mjs` on **:3000** | `smt-verification` systemd, **:4000** |
 | Frontend | `smtverify-frontend` = **Vite dev** on **:5173**, proxies `/api` → :3000 | built `dist/`, served by the same service |
 | DB | Postgres `smtverification` | Postgres `smtverification` |
+| Logs | pino → stdout **and** rotating `logs/app.log` | same |
+
+File logging (`lib/logFile.ts`, 2026-10-17): size-rotated `app.log` → `.1` → `.2`, 10 MB × 5 files by
+default, `LOG_DIR` overrides `<cwd>/../../logs`. A filesystem error is reported once and the sink
+becomes a no-op — it never throws into a request.
 
 **Dev gotcha that has cost real time:** the API runs a **prebuilt** `dist/index.mjs` and `systemctl restart`
 does *not* rebuild it. Server-side source edits are invisible until
@@ -227,9 +233,24 @@ Other endpoints: `GET /verification/handover/operators` (the picker list), `GET 
   not wiring — check `information_schema` first.
 - **Reports.** `GET /sessions/:id/report` (+ `/pdf`, `/xlsx`), `/summary`, `/splice-state`. Report
   STATUS/MATCHED AS are synthesised on read from audit rows, not stored columns.
-- **License.** Browser-localStorage HMAC, keyed by `VITE_LICENSE_HMAC_KEY` baked into the frontend bundle.
-  Rotating that key invalidates an activated license — this is why `setup.sh` must never be re-run on a live
-  client (it rewrites `.env`), and why the in-place update scripts preserve it.
+- **Numeric path ids.** `bom.ts` and `sessions.ts` reject a non-numeric `:bomId` / `:itemId` /
+  `:sessionId` with **400** in `router.param()` — one guard per parameter, so every route carrying it
+  is covered, including ones added later. A valid-but-absent id still reaches the handler and **404**s.
+- **License / activation.** Two layers, and they answer different questions (2026-10-16/17):
+  * **Client** — `src/activation/*`: ECDSA P-256 verification against `publicKey.ts`. The private key
+    exists only on the developer's machine (`tools/keygen/keygen.js`), so the app can verify but never
+    sign. The record in localStorage is either a **trial marker** (expiry-only, explicitly not a
+    signed credential) or an **activation key** re-verified on every load. `installId` is a real
+    per-install UUID, not `getMachineId()`. Expiry is local end-of-day.
+  * **Server** — `middleware/activationGate.ts`, mounted in `app.ts` **after** `deviceGuard`. Reads
+    `x-install-id` (sent by the client's global fetch interceptor). **ENROLLMENT** while no
+    `activation_enrollments` row has a `key_id`: any install is recorded, with a server-anchored
+    `trial_started_at`. **ENFORCING** once any row does: the install must be licensed and not past
+    `valid_to`, else 403. A lookup error is not a refusal — `42P01` allows, other errors serve the
+    last-known verdict, only a definite past-due row 403s. `/admin` and `/auth` are exempt so the
+    recovery path works while locked.
+  * The server gate does not detect a patched UI; the client gate does not survive a wiped
+    localStorage. Neither replaces the other.
 
 ### 10a. Security request paths (traced by active testing, 2026-09-27)
 
@@ -253,14 +274,20 @@ exploitation testing". Facts below are what the code was observed to do.
   passes with a bootstrap warning; an unreadable allow-list fails **closed** as 503. `req.ip` comes from
   `X-Forwarded-For` **only when `TRUST_PROXY` is set** (`app.ts:33`) — so setting it with no proxy in front
   makes the allow-list forgeable. `lib/validateEnv.ts:19` refuses startup for the
-  `TRUST_PROXY` + `COOKIE_SECURE=false` **combination**, not for either alone.
+  `TRUST_PROXY` + `COOKIE_SECURE=false` **combination**, not for either alone. **`activationGate` runs
+  immediately after `deviceGuard`** (`app.ts:215`, `:266`): device identity first, then licensing.
+- **Admin IP allow-list** (`requireAdminIp`) is a *separate* layer from the device guard and now uses
+  the same `matchesIp` matcher (`lib/ipMatch.ts`), so a CIDR in `ADMIN_IP_ALLOWLIST` means the same
+  thing to both. `setup.sh` writes the shop subnet alongside loopback; an **empty** list means ALLOW
+  ALL, i.e. the layer is deleted, not opened.
 - **Attachments (deviation copies).** There is **no multipart parser**. `POST /deviations/:id/attachments`
   takes a raw body (`express.raw`, 8 MB, type-gated to `image/*` | `application/pdf` |
   `application/octet-stream`), stores bytes as `bytea` in `deviation_attachments`, and
-  `GET /deviations/:id/attachments/:attachmentId` **echoes the uploader's Content-Type back** with
-  `Content-Disposition: inline`. Images are re-encoded to WebP via `sharp`, but its catch block deliberately
-  stores the original bytes *and type* — so an SVG sharp cannot decode survives and is served inline. Only
-  CSP (`script-src 'self'`, no `'unsafe-inline'`) and `nosniff` stop it executing. `x-filename` is sanitised
+  `GET /deviations/:id/attachments/:attachmentId` echoes the uploader's Content-Type but serves with
+  **`Content-Disposition: attachment`** and **`X-Content-Type-Options: nosniff`** (`deviations.ts:633`),
+  so the payload is downloaded, never rendered in this origin. Images are re-encoded to WebP via `sharp`;
+  the catch path deliberately tolerates sharp being unavailable, but **refuses an SVG it cannot re-encode
+  with 415** (`isStoredInlineScriptRisk`) rather than storing a live document. `x-filename` is sanitised
   (`[^\w.\- ]` → `_`, 120 chars).
 
 ### 10b. How a report decides what the BOM was (traced 2026-09-28)
@@ -285,6 +312,15 @@ The snapshot is written at close — `lib/bomSnapshot.ts`, called from the two `
 transitions (`sessions.ts:2187`, `verification.ts:2268`). Freezing at creation instead is what made
 a running changeover's report ignore mid-session feeder corrections; see `decision.md`.
 
+### 10c. QA queue pagination with `autoSubmitted` (traced 2026-10-18)
+
+`GET /api/verification/qa-queue?autoSubmitted=true` (`verification.ts:1185`). The flag is read
+**before** the query. When set, the query fetches up to `MAX_UNFILTERED_QA_ROWS` (5000) with **no
+offset**, the `autoSubmittedAt !== null` filter runs in memory, and the requested page is sliced from
+that filtered set; `total` is the filtered length. When unset, the path is unchanged — SQL
+`limit`/`offset` and a real `count`. The in-memory ceiling is deliberate; rows past it would silently
+go missing.
+
 ## 11. Where each flow lives
 
 | Flow | Client | Server |
@@ -300,7 +336,8 @@ a running changeover's report ignore mid-session feeder corrections; see `decisi
 | Auth / session / lockout | `pages/Login.tsx`, auth-context | `routes/auth.ts` (`:67` flags, `:201` login, `:522` verify-override), `lib/lockoutStore.ts`, `app.ts:54-67` |
 | Device allow-list | – (server-side gate) | `middleware/deviceGuard.ts`, `lib/ipMatch.ts`, `lib/deviceStore.ts` |
 | Attachment upload / serve | `feeder/DeviationModal.tsx` | `routes/deviations.ts:298-430` |
-| License validate / enforce | `licensing/*` (guard, overlay, use-license) | **none — client-only**; see 2h in `decision.md` |
+| License / activation | `activation/*`, `licensing/*` (guard, overlay, use-license) | `middleware/activationGate.ts`, `activation_enrollments`; key issued by `tools/keygen/keygen.js` off-repo |
+| Application log file | – (server-side) | `lib/logFile.ts`, `lib/logger.ts` |
 
 ## 12. Prefix-tolerant scan matching, and BOM import / re-import ✅ (traced 2026-10-12)
 
@@ -348,6 +385,10 @@ the anchor that skips a customer title block) → `buildHeaderIndex` against `HE
 mapped field by field, skipping blank rows, repeated header rows, and rows that repeat the header.
 Failures come back as `error` strings rather than exceptions: *empty file*, *no recognisable header
 row*, *header but no data rows*.
+
+Rows **after the last row carrying a feeder number** are dropped and returned as `ignoredTrailing`
+(`bom.ts:385-389`). **Both** import and re-import now return that list in the response
+(`bom.ts:1251`, `:1608`) — before 2026-10-17 the ordinary import discarded them silently.
 
 `assignSrNo` then fills every Sr No: blanks generated by position in file order skipping numbers the
 file already uses, duplicates reported, and `renumberSrNo: true` numbering everything 1..N.

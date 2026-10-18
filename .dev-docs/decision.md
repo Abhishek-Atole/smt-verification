@@ -6683,7 +6683,7 @@ So failed logins **and lockout events specifically** are queryable — not just
 written to a transient log. `audit_logs` holds 21 rows for the other audited
 actions. No findings in 2g.
 
-### 2h — Licensing bypass POC + fail-closed variants (2026-09-27)
+### 2h — Licensing bypass POC + fail-closed variants (2026-09-27) — SUPERSEDED 2026-10-16 by ActivationGuard
 
 **The a2 concern is now proven, not theorised.** The signing key was recovered
 *from the shipped bundle itself* — the capability any user has by pressing
@@ -8619,3 +8619,151 @@ sessions report Asia/Kolkata).
 
 **Suites:** `pnpm verify` — unit 475, integration **442 (36 files)**, frontend 134. **Exit 0** — the
 first wholly green run since the integration suite started being run at all.
+
+---
+
+# Activation, logs, and three data-integrity fixes (2026-10-16 → 2026-10-18)
+
+Seven commits after the F1–F6 pass. Each was reproduced or measured before it was changed; caveats are
+recorded here rather than left in a commit message. One entry per commit.
+
+| Commit | Date | What changed | Why | Trade-off / risk | Status |
+|---|---|---|---|---|---|
+| `06b0687` | 2026-10-16 | ECDSA P-256 ActivationGuard; per-install UUID; trial as a local marker | The HMAC key shipped in the bundle, so licences were forgeable | Private key is off-repo; losing it means re-issuance. The client gate is still patchable, hence `d6dbac8` | CLOSED ✅ |
+| `735d6c7` | 2026-10-16 | `requireAdminIp` uses `matchesIp`; `setup.sh` admits the shop subnet; page says “this browser” | A locked admin could not reach activation from an operator PC | Live installs need a manual `.env` edit + restart; no release writes `.env` | CLOSED ✅ |
+| `d6dbac8` | 2026-10-17 | Server activation gate: enrollment → enforcing | Wiping localStorage minted a fresh trial forever | Enforcing mode refuses a wiped browser until a new key is issued | CLOSED ✅ |
+| `5bcec80` | 2026-10-17 | Rotating `logs/app.log`, redaction, graceful shutdown | Logs went to stdout only; no operator-readable history | Disk bounded at ~cap × (keep+1); filesystem errors degrade to a no-op | CLOSED ✅ |
+| `1ca0aff` | 2026-10-17 | Import response returns `ignoredTrailing` | Trailing sign-off rows were discarded silently | Additive response field only | CLOSED ✅ |
+| `6128098` | 2026-10-17 | `autoSubmitted` filter runs before pagination | The filter ran on one page and reported that page as the total | In-memory path bounded at 5000 rows | CLOSED ✅ |
+| `5b9b2cb` | 2026-10-18 | `router.param()` rejects non-numeric ids | Sibling routes answered 500 for bad input | 400 for non-numeric; a valid-but-absent id still 404s | CLOSED ✅ |
+
+## [2026-10-16] 06b0687 — ActivationGuard replaces the HMAC licence system
+**Status:** CLOSED ✅ — supersedes 2h.
+
+**The 2h finding was a real bypass, not a theoretical one.** `LICENSE_HMAC_KEY` sat in the frontend
+bundle, so anyone could recover it from view-source and mint a paid-tier licence with the app's own
+signing routine. A symmetric key inside the verifier cannot be fixed by validating harder — b4/b5
+already blocked every *deficient* licence; the forged one was valid by every check the app performed.
+
+Replaced with **ECDSA P-256**. The private key exists only on the developer's machine
+(`tools/keygen/keygen.js`, `node:crypto` only); the app ships only `publicKey.ts`, so it can verify
+and cannot sign. `verify.ts` checks the signature **first**, then product / install / date;
+`status.ts` maps the result onto the existing `LicenseStatus` vocabulary, so the overlay, banners and
+guard did not change. The issuer emits raw `r||s` because WebCrypto rejects the DER that
+`crypto.sign()` produces.
+
+Three parts of the old design were wrong in ways that only showed up when exercised:
+
+* **The install id was `getMachineId()`** — a browser constant, so every install was identical and a
+  key issued for one shop worked in every other. Replaced with a real per-install UUID.
+* **The trial locked itself out on the second load**, because the trial was stored as if it were a
+  signed credential. A trial is now an explicit local marker and is documented as **not a licence** —
+  the app cannot sign, so it cannot produce one.
+* **Expiry was `T23:59:59Z`**, which is the *next* day in IST. Now local end-of-day.
+
+`setup.sh` no longer auto-issues a 365-day licence at install: that step signed with the bundled key,
+i.e. it *was* the weakness. Installs now start on the trial.
+
+## [2026-10-17] d6dbac8 — server-side activation gate: enrollment, then enforcement
+**Status:** CLOSED ✅.
+
+`installId` lives in localStorage, so `localStorage.removeItem('installId')` mints a fresh identity.
+Without a server record that is a fresh trial every time: the attack is not editing the licence, it is
+changing **who the server thinks it is talking to**.
+
+`middleware/activationGate.ts` mirrors `deviceGuard`'s split:
+
+* **ENROLLMENT** — no row anywhere has a `key_id`: any install is accepted and recorded, with a
+  **server-anchored** `trial_started_at`. The window is entered by installing, not by the client
+  asking for it.
+* **ENFORCING** — at least one row has a `key_id`: the request's install id must match a licensed row
+  that is not past `valid_to`, else **403**. Nothing is granted in this mode, so a wiped browser must
+  obtain a new key.
+
+A lookup error is **not** a refusal: a missing table (`42P01`) allows, because the migration may not
+have run; any other error serves the last-known verdict for that install; only a definite past-due row
+403s. Denying on a Postgres hiccup would turn a transient fault into an app-wide outage.
+
+Wiring, changed together so none can drift: schema + idempotent migration + `setup.sh` +
+`package-release` keep-list; the boot guard requires `activation_enrollments.install_id`, so a missing
+table fails at boot rather than silently allowing at runtime; mounted in `app.ts` **after**
+`deviceGuard`; `/admin` and `/auth` exempt so the recovery path works while locked; the client sends
+`x-install-id` from its global fetch interceptor.
+
+The server gate does not make the client gate redundant, and vice versa: the server cannot see a
+patched UI, and the client gate is what renders the activation screen.
+
+## [2026-10-16] 735d6c7 — the admin recovery path was unreachable while locked
+**Status:** CLOSED ✅.
+
+The Activation page is the only way to enter a new key, and while the app is locked an administrator
+reaches it from an **operator PC** — a different box from the server. Two layers refused that, and the
+second refused first.
+
+1. `requireAdminIp` did an **exact set lookup** of `ADMIN_IP_ALLOWLIST`, so the shipped
+   `127.0.0.1,::1` allowed only a browser on the server itself, and any CIDR entry would have matched
+   nothing. It now uses `matchesIp` — the same matcher as the Module 10 device guard — so the two
+   layers cannot disagree about what an entry means.
+2. `setup.sh` wrote loopback-only. It now includes the shop's own subnet (derived from `$LAN_IP`).
+   Widened, not emptied: an empty `ADMIN_IP_ALLOWLIST` means ALLOW ALL, which deletes the layer
+   rather than opening it.
+3. The page now says activation must happen in **this** browser. The install id is browser-local, so
+   an admin who "activates it for the operator" from their own PC activates the wrong profile and the
+   locked one stays locked — while looking like it worked.
+
+**Live installs are not covered by a release.** The update scripts preserve `.env`, so the admin
+allow-list must be edited and the service restarted by hand on an existing client.
+
+## [2026-10-17] 5bcec80 — application logs reach a file, not just stdout
+**Status:** CLOSED ✅.
+
+`logs/` has always existed — `setup.sh` creates it and the systemd unit grants `ReadWritePaths` on it
+— but pino had no destination, so nothing was ever written. Under journald that is fine; for an
+operator who wants yesterday's log without root, it is useless.
+
+`lib/logFile.ts` is a size-rotated writable: `app.log` → `.1` → `.2`, keeping `keep` files, so growth
+is bounded at roughly `cap × (keep + 1)`; 10 MB / 5 files by default. Every filesystem error is
+caught, reported **once** to stderr, and the sink becomes a no-op — a logger that throws on a full
+disk kills the request it was logging. Redaction was extended to `x-install-id`, `password`,
+`activationKey` and `licenseKey`. `resolveLogDir()` prefers `LOG_DIR`, else `<cwd>/../../logs`, which
+is the repo root for both `pnpm --filter` and the packaged service.
+
+**A bug in the shutdown path, found by the tests:** `_final` only called its callback inside
+`stream?.end(...)`, so when the sink had been disabled the stream never finished and shutdown hung —
+exactly the unavailable-destination path the change exists to make safe. Fixed to call the callback in
+every branch.
+
+## [2026-10-17] 1ca0aff — the ordinary BOM import silently discarded trailing rows
+**Status:** CLOSED ✅.
+
+**BOM import discarded trailing rows without saying so.** `sheetRowsToItems` drops a
+sheet's trailing sign-off rows and returns them as `ignoredTrailing`; the re-import route reported
+that list, and `POST /bom/:bomId/import` did not. Same shape as the original CSV bug: data gone, no
+indication to the operator. The import response now carries `ignoredTrailing` alongside
+`imported`/`skipped`/`errors`.
+
+## [2026-10-17] 6128098 — the `autoSubmitted` filter paginated one page, not the whole set
+**Status:** CLOSED ✅.
+
+**The filter ran on one page and called it the total.** The filter ran
+on the **already-paginated** result and reported `rows.length` as the total, so the total was the size
+of one filtered page and matching rows beyond page 1 were unreachable. It lives in the QA-queue route
+(`verification.ts:1185`), not in `sessions.ts`. The flag is now read before the query; when set, the
+query fetches a bounded `MAX_UNFILTERED_QA_ROWS` (5000) with no offset, filters, and slices the page
+in memory. The unfiltered path still pages in SQL. **The 5000 ceiling is deliberate** — matching rows
+past it would be missing; raise it if a deployment can exceed that many flagged changeovers.
+
+## [2026-10-18] 5b9b2cb — every BOM and session route rejects a non-numeric id
+**Status:** CLOSED ✅.
+
+**Non-numeric ids answered 500.** 2a-1 guarded `GET /api/bom/:id`; every sibling doing the
+same `Number(req.params.x)` was left unguarded, so `NaN` reached a query against an integer column —
+an unhandled server fault for plainly bad input. Six genuinely exposed routes remained, in three path
+parameters. Fixed with `router.param()` in `bom.ts` (`bomId`, `itemId`) and `sessions.ts`
+(`sessionId`), which runs for **every** route carrying the parameter, including routes added later. A
+per-route guard is exactly what allowed the drift. `attachActor` is router-level and still runs first,
+so authentication precedes the id check. A valid-but-absent id still reaches the handler and 404s.
+
+**Suites.** api-server **479 passed / 0 failed** after the log work; **478 passed** with one known
+load-flake timeout (`bom-sr-no.test.ts`, 16/16 alone in 2.8 s) after the id guard; pentest-findings
+24/24.
