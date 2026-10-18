@@ -27,6 +27,7 @@ import { isUniqueViolation } from "../lib/dbErrors";
 import { normalizeFeederNumber, sqlFeederExpr } from "../lib/feederNumber";
 import { internalPartNumberCandidates, matchesBomValue } from "../lib/scanMatch";
 import { autoSubmitLabel } from "../lib/autoSubmitLabel";
+import { verificationRoleWouldWarn } from "../lib/verificationRoleGate";
 import {
   attachActor,
   requireOperatorSessionOwnership,
@@ -43,6 +44,23 @@ const MAX_UNFILTERED_QA_ROWS = 5000;
 const router: IRouter = Router();
 
 router.use(attachActor);
+
+// TODO(security/#2): Harden to a hard 403 after 48h of
+// VERIFICATION_ROLE_GATE_WARN monitoring confirms no legitimate role is
+// blocked. See decision.md (2026-10-18).
+function warnUnlistedVerificationRole(req: AuthRequest): void {
+  const actor = req.actor;
+  if (!actor || !verificationRoleWouldWarn(actor.role)) return;
+  req.log.warn(
+    {
+      event: "VERIFICATION_ROLE_GATE_WARN",
+      role: actor.role,
+      route: req.path,
+      actorId: actor.id,
+    },
+    "Role would be blocked by a future gate — allowing for now"
+  );
+}
 
 function toNumber(value: unknown): number {
   return Number(value);
@@ -830,6 +848,7 @@ router.get("/verification/sessions/:sessionId/final-report", requireSessionReadA
  */
 router.post("/verification/check-feeder", attachActor, async (req: AuthRequest, res) => {
   try {
+    warnUnlistedVerificationRole(req);
     const sessionId = String(req.body?.sessionId ?? "").trim();
     const feederNumber = String(req.body?.feederNumber ?? "").trim();
 
@@ -920,6 +939,7 @@ router.post("/verification/check-feeder", attachActor, async (req: AuthRequest, 
  */
 router.post("/verification/validate-mpn", attachActor, async (req: AuthRequest, res) => {
   try {
+    warnUnlistedVerificationRole(req);
     const sessionId = String(req.body?.sessionId ?? "").trim();
     const feederNumber = String(req.body?.feederNumber ?? "").trim();
     const scannedValue = String(req.body?.scannedValue ?? "").trim();
@@ -1011,6 +1031,7 @@ router.post("/verification/validate-mpn", attachActor, async (req: AuthRequest, 
  */
 router.post("/verification/save-scan", attachActor, async (req: AuthRequest, res) => {
   try {
+    warnUnlistedVerificationRole(req);
     const {
       sessionId,
       feederNumber,

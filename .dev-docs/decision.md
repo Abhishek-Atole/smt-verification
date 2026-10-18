@@ -8780,3 +8780,24 @@ rest. An account with audit history would have been password-rotated instead.
 
 **Pre-delete backup:** `backups/pre-5b9b2cb-20261018-1106.dump` (628K, verified non-zero). Remaining
 admins: `Abhishek_Atole#$%_171509` (active), `Abhishek_Atole01` (inactive).
+
+## [2026-10-18] Soft role gate on the three standalone scan endpoints
+
+`/api/verification/{check-feeder,validate-mpn,save-scan}` carried `attachActor` but no role guard.
+They sit in the live hardware-scan path, so a wrong 403 stops the line; the 2d sweep deliberately left
+them alone rather than guessing.
+
+**This release only logs.** `VERIFICATION_SCAN_ROLES` is operator / qa / supervisor / admin. A request
+from any other role (today, storekeeper) emits `VERIFICATION_ROLE_GATE_WARN` with role, route and
+actor id, then continues. No role is blocked.
+
+**Why a set and not “all roles”.** Logging every role would never produce a signal. The floor set is
+the set that actually scans; storekeeper is the one role that could plausibly be mistaken for a scanner
+user, so it is the only one that can warn.
+
+**Harden after 48 h.** If the warning is quiet in the field for 48 hours, change the handler to return
+403 for roles outside the set. Do not harden before that: the routes have no in-repo caller, so the log
+is the only evidence about who calls them.
+
+**Tests:** `lib/__tests__/verificationRoleGate.test.ts` (5), and the scan routes are pinned as
+not-403 for every role in `integration/role-access-matrix.test.ts`.
