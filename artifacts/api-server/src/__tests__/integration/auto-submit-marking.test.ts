@@ -390,6 +390,13 @@ describe.runIf(runIntegration)("auto-submitted changeovers are marked, and visib
   });
 
   test("finding A — the autoSubmitted filter paginates over the WHOLE filtered set", async () => {
+    // The queue total is global. Five earlier tests in this file leave their own
+    // flagged `pending_qa` rows behind (afterAll cleans them), so without this the
+    // expected total is 3 + 5. Drop only THIS file's rows — never another file's.
+    await db.delete(scanRecordsTable).where(inArray(scanRecordsTable.sessionId, sessionIds));
+    await db.delete(sessionsTable).where(inArray(sessionsTable.id, sessionIds));
+    sessionIds.length = 0;
+
     // Three flagged and three unflagged QA-visible sessions. With a limit of 2 the flagged set needs
     // two pages; filtering after the SQL slice used to make page 2 unreachable and report the total
     // as the size of one page.
