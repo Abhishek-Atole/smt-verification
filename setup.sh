@@ -236,7 +236,13 @@ LICENCE (the app is locked until this is installed):
 
     sudo mkdir -p /etc/smtverification
     sudo cp <file>.lic /etc/smtverification/app.lic
-    sudo chmod 444 /etc/smtverification/app.lic
+    sudo chown root:$APP_USER /etc/smtverification/app.lic
+    sudo chmod 440 /etc/smtverification/app.lic
+    sudo chown root:$APP_USER /etc/smtverification
+    sudo chmod 750 /etc/smtverification
+    sudo touch /etc/smtverification/.last_verified
+    sudo chown root:$APP_USER /etc/smtverification/.last_verified
+    sudo chmod 664 /etc/smtverification/.last_verified
     sudo systemctl restart smt-verification
 
   There is no activation screen, trial or local key entry: the server verifies the
@@ -440,7 +446,7 @@ warn "1. Read credentials:  sudo cat $APP_DIR/CREDENTIALS.txt  (root-only by des
 warn "2. Open https://$LAN_IP:$PORT in a browser"
 warn "   Self-signed certificate: the browser will warn once. Accept it (or trust"
 warn "   $TLS_CERT_PATH on the client PCs) — HTTPS is required for secure cookies."
-warn "3. Licence the app: open it, copy the Device ID from the licence error page, and install the vendor-issued .lic at /etc/smtverification/app.lic"
+warn "3. Licence the app: open it, copy the Device ID from the licence error page, and install the vendor-issued .lic at /etc/smtverification/app.lic (root:$APP_USER 440; see CREDENTIALS.txt)"
 warn "4. Change all user passwords on first login"
 warn "5. Set a STATIC IP for this machine"
 warn "6. Copy daily backups from /var/backups/$DB_NAME to a NAS"

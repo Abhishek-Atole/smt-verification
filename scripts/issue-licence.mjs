@@ -24,7 +24,8 @@
  *   --key <path>       signing key (default: ~/.smtverification/signing.key)
  *
  * The private key never leaves this machine. The .lic file is safe to send to the client; place it
- * at /etc/smtverification/app.lic (readable by the service, writable only by root) and restart.
+ * at /etc/smtverification/app.lic (440 root:smt-app in a 750 directory), create the rollback anchor
+ * (.last_verified, 664 root:smt-app) and restart.
  */
 import { createSign, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -131,7 +132,13 @@ console.log("Next steps:");
 console.log("  1. Send the .lic file to the client (or copy it to the deployment machine).");
 console.log("  2. Install it:  sudo mkdir -p /etc/smtverification");
 console.log("                  sudo cp <file>.lic /etc/smtverification/app.lic");
-console.log("                  sudo chmod 444 /etc/smtverification/app.lic");
+console.log("                  sudo chown root:smt-app /etc/smtverification/app.lic");
+console.log("                  sudo chmod 440 /etc/smtverification/app.lic");
+console.log("                  sudo chown root:smt-app /etc/smtverification");
+console.log("                  sudo chmod 750 /etc/smtverification");
+console.log("                  sudo touch /etc/smtverification/.last_verified");
+console.log("                  sudo chown root:smt-app /etc/smtverification/.last_verified");
+console.log("                  sudo chmod 664 /etc/smtverification/.last_verified");
 console.log("  3. Restart the service. The gate re-reads the file on boot.\n");
 
 function requireArg(name) {
