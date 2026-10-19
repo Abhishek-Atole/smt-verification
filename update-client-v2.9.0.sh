@@ -67,7 +67,7 @@ ok "checksum verified"
 set -a; . "$APP_DIR/.env"; set +a
 [ -n "${DATABASE_URL:-}" ] || die ".env has no DATABASE_URL"
 PORT="${PORT:-4000}"
-[ -d "$APP_DIR/node_modules" ] || die "node_modules missing — run 'pnpm install --frozen-lockfile' in $APP_DIR first."
+[ -d "$APP_DIR/node_modules" ] || die "node_modules missing — run 'corepack pnpm install --frozen-lockfile' in $APP_DIR first."
 
 say "Backing up database (safety net; a full off-box backup was taken before the window)"
 BK_DIR="${BACKUP_DIR:-/var/backups/smtverification}"; mkdir -p "$BK_DIR"
@@ -87,12 +87,14 @@ chown -R smt-app:smt-app "$APP_DIR/logs" "$APP_DIR/exports" 2>/dev/null || true
 ok "source updated"
 
 say "Installing dependencies and rebuilding (a few minutes)"
-sudo -u "$BUILD_USER" env APP_DIR="$APP_DIR" CI=true bash <<'BUILD'
+sudo -u "$BUILD_USER" env APP_DIR="$APP_DIR" CI=true COREPACK_ENABLE_DOWNLOAD_PROMPT=0 bash <<'BUILD'
 set -euo pipefail
 cd "$APP_DIR"
-pnpm install --frozen-lockfile
-pnpm --filter @workspace/api-server run build
-pnpm --filter infizent-technology-suite run build
+# Corepack resolves pnpm@10.33.0 from package.json; the standalone /usr/bin/pnpm
+# on the client is 11.x and is not the version that built this lockfile.
+corepack pnpm install --frozen-lockfile
+corepack pnpm --filter @workspace/api-server run build
+corepack pnpm --filter infizent-technology-suite run build
 BUILD
 ok "build complete"
 
