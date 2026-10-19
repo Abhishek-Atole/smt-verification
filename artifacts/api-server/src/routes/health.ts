@@ -3,6 +3,7 @@ import { sql } from "drizzle-orm";
 import { db } from "@workspace/db";
 import { getPoolStats } from "./admin";
 import { getCacheStats } from "../lib/cache";
+import { verifyLicence } from "../lib/licence/verify";
 
 const router: IRouter = Router();
 
@@ -11,6 +12,15 @@ const startTime = Date.now();
 // PRD §6.3 — /health returns status, db ping + latency, pool stats, cache stats, uptime.
 // Returns 200 on success, 503 if DB is unreachable. Rate-limited at proxy level.
 router.get(["/healthz", "/health"], async (_req, res) => {
+  // While the licence is invalid, the gate deliberately keeps health reachable for monitoring.
+  // Return only liveness + the reason: DB pool counts, latency and cache hit rates are internal
+  // operational detail and are not needed to answer "is the process up?".
+  const licence = verifyLicence();
+  if (!licence.valid) {
+    res.status(200).json({ status: "locked", reason: licence.reason });
+    return;
+  }
+
   let dbOk = false;
   let dbLatencyMs = -1;
 
