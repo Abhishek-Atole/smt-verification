@@ -30,6 +30,13 @@ const redact = [
 ];
 
 const fileStream = new RotatingFileStream({ dir: resolveLogDir() });
+// pino.multistream does not attach an error listener to its destinations. Without this, a
+// permission/disk error on the log file becomes an uncaught 'error' event and kills the API
+// (seen on the client when a root-run CLI created logs/app.log first). RotatingFileStream
+// already logs and stops writing; this keeps the console logger alive.
+fileStream.on("error", (err) => {
+  console.error(`[logger] file logging disabled: ${(err as Error)?.message ?? err}`);
+});
 
 export const logger = pino(
   { level, redact },

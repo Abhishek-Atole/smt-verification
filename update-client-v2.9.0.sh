@@ -80,6 +80,10 @@ ok "backup: $BACKUP ($(du -h "$BACKUP" | cut -f1))"
 say "Stopping service and applying v2.9.0 source"
 systemctl stop "$SERVICE"
 tar -xzf "$HERE/$TARBALL" -C "$APP_DIR" --strip-components=1
+# The overlay does not delete files. Remove dev-only workspace packages left by
+# older releases; `artifacts/mockup-sandbox` is a workspace package not present
+# in pnpm-lock.yaml's importers and makes --frozen-lockfile fail.
+rm -rf "$APP_DIR/artifacts/mockup-sandbox" "$APP_DIR/lib/api-spec" "$APP_DIR/lib/shared"
 chown -R "$BUILD_USER:$BUILD_USER" "$APP_DIR"
 chown smt-app:smt-app "$APP_DIR/.env" 2>/dev/null || true
 chmod 600 "$APP_DIR/.env"
@@ -139,6 +143,22 @@ chmod 750 /etc/smtverification
 touch /etc/smtverification/.last_verified
 chown root:smt-app /etc/smtverification/.last_verified
 chmod 664 /etc/smtverification/.last_verified
+
+# The root-run verifier above imports the logger, which can create logs/app.log as root.
+# The service also needs the report archive; ProtectSystem=strict blocks both unless listed.
+say "Ensuring runtime dirs and the systemd sandbox allow the anchor/report archive"
+for d in "$APP_DIR/logs" "$APP_DIR/exports" "$APP_DIR/artifacts/api-server/exports" "$APP_DIR/artifacts/api-server/report-archive" "$APP_DIR/report-archive"; do
+  if [ -e "$d" ]; then
+    chown -R smt-app:smt-app "$d"
+    chmod -R u+rwX "$d"
+  fi
+done
+mkdir -p /etc/systemd/system/smt-verification.service.d
+cat > /etc/systemd/system/smt-verification.service.d/10-licence-runtime.conf <<EOF
+[Service]
+ReadWritePaths=-/etc/smtverification -$APP_DIR/artifacts/api-server/report-archive -$APP_DIR/report-archive
+EOF
+systemctl daemon-reload
 
 say "Starting service and verifying"
 systemctl start "$SERVICE"

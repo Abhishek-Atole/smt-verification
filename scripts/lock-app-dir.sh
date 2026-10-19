@@ -96,12 +96,12 @@ chmod -R u=rwX,g=rX,o= "$APP_DIR"
 ok "tree owned by root:$APP_USER (dirs 750, files 640)"
 
 # Carve back the directories the service must write at runtime.
-for d in "$APP_DIR/logs" "$APP_DIR/exports" "$APP_DIR/artifacts/api-server/exports" "$BACKUP_DIR"; do
+for d in "$APP_DIR/logs" "$APP_DIR/exports" "$APP_DIR/artifacts/api-server/exports" "$APP_DIR/artifacts/api-server/report-archive" "$APP_DIR/report-archive" "$BACKUP_DIR"; do
   mkdir -p "$d"
   chown -R "$APP_USER":"$APP_USER" "$d"
   chmod 750 "$d"
 done
-ok "runtime-writable: logs, exports, artifacts/api-server/exports, $BACKUP_DIR"
+ok "runtime-writable: logs, exports, artifacts/api-server/exports, report archives, $BACKUP_DIR"
 
 # Secrets: service reads .env, only root writes it. CREDENTIALS.txt is root-only.
 if [ -f "$APP_DIR/.env" ]; then

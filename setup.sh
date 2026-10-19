@@ -394,6 +394,9 @@ ProtectSystem=strict
 # the four directories it writes means a compromised process cannot rewrite
 # dist/index.mjs even if the file permissions were ever loosened by hand.
 ReadWritePaths=$APP_DIR/logs $APP_DIR/exports $APP_DIR/artifacts/api-server/exports /var/backups/$DB_NAME
+# Signed-licence rollback anchor + runtime report/audit archive. ProtectSystem=strict makes
+# both read-only unless listed; the "-" keeps the unit valid before the directories exist.
+ReadWritePaths=-/etc/smtverification -$APP_DIR/artifacts/api-server/report-archive -$APP_DIR/report-archive
 # Admin-configurable report archive (Admin Portal > Report Output). ProtectSystem=strict
 # makes every other path read-only, so an archive root outside this list silently
 # fails to write. The leading "-" keeps the unit valid when the dir does not exist;

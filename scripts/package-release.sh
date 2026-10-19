@@ -53,6 +53,11 @@ rm -rf "$ROOT/.dev-docs" \
 # Runtime report archive — generated per deployment; may contain customer data.
 rm -rf "$ROOT/report-archive" "$ROOT/artifacts/api-server/report-archive"
 
+# Dev-only design sandbox. It is a workspace package (`artifacts/*`) whose
+# package.json is not represented in pnpm-lock.yaml's importers, so shipping it
+# makes `pnpm install --frozen-lockfile` fail on the client. Nothing imports it.
+rm -rf "$ROOT/artifacts/mockup-sandbox"
+
 # Prisma leftovers from that prototype. Nothing in the runtime imports Prisma —
 # build.mjs only names @prisma/client in its esbuild `external` list.
 rm -rf "$ROOT/prisma" "$ROOT/prisma.config.ts"
