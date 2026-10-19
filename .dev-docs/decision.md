@@ -8956,3 +8956,27 @@ setting applies to existing sessions on their next `/auth/me` or login, not inst
 session-guard, AccessControl) and 45 auth/security/device-guard API tests pass; after rebuild +
 restart `/auth/me` returns `idleTimeoutSec: 1800` on loopback, admin `/auth/me` returns `900`, and
 both logout routes answer 200 with no session.
+
+## [2026-10-19] Security backlog triage — one of three items actionable
+
+**1. Verification hard 403 — NOT DONE, the soak says don't.**
+The 2026-10-18 decision says harden after 48 quiet hours and not before. The warning log recorded
+15 `VERIFICATION_ROLE_GATE_WARN` events, every one `role: storekeeper`, on all three routes
+(`check-feeder`, `validate-mpn`, `save-scan`), between 2026-10-18 14:12 and 15:51 IST. The 48 h
+window ends 2026-10-20 14:12. The log was not quiet: a storekeeper actively calls these endpoints,
+so a 403 today would block them. Re-evaluate after the window and decide whether storekeeper joins
+`VERIFICATION_SCAN_ROLES` rather than assuming it should be blocked.
+
+**2. splice-stats soft-delete scoping — NOT DONE, unsafe as a read filter.**
+Mapping `splice_records.changeover_id` to a session by either form (formatted
+`SMT_YYYYMMDD_NNNNNN`, or bare numeric id) matches 27 of 38 rows; the other 11 are orphans whose
+session rows no longer exist (ids 104, 103, 51, 38, 37). None of the matched rows currently belong
+to a soft-deleted session, so the filter would change nothing today and would silently drop 11 real
+splices. Canonicalise the write path (or backfill) first, as the route comment already says.
+
+**3. Dependencies — Tier A landed (`b680e14`).**
+Root `pnpm.overrides` floors raised to the patched versions: proxy-addr 2.0.7→2.0.8,
+brace-expansion 1.1.18→1.1.21 / 2.1.4→2.1.7, ip-address 10.4.0→10.7.4, dompurify 3.4.13→3.4.17.
+Overrides were chosen over parent upgrades because exceljs is already latest and still pulls the
+vulnerable brace-expansion. Production audit: 15 findings → 2 (both high, both direct deps).
+Tier B (not yet landed): compression 1.8.1→1.8.2, sharp 0.35.4→0.35.5.
