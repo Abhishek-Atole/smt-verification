@@ -8979,4 +8979,5 @@ Root `pnpm.overrides` floors raised to the patched versions: proxy-addr 2.0.7→
 brace-expansion 1.1.18→1.1.21 / 2.1.4→2.1.7, ip-address 10.4.0→10.7.4, dompurify 3.4.13→3.4.17.
 Overrides were chosen over parent upgrades because exceljs is already latest and still pulls the
 vulnerable brace-expansion. Production audit: 15 findings → 2 (both high, both direct deps).
-Tier B (not yet landed): compression 1.8.1→1.8.2, sharp 0.35.4→0.35.5.
+Tier B (landed): compression 1.8.1→1.8.2 and sharp 0.35.4→0.35.5 (native binding load-tested).
+`pnpm audit --prod` now reports **no known vulnerabilities**.
