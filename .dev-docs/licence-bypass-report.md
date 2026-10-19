@@ -384,3 +384,28 @@ admin activation, localhost, static assets, path tricks, old keys). The remainin
 local privileged access or control of the server’s code/clock; treat the gate as a strong deterrent
 and a licensing control, not as tamper-proof DRM. The highest-value immediate hardening is the
 `.lic` permissions and private-key hygiene.
+
+---
+
+## 11. Remediation applied — 2026-10-20
+
+The actionable findings were fixed after this audit:
+
+| Finding | Fix | Commit |
+|---|---|---|
+| F1 — clock rollback | Monotonic `.last_verified` anchor; a backward jump >5 min returns `LICENCE_CLOCK_ROLLBACK`; the 60 s cache skips future timestamps | `968ab60` |
+| F2 — fingerprint | Added `/etc/machine-id` (`/var/lib/dbus/machine-id` fallback) | `82952be` |
+| F5 — `.lic` permissions | `440 root:smt-app`, directory `750 root:smt-app`, anchor `664 root:smt-app` | `2f37397` |
+| F7 — locked health | `/api/health` returns only `{ status: "locked", reason }` while unlicensed | `f78dde9` |
+| F8 — trailing slash | Intentionally unchanged: `/api/health/` stays blocked (fail-closed) | — |
+
+**Breaking change:** F2 changes every device fingerprint. The 12-month dev licence was re-issued for
+the new fingerprint (`de26d868…`, key id `20C425CF`, valid until 2027-10-19). The client’s licence
+must be re-issued in the same maintenance window as the deployment. The old pre-machine-id licence
+now returns `LICENCE_DEVICE_MISMATCH` (live-tested).
+
+**Re-test after remediation:** white-box 30/30 (case #30 now returns `LICENCE_CLOCK_ROLLBACK`); raw
+HTTP 48/48; live future-anchor test locks the app with `LICENCE_CLOCK_ROLLBACK` and a minimal health
+payload, and removing the anchor restores a valid licence. API 501 tests and 11 verifier tests pass.
+The final dev state is valid (365 days). DB backed up to
+`backups/pre-audit-fix-20261020-0212.dump`.

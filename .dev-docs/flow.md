@@ -477,22 +477,32 @@ UI: `components/bom/BomReimportDialog.tsx`, opened from `bom-detail-v2.tsx` (edi
 `BomCard`'s actions via `bom-manager.tsx`. It only ever posts `preview: true` until the user confirms
 through `PasswordConfirmModal`, because the route is behind `requireStepUp`.
 
-### 10g. Signed file licence gate (traced 2026-10-19)
+### 10g. Signed file licence gate (traced 2026-10-20)
 
 Every request through the Express app passes `licenceGate` (`middleware/licenceGate.ts`) after the
 device guard and before `adminRouter`, the API routers and the static SPA:
 
 1. Exempt: `/api/health`, `/api/healthz`, `/api/licence/status`, `/api/licence/device-id`,
-   `/favicon.ico`, `/robots.txt`, OPTIONS.
+   `/favicon.ico`, `/robots.txt`, OPTIONS. The match is exact; `/api/health/` and `/API/health`
+   stay blocked (monitoring must use `/api/health` or `/api/healthz`).
 2. `verifyLicence()` (`lib/licence/verify.ts`) reads `$LICENCE_FILE` or
    `/etc/smtverification/app.lic`, splits `payload.signature`, verifies the ECDSA P-256/SHA-256
    signature against the compiled-in public key **before parsing the payload**, then checks the
-   payload shape, `validFrom`/`validUntil` against the server clock, and the device fingerprint
-   against `computeDeviceFingerprint()` (hostname | platform-arch | lowest non-virtual MAC).
+   payload shape, the clock-rollback anchor, the device fingerprint and the validity dates.
+   - Fingerprint = `hostname | platform-arch | lowest non-virtual MAC | /etc/machine-id`
+     (`/var/lib/dbus/machine-id` fallback). Adding machine-id on 2026-10-20 changed every
+     fingerprint: licences issued before it must be re-issued.
+   - Clock rollback: a monotonic high-water mark in `.last_verified` next to the licence (or
+     `$LAST_SEEN_FILE`). A backward jump beyond 5 minutes returns `LICENCE_CLOCK_ROLLBACK`; the
+     anchor is never lowered, so a small-step backward ratchet does not work. First run with no
+     anchor is allowed; the anchor is written after each successful check.
 3. Invalid + `/api/*` → 403 `{ error: "licence_required", reason, message }`.
    Invalid + UI → 403 self-contained HTML (`middleware/licenceErrorPage.ts`) with the reason, the
    contact email and the full device ID. Valid → `next()`.
-4. The verdict is cached for 60 s; a restart or `invalidateLicenceCache()` re-reads.
+4. The verdict is cached for 60 s; a cache timestamp in the future (clock moved back) is not
+   trusted, so the verifier re-runs and the anchor check applies.
+5. While locked, `/api/health` and `/api/healthz` return only `{ status: "locked", reason }`; the
+   full DB/cache stats are returned only with a valid licence.
 
 The SPA reads `/api/licence/status` (public, limited to `valid`, `daysRemaining`, `validUntil`) via
 `license-context.tsx`; `ExpiringBanner` warns at ≤30 days (red at ≤7) and `LicenseBadge` shows the
@@ -505,7 +515,8 @@ Issuing: run `node scripts/generate-licence-key.mjs` once on the vendor machine 
 `node scripts/issue-licence.mjs --client … --contact … --device-fingerprint … --months 6`
 (`--days 2` for a short test, or `--from 2026-10-18 --until 2026-10-19` for an explicit
 local-date window; a bare `--until` date is the end of that local day). The client installs the
-file at `/etc/smtverification/app.lic` (mode 444) and restarts. The old `activation_enrollments`
+file at `/etc/smtverification/app.lic` as `440 root:smt-app` in a `750` directory, creates the
+anchor `.last_verified` as `664 root:smt-app`, and restarts. The old `activation_enrollments`
 table and `tools/keygen` remain as history; the server no longer reads either.
 
 ## 13. Not yet traced (extend this file, don't guess)

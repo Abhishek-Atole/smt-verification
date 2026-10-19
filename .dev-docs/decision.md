@@ -9030,3 +9030,56 @@ with the file moved aside, `/api/lines` and `/api/admin/auth/login` return 403 `
 reachable; with the issued 12-month dev licence restored, `/api/licence/status` reports 365 days,
 `/api/lines` is 401 auth (not 403), `/` is 200 and `/api/admin/licence/status` is 401 auth.
 
+## [2026-10-20] Licence gate remediation — rollback anchor, machine-id, permissions, locked health
+
+**Decision.** Applied the remediation for the 2026-10-20 bypass audit (commits `2f37397` permissions,
+`f78dde9` health, `968ab60` clock rollback, `82952be` machine-id):
+
+- **Clock rollback (F1).** `verifyLicence()` now persists a monotonic high-water mark to
+  `.last_verified` next to the licence (or `$LAST_SEEN_FILE`). A backward jump beyond 5 minutes
+  returns `LICENCE_CLOCK_ROLLBACK`, and the error page renders “Clock Anomaly Detected”.
+  - The anchor is written as `max(existing, now)`, never lowered. Writing the current time (as the
+    first draft did) would let an attacker ratchet the clock back in 4-minute steps and stay valid;
+    the monotonic value closes that.
+  - The 60-second verdict cache is skipped when its timestamp is in the future. Otherwise a
+    rolled-back clock would make the cache look permanently fresh and the anchor check would never
+    run.
+  - The anchor defaults next to the licence rather than a hardcoded `/etc` path so the same code
+    works in the dev home and on the client; `LAST_SEEN_FILE` still overrides it.
+  - First run with no anchor is allowed; the anchor is created after the first successful check.
+    A local root can still delete the anchor or patch the process — this is defence in depth.
+- **Machine-id (F2).** The fingerprint is now
+  `hostname | platform-arch | lowest non-virtual MAC | /etc/machine-id`
+  (`/var/lib/dbus/machine-id` fallback). This is a **breaking fingerprint change**: every existing
+  `.lic` must be re-issued. The 12-month dev licence was re-issued for the new fingerprint
+  (`de26d868…`, key id `20C425CF`, valid until 2027-10-19). The client’s licence must be re-issued
+  in the same maintenance window as the deployment. A raw disk/VM clone may preserve
+  `/etc/machine-id`, so this is an additional binding, not a clone-proof guarantee.
+- **Permissions (F5).** Client install: `/etc/smtverification` is `750 root:smt-app`, `app.lic` is
+  `440 root:smt-app`, and the anchor is `664 root:smt-app`. The service can read the licence and
+  update the anchor but cannot replace either; other local users cannot read the licence. Updated
+  `setup.sh` and the issuer’s printed next steps.
+- **Locked health (F7).** While unlicensed, `/api/health` and `/api/healthz` return only
+  `{ status: "locked", reason }`; DB pool/latency/cache stats are returned only when valid.
+- **F8 (trailing slash) intentionally unchanged.** `/api/health/` stays blocked; monitoring must use
+  `/api/health` or `/api/healthz`. Fail-closed is the correct default.
+- **F3/F4/F6/F9/F10** remain as documented in the audit: operational/key-hygiene items or accepted
+  tolerances; no code changes.
+
+**Rejected.**
+- *Lowering the anchor to the current time after a within-tolerance correction.* It creates a
+  small-step ratchet that eventually walks the clock arbitrarily far back.
+- *Relying on the 60-second cache during a rollback.* A negative cache age must force re-verification.
+- *Exempting `/api/health/` speculatively.* The audit did not show monitoring using it; fail-closed
+  wins until there is evidence otherwise.
+- *Claiming machine-id is clone-proof.* A raw clone can preserve it; it is one more component, not a
+  guarantee.
+
+**Verified.** `tsc` clean; API 501 passed / 504 skipped; 11 verifier tests (4 new rollback cases);
+white-box bypass audit 30/30 (case #30 now returns `LICENCE_CLOCK_ROLLBACK`); raw HTTP audit 48/48;
+live: the new dev licence is valid, the old pre-machine-id licence returns `LICENCE_DEVICE_MISMATCH`,
+a future anchor locks the app with `LICENCE_CLOCK_ROLLBACK` and a minimal health payload, and
+removing the anchor restores a valid licence. DB backed up to
+`backups/pre-audit-fix-20261020-0212.dump`.
+
+
