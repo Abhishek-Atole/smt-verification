@@ -350,11 +350,11 @@ info "Ops migrations applied"
 sudo -u "$ORIG_USER" env APP_DIR="$APP_DIR" DATABASE_URL="$DATABASE_URL" bash <<'BOOTSTRAP'
 set -euo pipefail
 cd "$APP_DIR/lib/db"
-for s in create-reels-table add-report-archive-record create-report-output-settings-table add-auto-submit-columns add-bom-revision-columns add-activation-enrollments; do
+for s in create-reels-table add-report-archive-record create-report-output-settings-table add-auto-submit-columns add-bom-revision-columns add-activation-enrollments create-master-lists-table create-approvers-table create-changeover-operators-table create-bypass-log-table create-daily-inspection-log-table create-document-control-table create-qa-inhouse-rejections-table add-audit-actor-role-column add-cavity-count-column add-changeover-skip-columns add-closure-columns add-notification-targeting add-rejection-detail-columns; do
   npx --no-install tsx "src/$s.ts"
 done
 BOOTSTRAP
-info "Table bootstraps and column migrations applied (reels, report archive, report output settings, auto-submit columns)"
+info "Table bootstraps and column migrations applied (reels, archive/output settings, master data, approvers, changeover operators, bypass/inspection/document/QA tables, auto-submit/revision/closure/notification/audit columns)"
 
 # Seed users
 pnpm --filter @workspace/api-server run seed:users 2>&1 | grep -E "(created user|updated existing|Done)" || true
