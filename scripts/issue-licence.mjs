@@ -9,7 +9,11 @@
  *     --device-fingerprint "<64 hex chars from the client's licence error page>" \
  *     --months 6
  *
+ * For a short test licence use `--days 2` instead of `--months 6`.
+ *
  * Options:
+ *   --days <n>         exact duration in days (mutually exclusive with --months)
+ *   --months <n>       duration in months (default: 6)
  *   --out <path>       exact output path (e.g. ~/.smtverification/app.lic)
  *   --out-dir <dir>    directory for the generated file (default: dist-licences)
  *   --key-id <id>      reference printed by the admin portal (default: random 8 hex)
@@ -33,13 +37,21 @@ if (args.help) {
 const clientName = requireArg("client");
 const clientContact = requireArg("contact");
 const deviceFingerprint = requireArg("device-fingerprint");
-const months = Number(args.months ?? 6);
+if (args.days !== undefined && args.months !== undefined) {
+  fail("Use --days or --months, not both.");
+}
+const days = args.days === undefined ? undefined : Number(args.days);
+const months = args.months === undefined ? (days === undefined ? 6 : 0) : Number(args.months);
 const keyPath = resolve(args.key ?? join(homedir(), ".smtverification", "signing.key"));
 
 if (!/^[a-f0-9]{64}$/i.test(deviceFingerprint)) {
   fail("--device-fingerprint must be the 64-character hex Device ID shown on the licence error page.");
 }
-if (!Number.isInteger(months) || months < 1 || months > 120) {
+if (days !== undefined) {
+  if (!Number.isInteger(days) || days < 1 || days > 3650) {
+    fail("--days must be a whole number between 1 and 3650.");
+  }
+} else if (!Number.isInteger(months) || months < 1 || months > 120) {
   fail("--months must be a whole number between 1 and 120.");
 }
 if (!existsSync(keyPath)) {
@@ -52,7 +64,13 @@ if (!existsSync(keyPath)) {
 const privateKey = readFileSync(keyPath, "utf8");
 const now = new Date();
 const validUntil = new Date(now);
-validUntil.setUTCMonth(validUntil.getUTCMonth() + months);
+if (days !== undefined) {
+  validUntil.setUTCDate(validUntil.getUTCDate() + days);
+} else {
+  validUntil.setUTCMonth(validUntil.getUTCMonth() + months);
+}
+const durationLabel =
+  days !== undefined ? `${days} day${days === 1 ? "" : "s"}` : `${months} month${months === 1 ? "" : "s"}`;
 
 const keyId = args["key-id"] ?? randomBytes(4).toString("hex").toUpperCase();
 
@@ -84,7 +102,7 @@ console.log("\nLicence issued\n");
 console.log(`  Client:       ${clientName}`);
 console.log(`  Device:       ${deviceFingerprint.slice(0, 16)}…`);
 console.log(`  Valid from:   ${payload.validFrom}`);
-console.log(`  Valid until:  ${payload.validUntil}  (${months} month${months === 1 ? "" : "s"})`);
+console.log(`  Valid until:  ${payload.validUntil}  (${durationLabel})`);
 console.log(`  Key id:       ${keyId}`);
 console.log(`  Output:       ${outputPath}\n`);
 console.log("Next steps:");

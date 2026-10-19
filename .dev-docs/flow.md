@@ -502,10 +502,10 @@ activation or edit controls.
 
 Issuing: run `node scripts/generate-licence-key.mjs` once on the vendor machine (private key at
 `~/.smtverification/signing.key`, public key pasted into the code), then
-`node scripts/issue-licence.mjs --client … --contact … --device-fingerprint … --months …`. The
-client installs the file at `/etc/smtverification/app.lic` (mode 444) and restarts. The old
-`activation_enrollments` table and `tools/keygen` remain as history; the server no longer reads
-either.
+`node scripts/issue-licence.mjs --client … --contact … --device-fingerprint … --months 6`
+(or `--days 2` for a short test licence). The client installs the file at
+`/etc/smtverification/app.lic` (mode 444) and restarts. The old `activation_enrollments` table and
+`tools/keygen` remain as history; the server no longer reads either.
 
 ## 13. Not yet traced (extend this file, don't guess)
 
