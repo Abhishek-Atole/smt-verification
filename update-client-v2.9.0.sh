@@ -124,6 +124,8 @@ LICENCE_CHECK="$( cd "$APP_DIR/artifacts/api-server" && LICENCE_TO_CHECK="$LICEN
   || die "Licence is not valid for this machine. Device ID: $NEW_FP — issue a new .lic for it."
 rm -f /tmp/smt-licence-precheck
 printf '  %s\n' "$LICENCE_CHECK"
+KEY_ID="$(printf '%s' "$LICENCE_CHECK" | sed -n 's/.*"keyId":"\([^"]*\)".*/\1/p')"
+VALID_UNTIL="$(printf '%s' "$LICENCE_CHECK" | sed -n 's/.*"validUntil":"\([^"]*\)".*/\1/p')"
 
 say "Installing the licence and rollback anchor"
 mkdir -p /etc/smtverification
@@ -146,6 +148,24 @@ HEALTH="$(curl -s "http://localhost:$PORT/api/health" || true)"
 printf '%s' "$HEALTH" | grep -q '"status":"ok"' || die "health: $HEALTH"
 INDEX_HTML="$(curl -s "http://localhost:$PORT/" || true)"
 printf '%s' "$INDEX_HTML" | grep -qi '<!doctype html' || die "SPA not being served"
+
+# The old CREDENTIALS.txt still tells the operator to paste a localStorage activation
+# string. Append the v2.9.0 procedure so the hand-over file is not misleading.
+if [ -f "$APP_DIR/CREDENTIALS.txt" ]; then
+  {
+    echo
+    echo "LICENCE (v2.9.0+, server-side signed file):"
+    echo "  Device ID: $NEW_FP"
+    echo "  Key id: ${KEY_ID:-unknown}"
+    echo "  Valid until: ${VALID_UNTIL:-unknown}"
+    echo "  Installed: /etc/smtverification/app.lic (440 root:smt-app)"
+    echo "  Renewal: issue a new .lic on the vendor machine for this Device ID,"
+    echo "           replace the file and restart. The old localStorage/activation"
+    echo "           string instructions above are obsolete."
+  } >> "$APP_DIR/CREDENTIALS.txt"
+  chown root:root "$APP_DIR/CREDENTIALS.txt" 2>/dev/null || true
+  chmod 600 "$APP_DIR/CREDENTIALS.txt" 2>/dev/null || true
+fi
 
 DONE=1
 cat <<BANNER
