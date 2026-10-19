@@ -101,6 +101,11 @@ rm -rf "$ROOT/tools" \
        "$ROOT/scripts/issue-licence.mjs" \
        "$ROOT/scripts/generate-licence-key.mjs"
 
+# Adversarial audit harnesses — dev-only; the white-box one reads the signing key at runtime.
+rm -f "$ROOT/licence-browser-audit.mjs" \
+      "$ROOT/scripts/licence-bypass-audit.ts" \
+      "$ROOT/scripts/licence-http-audit.mjs"
+
 # Per-version client hand-over updaters are tracked in git (the F3 re-lock fix
 # lives in them) but must not ship inside a release tarball: an old updater in
 # the tree only confuses whoever is installing.
