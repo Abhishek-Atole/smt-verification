@@ -50,6 +50,9 @@ rm -rf "$ROOT/.dev-docs" \
        "$ROOT/docs/VERIFICATION_16_FIELD_IMPLEMENTATION.sh" \
        "$ROOT/README.md"
 
+# Runtime report archive — generated per deployment; may contain customer data.
+rm -rf "$ROOT/report-archive" "$ROOT/artifacts/api-server/report-archive"
+
 # Prisma leftovers from that prototype. Nothing in the runtime imports Prisma —
 # build.mjs only names @prisma/client in its esbuild `external` list.
 rm -rf "$ROOT/prisma" "$ROOT/prisma.config.ts"
@@ -276,6 +279,8 @@ fi
 echo "Secret scan: clean."
 
 tar -czf "$OUT" -C "$STAGE" smt-verification
+# The client update scripts verify this beside the tarball.
+( cd "$(dirname "$OUT")" && sha256sum "$(basename "$OUT")" > "$(basename "$OUT").sha256" )
 
 echo "Done: $OUT ($(du -sh "$OUT" | cut -f1))"
 echo
