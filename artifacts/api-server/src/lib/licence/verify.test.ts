@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { generateKeyPairSync, sign } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { verifyLicence, type LicencePayload } from "./verify";
@@ -54,13 +54,14 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-function check(content: string, extra: { now?: Date; fingerprint?: string } = {}) {
+function check(content: string, extra: { now?: Date; fingerprint?: string; lastSeenFile?: string } = {}) {
   const licenceFile = join(dir, "app.lic");
   writeFileSync(licenceFile, content);
   return verifyLicence({
     publicKey: keys.publicKey,
     licenceFile,
     fingerprint: FINGERPRINT,
+    lastSeenFile: join(dir, ".last_verified"),
     ...extra,
   });
 }
@@ -130,5 +131,96 @@ describe("verifyLicence", () => {
       expect(result.daysRemaining).toBeGreaterThan(0);
       expect(result.daysRemaining).toBeLessThanOrEqual(180);
     }
+  });
+});
+
+describe("clock-rollback anchor", () => {
+  function writeLicence(content: string): string {
+    const licenceFile = join(dir, "clock.lic");
+    writeFileSync(licenceFile, content);
+    return licenceFile;
+  }
+
+  function anchorFile(name: string): string {
+    return join(dir, name);
+  }
+
+  function verifyWith(anchor: string, now: Date) {
+    const licenceFile = writeLicence(
+      encode(
+        payload({
+          validFrom: new Date(now.getTime() - DAY).toISOString(),
+          validUntil: new Date(now.getTime() + 30 * DAY).toISOString(),
+        }),
+      ),
+    );
+    return verifyLicence({
+      publicKey: keys.publicKey,
+      licenceFile,
+      fingerprint: FINGERPRINT,
+      now,
+      lastSeenFile: anchor,
+    });
+  }
+
+  test("LICENCE_CLOCK_ROLLBACK when now is more than 5 minutes before the anchor", () => {
+    const base = Date.now();
+    const anchor = anchorFile("future");
+    writeFileSync(anchor, new Date(base + 10 * 60_000).toISOString());
+
+    const result = verifyWith(anchor, new Date(base));
+
+    expect(result.valid).toBe(false);
+    if (!result.valid) expect(result.reason).toBe("LICENCE_CLOCK_ROLLBACK");
+  });
+
+  test("a backward correction within 5 minutes is allowed and does not lower the anchor", () => {
+    const base = Date.now();
+    const future = new Date(base + 3 * 60_000).toISOString();
+    const anchor = anchorFile("near-future");
+    writeFileSync(anchor, future);
+
+    const result = verifyWith(anchor, new Date(base));
+
+    expect(result.valid).toBe(true);
+    // Monotonic high-water mark: the within-tolerance correction must not ratchet it down.
+    expect(readFileSync(anchor, "utf-8").trim()).toBe(future);
+  });
+
+  test("a missing anchor is allowed on first run and is created", () => {
+    const base = Date.now();
+    const anchor = anchorFile("first-run");
+    const now = new Date(base);
+
+    const result = verifyWith(anchor, now);
+
+    expect(result.valid).toBe(true);
+    expect(readFileSync(anchor, "utf-8").trim()).toBe(now.toISOString());
+  });
+
+  test("an expired licence with the clock rolled back into its window is still rejected", () => {
+    const base = Date.now();
+    const anchor = anchorFile("rollback-expired");
+    writeFileSync(anchor, new Date(base).toISOString());
+    const rolledBack = new Date(base - 7 * DAY);
+    const licenceFile = writeLicence(
+      encode(
+        payload({
+          validFrom: new Date(base - 30 * DAY).toISOString(),
+          validUntil: new Date(base - DAY).toISOString(),
+        }),
+      ),
+    );
+
+    const result = verifyLicence({
+      publicKey: keys.publicKey,
+      licenceFile,
+      fingerprint: FINGERPRINT,
+      now: rolledBack,
+      lastSeenFile: anchor,
+    });
+
+    expect(result.valid).toBe(false);
+    if (!result.valid) expect(result.reason).toBe("LICENCE_CLOCK_ROLLBACK");
   });
 });

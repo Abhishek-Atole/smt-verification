@@ -58,7 +58,7 @@ function run(
   name: string,
   content: string | null,
   expected: string,
-  options: { now?: Date; fingerprint?: string } = {},
+  options: { now?: Date; fingerprint?: string; lastSeenFile?: string } = {},
 ): void {
   const file = join(dir, `case-${counter++}.lic`);
   if (content !== null) writeFileSync(file, content);
@@ -132,12 +132,16 @@ run("leading/trailing whitespace", `\n  ${sign(base())}  \n`, "VALID");
 }
 
 console.log("\n=== Time and binding limitations ===\n");
-run(
-  "clock rollback: expired licence, server clock before validUntil",
-  sign(base({ validFrom: "2026-01-01T00:00:00Z", validUntil: "2026-10-19T00:00:00Z" })),
-  "LICENCE_EXPIRED",
-  { now: new Date("2026-10-18T12:00:00Z") },
-);
+{
+  const anchor = join(dir, "rollback-anchor");
+  writeFileSync(anchor, NOW.toISOString());
+  run(
+    "clock rollback (mitigated): expired licence, server clock before validUntil",
+    sign(base({ validFrom: "2026-01-01T00:00:00Z", validUntil: "2026-10-19T00:00:00Z" })),
+    "LICENCE_CLOCK_ROLLBACK",
+    { now: new Date("2026-10-18T12:00:00Z"), lastSeenFile: anchor },
+  );
+}
 
 if (existsSync(oldKeyPath)) {
   const oldKey = readFileSync(oldKeyPath, "utf8");

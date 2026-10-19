@@ -9,6 +9,10 @@ const LABELS: Record<string, { title: string; detail: string }> = {
   LICENCE_DEVICE_MISMATCH: { title: "Wrong Machine", detail: "This licence was issued for a different device." },
   LICENCE_NOT_YET_VALID: { title: "Licence Not Yet Active", detail: "This licence is not yet valid." },
   LICENCE_EXPIRED: { title: "Licence Expired", detail: "Your licence has expired and must be renewed." },
+  LICENCE_CLOCK_ROLLBACK: {
+    title: "Clock Anomaly Detected",
+    detail: "The system clock has moved backward unexpectedly. This may indicate tampering. Contact your administrator.",
+  },
 };
 
 const ADMIN_EMAIL = "abhiatole17@gmail.com";
