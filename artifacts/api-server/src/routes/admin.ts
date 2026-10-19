@@ -40,6 +40,7 @@ import { checkLockout, recordFailure, recordSuccess } from "../lib/lockoutStore"
 import { userCache, buildKey, getCached, invalidatePrefix, setCached, getCacheStats } from "../lib/cache";
 import { pushNotification, type NotificationType } from "../lib/notify";
 import { getQaRequired, setQaRequired } from "./verification-settings";
+import { verifyLicence } from "../lib/licence/verify";
 
 const DEVICE_TYPES: DeviceType[] = ["end_device", "admin_device", "store_device", "server"];
 const DEVICE_STATUSES: DeviceStatus[] = ["active", "blocked", "pending"];
@@ -280,6 +281,29 @@ router.post("/auth/change-credentials", requireAdminAuth, async (req: AdminAuthR
 // auth routes above (login/logout/me/change-credentials) are intentionally
 // declared before this line so they stay reachable while mustChange is true.
 router.use(requireAdminAuth, requireCredentialsChanged);
+
+// ─── Licence status (read-only) ──────────────────────────────────────────
+// The portal can SEE the licence; it cannot change it. Issuing and renewal happen on the vendor
+// machine with the private key, so no admin action — and no compromised admin session — can grant
+// or extend access. The device id itself is read from the public /api/licence/device-id endpoint.
+router.get("/licence/status", requireAdminAuth, slideAdminCookie, (_req, res) => {
+  const result = verifyLicence();
+  if (!result.valid) {
+    res.json({ valid: false, reason: result.reason, message: result.message });
+    return;
+  }
+  const { clientName, clientContact, validFrom, validUntil, issuedAt, keyId } = result.payload;
+  res.json({
+    valid: true,
+    clientName,
+    clientContact,
+    validFrom,
+    validUntil,
+    issuedAt,
+    keyId,
+    daysRemaining: result.daysRemaining,
+  });
+});
 
 // ─── User management ─────────────────────────────────────────────────────
 

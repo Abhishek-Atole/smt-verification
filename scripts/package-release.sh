@@ -95,6 +95,12 @@ rm -f "$ROOT/setup-db.sh" \
 # Windows launchers — the client is Ubuntu, started by systemd.
 rm -f "$ROOT/infizent-start-server.bat" "$ROOT/infizent-stop-server.bat"
 
+# Licence issuance is vendor-only. The client receives a signed .lic file, never the tooling
+# (and never the private key, which is not in the repo in the first place).
+rm -rf "$ROOT/tools" \
+       "$ROOT/scripts/issue-licence.mjs" \
+       "$ROOT/scripts/generate-licence-key.mjs"
+
 # Per-version client hand-over updaters are tracked in git (the F3 re-lock fix
 # lives in them) but must not ship inside a release tarball: an old updater in
 # the tree only confuses whoever is installing.

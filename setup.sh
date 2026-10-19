@@ -102,7 +102,6 @@ JWT_SECRET=$(openssl rand -hex 32)
 JWT_ADMIN_SECRET=$(openssl rand -hex 32)
 AUDIT_HMAC_SECRET=$(openssl rand -hex 32)
 QR_SIGNING_KEY=$(openssl rand -hex 32)
-LICENSE_HMAC_KEY=$(openssl rand -hex 32)
 SEED_OP=$(openssl rand -base64 12 | tr -d '/+=' | cut -c1-12)
 SEED_QA=$(openssl rand -base64 12 | tr -d '/+=' | cut -c1-12)
 SEED_SV=$(openssl rand -base64 12 | tr -d '/+=' | cut -c1-12)
@@ -168,12 +167,11 @@ SERVE_STATIC=true
 ANTHROPIC_API_KEY=
 COMPANY_NAME=
 COMPANY_LOGO_PATH=
-VITE_LICENSE_HMAC_KEY='$LICENSE_HMAC_KEY'
 AUDIT_HMAC_SECRET='$AUDIT_HMAC_SECRET'
 ADMIN_PORTAL_PATH=/infizent-control-9f4a2e
-# Includes the shop's own subnet, not just loopback. The admin portal must be reachable from an
-# OPERATOR PC while the app is locked on it — that browser is where a new activation key gets
-# pasted, and it is a different box from the server. Loopback-only made the recovery path a 404.
+# Includes the shop's own subnet, not just loopback: the admin portal is used from an
+# operator PC, a different box from the server. Licence recovery does not depend on this
+# list — the licence error page is served to every browser.
 ADMIN_IP_ALLOWLIST=127.0.0.1,::1,$LAN_IP/32,${LAN_IP%.*}.0/24
 BACKUP_DIR=/var/backups/$DB_NAME
 BACKUP_RETENTION_DAYS=30
@@ -199,18 +197,16 @@ ENV
 chmod 600 "$APP_DIR/.env"
 info "Generated .env with fresh secrets"
 
-# NO AUTO-ISSUED LICENSE. This step used to mint a 365-day license here, signed with
-# LICENSE_HMAC_KEY — the SAME key baked into the frontend bundle. Any client could therefore read
-# that key out of the shipped JavaScript and issue itself licenses forever, which made the whole
-# license system decorative on a web build. That is the weakness ActivationGuard replaces: keys are
-# now signed with an ECDSA private key that exists only on the developer's machine, so the app can
-# verify a key but never make one.
+# LICENCE IS NOT ISSUED AT INSTALL TIME. The licence is a signed file
+# (/etc/smtverification/app.lic) verified by the server against a public key compiled into the
+# app. Only the vendor's private key can issue one, and it never exists on this machine, so the
+# installer cannot license itself. There is no trial: the app is locked until a valid file is
+# installed.
 #
-# The installer therefore cannot license an install. It finishes on the 14-day trial, and going past
-# it needs a key issued by the developer against THIS install's Install ID — which the admin reads
-# from Admin -> License and sends over. See tools/keygen/keygen.js.
-info "No license issued at install time (by design) — the app starts on its 14-day trial."
-info "To license it: open Admin -> License, copy the Install ID, and issue a key with tools/keygen/keygen.js"
+# The licence error page shows THIS machine's Device ID. Send it to the vendor, who returns a .lic
+# file (see scripts/issue-licence.mjs on the vendor machine). Install it as root and restart.
+info "No licence issued at install time (by design) — the app is locked until a signed .lic is installed."
+info "To license it: open the app, copy the Device ID from the licence error page, and send it to the vendor."
 
 # Save credentials for hand-over
 cat > "$APP_DIR/CREDENTIALS.txt" <<CREDS
@@ -234,15 +230,18 @@ DB Password: $DB_PASS
 
 Backups: /var/backups/$DB_NAME (runs daily at 02:00)
 
-LICENSE ACTIVATION (a 14-day trial auto-starts on first load):
-  To install the full 365-day license ($CUSTOMER), open the App URL, go to
-  the Admin Portal > License > Activate, and paste this activation string:
+LICENCE (the app is locked until this is installed):
+  The app shows a licence error page with a Device ID. Send that Device ID to the
+  vendor. The vendor returns a .lic file; install it on this machine as root:
 
-    $LICENSE_ACTIVATION
+    sudo mkdir -p /etc/smtverification
+    sudo cp <file>.lic /etc/smtverification/app.lic
+    sudo chmod 444 /etc/smtverification/app.lic
+    sudo systemctl restart smt-verification
 
-  Fallback (if the trial already lapsed and the License page is locked):
-  open the App URL, press F12 > Console, paste this line and press Enter:
-    localStorage.setItem('lic_info', atob('$LICENSE_ACTIVATION')); location.reload()
+  There is no activation screen, trial or local key entry: the server verifies the
+  signed file on every request, and no dashboard (admin included) is reachable
+  without it.
 
 ⚠ SECURITY:
 - Change all user passwords immediately after first login
@@ -284,13 +283,12 @@ step "Phase 4/6: Building application"
 ORIG_USER=$(logname 2>/dev/null || echo "ubuntu")
 chown -R "$ORIG_USER":"$ORIG_USER" "$APP_DIR"
 
-sudo -u "$ORIG_USER" env APP_DIR="$APP_DIR" VITE_LICENSE_HMAC_KEY="$LICENSE_HMAC_KEY" bash <<'BUILD'
+sudo -u "$ORIG_USER" env APP_DIR="$APP_DIR" bash <<'BUILD'
 set -euo pipefail
 cd "$APP_DIR"
 export CI=true
 pnpm install --frozen-lockfile
 pnpm --filter @workspace/api-server run build
-# VITE_LICENSE_HMAC_KEY must be in env so Vite bakes it into the frontend bundle
 pnpm --filter infizent-technology-suite run build
 BUILD
 
@@ -442,7 +440,7 @@ warn "1. Read credentials:  sudo cat $APP_DIR/CREDENTIALS.txt  (root-only by des
 warn "2. Open https://$LAN_IP:$PORT in a browser"
 warn "   Self-signed certificate: the browser will warn once. Accept it (or trust"
 warn "   $TLS_CERT_PATH on the client PCs) — HTTPS is required for secure cookies."
-warn "3. Activate the full license: Admin Portal > License > Activate (string in CREDENTIALS.txt)"
+warn "3. Licence the app: open it, copy the Device ID from the licence error page, and install the vendor-issued .lic at /etc/smtverification/app.lic"
 warn "4. Change all user passwords on first login"
 warn "5. Set a STATIC IP for this machine"
 warn "6. Copy daily backups from /var/backups/$DB_NAME to a NAS"

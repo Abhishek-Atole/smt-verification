@@ -13,6 +13,9 @@ export default defineConfig({
     extensions: [".ts", ".mts", ".mjs", ".js", ".tsx", ".jsx", ".json"],
   },
   test: {
+    // The licence gate is fail-closed; app-level suites mock the verifier so requests reach the
+    // route under test. The real verifier has its own suite (lib/licence/verify.test.ts).
+    setupFiles: ["./src/__tests__/setup-licence.ts"],
     // Every integration file's beforeAll does `await import("../../app")` — a heavy
     // cold import of the whole API — and vitest runs the files in parallel. With nine
     // integration files that import alone exceeds the 10s default under contention, and

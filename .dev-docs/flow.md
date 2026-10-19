@@ -7,8 +7,8 @@ made); this file records *what the code does*, so a change can be reasoned about
 live API/browser check). Sections marked ⚠️ are mapped by route/status only — the internals have not been
 traced yet. Do not treat ⚠️ as authoritative; verify before relying on it.
 
-Last traced: **2026-10-18** (activation gate, logging, and the three data-integrity fixes). Earlier
-sections carry their own trace dates; a section older than the code it describes is a bug in this file.
+Last traced: **2026-10-19** (signed file licence gate). Earlier sections carry their own trace dates;
+a section older than the code it describes is a bug in this file.
 
 ---
 
@@ -476,6 +476,36 @@ file already uses, duplicates reported, and `renumberSrNo: true` numbering every
 UI: `components/bom/BomReimportDialog.tsx`, opened from `bom-detail-v2.tsx` (edit mode) and from
 `BomCard`'s actions via `bom-manager.tsx`. It only ever posts `preview: true` until the user confirms
 through `PasswordConfirmModal`, because the route is behind `requireStepUp`.
+
+### 10g. Signed file licence gate (traced 2026-10-19)
+
+Every request through the Express app passes `licenceGate` (`middleware/licenceGate.ts`) after the
+device guard and before `adminRouter`, the API routers and the static SPA:
+
+1. Exempt: `/api/health`, `/api/healthz`, `/api/licence/status`, `/api/licence/device-id`,
+   `/favicon.ico`, `/robots.txt`, OPTIONS.
+2. `verifyLicence()` (`lib/licence/verify.ts`) reads `$LICENCE_FILE` or
+   `/etc/smtverification/app.lic`, splits `payload.signature`, verifies the ECDSA P-256/SHA-256
+   signature against the compiled-in public key **before parsing the payload**, then checks the
+   payload shape, `validFrom`/`validUntil` against the server clock, and the device fingerprint
+   against `computeDeviceFingerprint()` (hostname | platform-arch | lowest non-virtual MAC).
+3. Invalid + `/api/*` → 403 `{ error: "licence_required", reason, message }`.
+   Invalid + UI → 403 self-contained HTML (`middleware/licenceErrorPage.ts`) with the reason, the
+   contact email and the full device ID. Valid → `next()`.
+4. The verdict is cached for 60 s; a restart or `invalidateLicenceCache()` re-reads.
+
+The SPA reads `/api/licence/status` (public, limited to `valid`, `daysRemaining`, `validUntil`) via
+`license-context.tsx`; `ExpiringBanner` warns at ≤30 days (red at ≤7) and `LicenseBadge` shows the
+state. The admin License page reads `/api/admin/licence/status` (admin auth) for the client, dates,
+key reference and days remaining, and `/api/licence/device-id` for the copy button. It has no
+activation or edit controls.
+
+Issuing: run `node scripts/generate-licence-key.mjs` once on the vendor machine (private key at
+`~/.smtverification/signing.key`, public key pasted into the code), then
+`node scripts/issue-licence.mjs --client … --contact … --device-fingerprint … --months …`. The
+client installs the file at `/etc/smtverification/app.lic` (mode 444) and restarts. The old
+`activation_enrollments` table and `tools/keygen` remain as history; the server no longer reads
+either.
 
 ## 13. Not yet traced (extend this file, don't guess)
 

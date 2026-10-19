@@ -253,3 +253,8 @@ backups/client-pre-upgrade-*/
 # ActivationGuard key material — developer machine only
 tools/keygen/private-key.pem
 tools/keygen/issued-keys.log
+
+# Signed licence files and issuer output — device-bound credentials, never commit
+.licence/
+dist-licences/
+*.lic

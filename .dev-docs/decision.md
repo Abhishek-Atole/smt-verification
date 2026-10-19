@@ -8981,3 +8981,52 @@ Overrides were chosen over parent upgrades because exceljs is already latest and
 vulnerable brace-expansion. Production audit: 15 findings → 2 (both high, both direct deps).
 Tier B (landed): compression 1.8.1→1.8.2 and sharp 0.35.4→0.35.5 (native binding load-tested).
 `pnpm audit --prod` now reports **no known vulnerabilities**.
+
+## [2026-10-19] Licence is a signed file the running app cannot mint
+
+**Decision.** The deployment licence is a single signed file, `/etc/smtverification/app.lic`
+(override: `LICENCE_FILE`), verified server-side on every request before the admin router, the API
+routers and the static SPA. The file is `base64url(payload).base64url(signature)`, signed with ECDSA
+P-256/SHA-256 by a private key that lives only at `~/.smtverification/signing.key` on the vendor
+machine. The app compiles in the public key (`artifacts/api-server/src/lib/licence/public-key.ts`).
+The payload binds the client name, contact, issue/valid dates, a key reference and a device
+fingerprint (hostname | platform-arch | lowest non-virtual MAC).
+
+**Why.** Both previous mechanisms were bypassable from inside the running app:
+`activation_enrollments` could be deleted (which returned the server to enrollment mode), and the
+browser activation key lived in localStorage behind a patchable verifier. Admin could activate a key
+from the portal. A file the app can verify but never sign removes all three. Deleting a DB row,
+clearing localStorage or patching the bundle changes nothing.
+
+**Also removed.** The browser activation/trial system (14-day local trial, activation screen,
+blocking overlay, trial/expiry banners driven by localStorage) and its tests. The admin License page
+is read-only: status, key reference, device ID, contact email. It cannot issue, extend or revoke.
+
+**Exemptions.** `/api/health`, `/api/healthz`, `/api/licence/status`, `/api/licence/device-id`,
+`/favicon.ico`, `/robots.txt`, and OPTIONS. Health is infrastructure and exposes no app data; the
+licence endpoints are the renewal path; OPTIONS is CORS preflight. Everything else — admin
+included — is blocked while the file is missing or invalid.
+
+**Rejected.**
+- *Next.js middleware plus an internal gate HTTP call.* Wrong stack: this is Express 5 + Vite/React,
+  not Next.js. An in-process check is simpler and cannot be bypassed by calling a router directly.
+- *Keeping the DB activation gate as a second layer.* Two sources of truth; deleting rows reintroduces
+  the original bypass.
+- *Admin activation as the recovery path.* The running app must not be able to grant itself access.
+  Recovery is installing a new signed file and restarting.
+- *A trial mode.* A trial the app mints is not a licence; the requested design has no trial.
+
+**Limits.** The 60-second verdict cache means a replaced file can take up to a minute to apply (a
+restart clears it). A hostname/NIC/OS change changes the fingerprint and requires re-issuing. Losing
+the only copy of the `.lic` file blocks the app until a replacement is installed. Server-clock
+rollback is not independently detected — dates compare against the server clock in UTC, so keep NTP
+healthy. Back the private key up separately; losing it means a new public key and re-issuing every
+customer.
+
+**Verified.** `tsc --noEmit` clean on both packages; API 497 passed / 504 skipped (integration files
+skip without `DATABASE_URL_TEST`), frontend 131 passed; both builds succeed. Live on the dev machine:
+with the file moved aside, `/api/lines` and `/api/admin/auth/login` return 403 `licence_required`,
+`/` returns 403 with the suspended page, while `/api/health` and `/api/licence/device-id` stay
+reachable; with the issued 12-month dev licence restored, `/api/licence/status` reports 365 days,
+`/api/lines` is 401 auth (not 403), `/` is 200 and `/api/admin/licence/status` is 401 auth.
+
