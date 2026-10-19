@@ -9082,4 +9082,57 @@ a future anchor locks the app with `LICENCE_CLOCK_ROLLBACK` and a minimal health
 removing the anchor restores a valid licence. DB backed up to
 `backups/pre-audit-fix-20261020-0212.dump`.
 
+## [2026-10-20] v2.9.0 deployed to the client — and the three deploy-time failures
+
+**Deployed** v2.9.0 (tag `d25509b`) to `ucalelectronics98@192.168.10.114`, app
+`/home/ucalelectronics98/smt-verification`, service `smt-verification`, port 4000. The app is live on
+the signed licence; operator PCs only need a browser reload (there is no per-browser activation).
+
+**Backup first (off-box).** App 48 MB + `pg_dump` 16 MB + `.env`/CREDENTIALS + schema/migrations/
+service state, copied to `backups/client-pre-v2.9.0-20261020-034110/` (63 MB, `SHA256SUMS`
+verified). The copy on the client is not the backup.
+
+**Preflight licence.** New Device ID `5da2fe5b206cfebd4ff4c35befc903f758825e085d4675d999bb9dddaa99ba49`
+(machine-id fingerprint); `.lic` issued for 6 months (key id `64DAE7DC`, valid until 2027-04-19),
+verified with the new verifier against the client's Device ID and staged on the client before the
+window.
+
+**Failure 1 — a dev workspace package shipped without lockfile entries.** The first update stopped
+at `corepack pnpm install --frozen-lockfile`: `artifacts/mockup-sandbox` added 58 dependencies that
+were not in the lockfile's importers. The service had been stopped and the tree chowned, so the old
+app hit `200/CHDIR`; recovery was `lock-app-dir.sh lock` + restart, which brought v2.8.0 back
+healthy. Fix: prune `artifacts/mockup-sandbox` from the release; the updater removes stale copies
+on the client.
+
+**Failure 2 — the root-run licence validation created the log file as root.** The second attempt
+installed, built, applied the 19 bootstraps + migrations, re-locked, computed and validated the
+Device ID/licence, and installed the `.lic` (440 root:smt-app) + anchor (664). The service then
+crash-looped: the updater's root-run `tsx` verification imports the logger, which created
+`logs/app.log` as root:root; the service got `EACCES` and the `RotatingFileStream`'s unhandled
+`error` event killed the process. Fix: the updater chowns the runtime dirs after validation, and
+`logger.ts` now attaches a destination error listener so an unwritable log cannot crash the API.
+
+**Failure 3 — `ProtectSystem=strict` blocked the anchor and the report archive.** The service
+started and the licence was valid, but `/etc/smtverification/.last_verified` stayed empty and the
+audit archive logged `EACCES`: the unit's `ReadWritePaths` listed only logs/exports/backups/`/srv`.
+Fix: a systemd drop-in `10-licence-runtime.conf` with
+`ReadWritePaths=-/etc/smtverification -$APP/artifacts/api-server/report-archive -$APP/report-archive`
++ `daemon-reload`/restart. The anchor now updates on every successful check; the archive has no
+errors. `setup.sh` lists the same paths for fresh installs; `lock-app-dir.sh` carves out the report
+archive dirs; the updater installs the drop-in.
+
+**Verified live.** Service active; `/api/licence/status` valid, 182 days; `/api/health`
+`status:ok`; SPA and admin portal 200; `/api/lines` 401 (auth); `/api/licence/device-id` returns
+`5da2fe5b…`; `/api/admin/licence/status` 200 with key id `64DAE7DC`; anchor current; no
+`EACCES`/archive errors; `CREDENTIALS.txt` now carries the signed-file procedure. The update's DB
+dump is under `/var/backups/smtverification/`.
+
+**Downtime.** The install/build plus the 90 s graceful stop on each restart. The app's shutdown
+reaches the systemd `TimeoutStopSec` (90 s); a controlled restart can take that long.
+
+**Repo follow-ups** (committed after the deploy, `6841370`): prune mockup-sandbox; report-archive
+carve-out in `lock-app-dir.sh`; updater runtime chown + drop-in; `setup.sh` `ReadWritePaths`;
+`logger.ts` destination error listener. The client already has the manual drop-in and permissions.
+
+
 

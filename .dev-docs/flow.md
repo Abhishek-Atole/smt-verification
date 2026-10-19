@@ -496,6 +496,10 @@ device guard and before `adminRouter`, the API routers and the static SPA:
      `$LAST_SEEN_FILE`). A backward jump beyond 5 minutes returns `LICENCE_CLOCK_ROLLBACK`; the
      anchor is never lowered, so a small-step backward ratchet does not work. First run with no
      anchor is allowed; the anchor is written after each successful check.
+   - The client unit runs under `ProtectSystem=strict`. `/etc/smtverification` (the anchor) and the
+     app's report-archive dirs are in the unit's `ReadWritePaths`; without that the anchor write
+     fails silently and the audit archive gets `EACCES`. The v2.9.0 deploy added a drop-in
+     `10-licence-runtime.conf`; `setup.sh` lists the paths for fresh installs.
 3. Invalid + `/api/*` → 403 `{ error: "licence_required", reason, message }`.
    Invalid + UI → 403 self-contained HTML (`middleware/licenceErrorPage.ts`) with the reason, the
    contact email and the full device ID. Valid → `next()`.
