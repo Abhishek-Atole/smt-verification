@@ -9,9 +9,13 @@
  *     --device-fingerprint "<64 hex chars from the client's licence error page>" \
  *     --months 6
  *
- * For a short test licence use `--days 2` instead of `--months 6`.
+ * For a short test licence use `--days 2` instead of `--months 6`, or give an
+ * explicit window with `--from 2026-10-18 --until 2026-10-19` (a bare date end
+ * is the end of that local day).
  *
  * Options:
+ *   --from <date>      explicit start (YYYY-MM-DD, DD-MM-YYYY or ISO 8601); requires --until
+ *   --until <date>     explicit end (bare date = end of that local day)
  *   --days <n>         exact duration in days (mutually exclusive with --months)
  *   --months <n>       duration in months (default: 6)
  *   --out <path>       exact output path (e.g. ~/.smtverification/app.lic)
@@ -37,22 +41,32 @@ if (args.help) {
 const clientName = requireArg("client");
 const clientContact = requireArg("contact");
 const deviceFingerprint = requireArg("device-fingerprint");
+const hasWindow = args.from !== undefined || args.until !== undefined;
+
+if (hasWindow && (args.days !== undefined || args.months !== undefined)) {
+  fail("Use --from/--until or --days/--months, not both.");
+}
+if (hasWindow && (args.from === undefined || args.until === undefined)) {
+  fail("Use --from and --until together.");
+}
 if (args.days !== undefined && args.months !== undefined) {
   fail("Use --days or --months, not both.");
 }
 const days = args.days === undefined ? undefined : Number(args.days);
-const months = args.months === undefined ? (days === undefined ? 6 : 0) : Number(args.months);
+const months = args.months === undefined ? (hasWindow || days !== undefined ? 0 : 6) : Number(args.months);
 const keyPath = resolve(args.key ?? join(homedir(), ".smtverification", "signing.key"));
 
 if (!/^[a-f0-9]{64}$/i.test(deviceFingerprint)) {
   fail("--device-fingerprint must be the 64-character hex Device ID shown on the licence error page.");
 }
-if (days !== undefined) {
-  if (!Number.isInteger(days) || days < 1 || days > 3650) {
-    fail("--days must be a whole number between 1 and 3650.");
+if (!hasWindow) {
+  if (days !== undefined) {
+    if (!Number.isInteger(days) || days < 1 || days > 3650) {
+      fail("--days must be a whole number between 1 and 3650.");
+    }
+  } else if (!Number.isInteger(months) || months < 1 || months > 120) {
+    fail("--months must be a whole number between 1 and 120.");
   }
-} else if (!Number.isInteger(months) || months < 1 || months > 120) {
-  fail("--months must be a whole number between 1 and 120.");
 }
 if (!existsSync(keyPath)) {
   fail(
@@ -63,14 +77,22 @@ if (!existsSync(keyPath)) {
 
 const privateKey = readFileSync(keyPath, "utf8");
 const now = new Date();
-const validUntil = new Date(now);
-if (days !== undefined) {
+const validFrom = hasWindow ? parseDate(args.from, false) : new Date(now);
+const validUntil = hasWindow ? parseDate(args.until, true) : new Date(now);
+if (hasWindow) {
+  if (validFrom.getTime() > validUntil.getTime()) {
+    fail("--from must not be after --until.");
+  }
+} else if (days !== undefined) {
   validUntil.setUTCDate(validUntil.getUTCDate() + days);
 } else {
   validUntil.setUTCMonth(validUntil.getUTCMonth() + months);
 }
-const durationLabel =
-  days !== undefined ? `${days} day${days === 1 ? "" : "s"}` : `${months} month${months === 1 ? "" : "s"}`;
+const durationLabel = hasWindow
+  ? `${args.from} → ${args.until}`
+  : days !== undefined
+    ? `${days} day${days === 1 ? "" : "s"}`
+    : `${months} month${months === 1 ? "" : "s"}`;
 
 const keyId = args["key-id"] ?? randomBytes(4).toString("hex").toUpperCase();
 
@@ -79,7 +101,7 @@ const payload = {
   clientName,
   clientContact,
   deviceFingerprint: deviceFingerprint.toLowerCase(),
-  validFrom: now.toISOString(),
+  validFrom: validFrom.toISOString(),
   validUntil: validUntil.toISOString(),
   issuedAt: now.toISOString(),
   keyId,
@@ -116,6 +138,23 @@ function requireArg(name) {
   const value = args[name];
   if (!value || String(value).startsWith("--")) fail(`--${name} is required.`);
   return String(value);
+}
+
+/** Bare dates are local calendar days; `--until` gets the end of its day, inclusive. */
+function parseDate(value, endOfDay) {
+  const normalized = /^\d{2}-\d{2}-\d{4}$/.test(value)
+    ? value.split("-").reverse().join("-")
+    : value;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(normalized)) {
+    const date = new Date(`${normalized}T${endOfDay ? "23:59:59.999" : "00:00:00"}`);
+    if (Number.isNaN(date.getTime())) fail(`Invalid date: ${value}`);
+    return date;
+  }
+  const date = new Date(normalized);
+  if (Number.isNaN(date.getTime())) {
+    fail(`Invalid date: ${value} (use YYYY-MM-DD, DD-MM-YYYY or ISO 8601)`);
+  }
+  return date;
 }
 
 function parseArgs(argv) {
