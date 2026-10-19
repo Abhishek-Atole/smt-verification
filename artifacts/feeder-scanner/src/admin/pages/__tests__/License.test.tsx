@@ -1,68 +1,76 @@
 // @vitest-environment jsdom
-import { render, screen, cleanup } from "@testing-library/react";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-// The licence page used to print `license.licenseKey` — which now holds the raw activation string.
-// A screenshot of the admin panel was therefore a working credential. The page must show only the
-// keyId fingerprint; the raw key must never reach the DOM.
-const RAW_KEY = "eyJwcm9kdWN0Ijoic210LXZlcmlmaWNhdGlvbiJ9.c2lnbmF0dXJl";
+// The old page could display a raw activation string and activate a licence from the running app.
+// The new page is read-only: it shows the server's licence status, the device id needed for a
+// renewal request, and contact details. It must never render any credential-like value.
+const RAW_ACTIVATION = "eyJwcm9kdWN0Ijoic210LXZlcmlmaWNhdGlvbiJ9.c2lnbmF0dXJl";
+const DEVICE_ID = "a3f2c1b8d4e9f2a1".padEnd(64, "0");
 
-const ctx = vi.hoisted(() => ({
-  value: {} as Record<string, unknown>,
-}));
+const licenceStatus = vi.hoisted(() => vi.fn());
 
-vi.mock("../../../licensing/license-context", () => ({
-  useLicenseContext: () => ctx.value,
-}));
-
-vi.mock("../../../activation/installId", () => ({
-  getInstallId: () => "install-test",
+vi.mock("../../api", () => ({
+  adminApi: { licenceStatus },
 }));
 
 const LicensePage = (await import("../License")).default;
 
-function setLicense(overrides: Record<string, unknown>) {
-  ctx.value = {
-    license: {
-      licenseType: "standard",
-      status: "active",
-      customerName: "UCAL Electronics",
-      expiresAt: new Date("2027-10-17T23:59:59.999Z").toISOString(),
-      daysRemaining: 365,
-      licenseKey: RAW_KEY,
-      signature: "b76d9a0a-346a-4dad-ad3e-92830a2654d8",
-      ...overrides,
-    },
-    customer: { id: "UCAL", name: "UCAL Electronics" },
-    status: "active",
-    activateLicense: vi.fn(),
-    updateCustomer: vi.fn(),
-  };
+beforeEach(() => {
+  licenceStatus.mockReset();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => ({
+      json: async () => ({ fingerprint: DEVICE_ID }),
+    })),
+  );
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+function mockStatus(overrides: Record<string, unknown> = {}) {
+  licenceStatus.mockResolvedValue({
+    valid: true,
+    clientName: "UCAL Electronics",
+    clientContact: "operator@ucal.com",
+    validFrom: new Date("2026-10-19T00:00:00Z").toISOString(),
+    validUntil: new Date("2027-10-19T00:00:00Z").toISOString(),
+    issuedAt: new Date("2026-10-19T00:00:00Z").toISOString(),
+    keyId: "B76D9A0A",
+    daysRemaining: 365,
+    ...overrides,
+  });
 }
 
-afterEach(cleanup);
-
-describe("licence page never exposes the raw key", () => {
-  test("a licensed install shows the fingerprint and NOT the raw key", () => {
-    setLicense({});
+describe("read-only licence page", () => {
+  test("shows the key reference and device id, never a raw activation string", async () => {
+    mockStatus();
     render(<LicensePage />);
 
-    expect(screen.getByText(/B76D9A0A••••/)).toBeTruthy();
-    expect(document.body.textContent).not.toContain(RAW_KEY);
-    // The payload half alone is enough to rebuild nothing, but showing it is still a leak.
-    expect(document.body.textContent).not.toContain(RAW_KEY.split(".")[0]);
+    await waitFor(() => expect(screen.getByText("B76D9A0A")).toBeTruthy());
+    expect(screen.getByText(DEVICE_ID)).toBeTruthy();
+    expect(document.body.textContent).not.toContain(RAW_ACTIVATION);
+    expect(document.body.textContent).not.toContain(RAW_ACTIVATION.split(".")[0]);
   });
 
-  test("a trial has no keyId in `signature` — it shows a marker, not an HMAC prefix", () => {
-    setLicense({
-      licenseType: "trial",
-      licenseKey: "e3b0c442-98fc-4f05-8c2f-8c4a8b3e6d1f",
-      signature: "9f86d081884c7d659a2feaa0c55ad015",
-    });
+  test("offers renewal contact details but no activation controls", async () => {
+    mockStatus();
     render(<LicensePage />);
 
-    expect(screen.getByText("trial marker")).toBeTruthy();
-    expect(screen.queryByText(/9F86D081••/)).toBeNull();
-    expect(document.body.textContent).not.toContain("e3b0c442");
+    await waitFor(() => expect(screen.getByText("abhiatole17@gmail.com")).toBeTruthy());
+    expect(screen.queryByText(/ACTIVATE LICENSE/i)).toBeNull();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.getByText(/cannot issue, extend or revoke/i)).toBeTruthy();
+  });
+
+  test("shows the failure reason when the server reports an invalid licence", async () => {
+    mockStatus({ valid: false, reason: "LICENCE_EXPIRED", message: "Licence expired on 2026-01-01." });
+    render(<LicensePage />);
+
+    await waitFor(() => expect(screen.getByText("LICENCE_EXPIRED")).toBeTruthy());
+    expect(screen.getByText("Licence expired on 2026-01-01.")).toBeTruthy();
   });
 });

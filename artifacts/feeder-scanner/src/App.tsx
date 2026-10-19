@@ -39,8 +39,6 @@ import { ADMIN_ROUTE } from "@/admin/config";
 import { StoreGate } from "@/store/StoreGate";
 import { STORE_ROUTE } from "@/store/config";
 import { LicenseProvider } from "@/licensing/license-context";
-import { TrialBanner } from "@/licensing/TrialBanner";
-import { LicenseBlockOverlay } from "@/licensing/LicenseBlockOverlay";
 import { ExpiringBanner } from "@/licensing/ExpiringBanner";
 import { FeederSessionProvider } from "@/feeder/session-context";
 import FeederNewSession from "@/feeder/pages/NewSession";
@@ -339,9 +337,7 @@ function App() {
                 <WouterRouter base={import.meta.env.BASE_URL?.replace(/\/$/, "") || ""}>
                   <SessionProvider>
                     <LicenseProvider>
-                      <TrialBanner />
                       <ExpiringBanner />
-                      <LicenseBlockOverlay />
                       <Router />
                     </LicenseProvider>
                   </SessionProvider>

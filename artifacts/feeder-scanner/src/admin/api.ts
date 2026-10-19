@@ -40,6 +40,21 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 // password on first login (hard-gated server-side).
 export interface AdminMe { adminId: string; username: string; mustChange?: boolean; idleTimeoutSec?: number; }
 
+// Read-only licence view. There is no raw key in the file-based design — keyId is a short
+// reference fingerprint, and the device id is fetched from the public licence endpoint.
+export interface AdminLicenceStatus {
+  valid: boolean;
+  clientName?: string;
+  clientContact?: string;
+  validFrom?: string;
+  validUntil?: string;
+  issuedAt?: string;
+  keyId?: string;
+  daysRemaining?: number;
+  reason?: string;
+  message?: string;
+}
+
 export const adminApi = {
   login: (username: string, password: string) =>
     call<AdminMe>("POST", "/admin/auth/login", { username, password }),
@@ -49,6 +64,10 @@ export const adminApi = {
     call<AdminMe>("GET", "/admin/auth/me"),
   changeCredentials: (input: { newUsername: string; currentPassword: string; newPassword: string }) =>
     call<AdminMe>("POST", "/admin/auth/change-credentials", input),
+
+  // ─── Licence (read-only) ───────────────────────────────────────────────
+  licenceStatus: () =>
+    call<AdminLicenceStatus>("GET", "/admin/licence/status"),
 
   // ─── Users ─────────────────────────────────────────────────────────────
   listUsers: () =>
