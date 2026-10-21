@@ -484,7 +484,7 @@ export default function QAVerificationDetail() {
                 QA REVIEW: {session.id}
               </h1>
               {session.status === "splicing_pending_qa" && (
-                <Badge className="mt-1 font-mono text-[10px] bg-orange-100 text-orange-800 dark:bg-orange-900/30 dark:text-orange-300 border-0">
+                <Badge className="mt-1 font-mono text-[0.625rem] bg-orange-100 text-orange-800 dark:bg-orange-900/30 dark:text-orange-300 border-0">
                   SPLICING QA (200%) — approve each splice, or use Approve All &amp; Complete to close the changeover
                 </Badge>
               )}
@@ -635,11 +635,11 @@ export default function QAVerificationDetail() {
                     <td className="p-3 font-bold text-xs">{scan.feederNumber}</td>
                     <td className="p-3 text-xs">
                       <div>{scan.expected?.mpn1 ?? "—"}</div>
-                      {scan.expected?.mpn2 && <div className="text-muted-foreground text-[10px]">alt: {scan.expected.mpn2}</div>}
+                      {scan.expected?.mpn2 && <div className="text-muted-foreground text-[0.625rem]">alt: {scan.expected.mpn2}</div>}
                     </td>
                     <td className="p-3 text-xs">
                       <div>{scan.scannedValue}</div>
-                      <div className="text-muted-foreground text-[10px]">{scan.matchedField ?? ""}</div>
+                      <div className="text-muted-foreground text-[0.625rem]">{scan.matchedField ?? ""}</div>
                     </td>
                     <td className="p-3 text-xs">
                       <ScanStatusBadge status={scan.status} />

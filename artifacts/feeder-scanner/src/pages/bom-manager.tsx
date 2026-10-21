@@ -335,12 +335,12 @@ export default function BomManager() {
                         DELETED
                       </span>
                       <div className="flex items-center gap-2 flex-wrap justify-end">
-                        <span className="inline-flex items-center gap-1.5 rounded-full border border-orange-200 bg-orange-50 px-2.5 py-1 text-[10px] font-bold uppercase tracking-[0.18em] text-orange-700">
+                        <span className="inline-flex items-center gap-1.5 rounded-full border border-orange-200 bg-orange-50 px-2.5 py-1 text-[0.625rem] font-bold uppercase tracking-[0.18em] text-orange-700">
                           <History className="h-3.5 w-3.5" />
                           Rev {bom.revisionLabel || "Original"}
                         </span>
                         {bom.isLatest && (
-                          <span className="inline-flex items-center gap-1.5 rounded-full border border-green-200 bg-green-50 px-2.5 py-1 text-[10px] font-bold uppercase tracking-[0.18em] text-green-700">
+                          <span className="inline-flex items-center gap-1.5 rounded-full border border-green-200 bg-green-50 px-2.5 py-1 text-[0.625rem] font-bold uppercase tracking-[0.18em] text-green-700">
                             <BadgeCheck className="h-3.5 w-3.5" />
                             Latest
                           </span>

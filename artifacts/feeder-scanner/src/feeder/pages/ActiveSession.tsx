@@ -2416,7 +2416,7 @@ export default function SessionActive() {
                   <div className="border border-border rounded-lg overflow-hidden bg-card shadow-sm">
                     <ScrollArea className="h-[42vh] w-full rounded-none">
                       <div className="w-full overflow-x-auto">
-                        <table className="min-w-full border-collapse font-mono text-[11px] sm:text-xs lg:text-sm">
+                        <table className="min-w-full border-collapse font-mono text-[0.6875rem] sm:text-xs lg:text-sm">
                         <thead className="sticky top-0 z-20 bg-slate-900 text-white">
                           <tr>
                             <th className="px-2 py-2 text-left font-bold whitespace-nowrap">Time</th>
@@ -2457,12 +2457,12 @@ export default function SessionActive() {
                                 <td className="px-2 py-2 whitespace-nowrap">{formatMatchedAs(row)}</td>
                                 <td className="px-2 py-2 whitespace-nowrap">{row.lotCode || "—"}</td>
                                 <td className="px-2 py-2 whitespace-nowrap">
-                                  <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${row.verificationMode === "AUTO" ? "bg-blue-100 text-[#1D4ED8]" : "bg-amber-100 text-[#B45309]"}`}>
+                                  <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[0.625rem] font-bold uppercase tracking-wider ${row.verificationMode === "AUTO" ? "bg-blue-100 text-[#1D4ED8]" : "bg-amber-100 text-[#B45309]"}`}>
                                     {row.verificationMode}
                                   </span>
                                 </td>
                                 <td className="px-2 py-2 whitespace-nowrap">
-                                  <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${row.status === "verified" ? "bg-green-100 text-[#15803D]" : row.status === "duplicate" ? "bg-amber-100 text-[#B45309]" : "bg-red-100 text-[#B91C1C]"}`}>
+                                  <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[0.625rem] font-bold uppercase tracking-wider ${row.status === "verified" ? "bg-green-100 text-[#15803D]" : row.status === "duplicate" ? "bg-amber-100 text-[#B45309]" : "bg-red-100 text-[#B91C1C]"}`}>
                                     {row.status}
                                   </span>
                                 </td>
@@ -2529,7 +2529,7 @@ export default function SessionActive() {
                   as one column pushed it off-screen — which was the original complaint. */}
               <div className="mt-2.5">
                 <div className="flex justify-between items-baseline mb-1.5">
-                  <span className="text-[10px] font-bold tracking-widest text-muted-foreground">
+                  <span className="text-[0.625rem] font-bold tracking-widest text-muted-foreground">
                     PROGRESS
                   </span>
                   <span className="font-mono text-base font-black text-primary">

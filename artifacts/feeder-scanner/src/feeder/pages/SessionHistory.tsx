@@ -351,7 +351,7 @@ export default function SessionHistory() {
               </Button>
             )}
 
-            <span className="font-mono text-[11px] text-muted-foreground">
+            <span className="font-mono text-[0.6875rem] text-muted-foreground">
               {selectionNote}
             </span>
           </div>
@@ -404,7 +404,7 @@ export default function SessionHistory() {
                         <div className="text-muted-foreground text-xs">{format(new Date(session.startTime), "HH:mm")}</div>
                       </TableCell>
                       <TableCell className="font-mono font-mono text-xs sm:text-sm text-foreground">
-                        <span className="inline-block px-2 py-1 rounded-sm bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-slate-100 text-[11px] tracking-wide font-semibold">
+                        <span className="inline-block px-2 py-1 rounded-sm bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-slate-100 text-[0.6875rem] tracking-wide font-semibold">
                           {session.changeoverCode}
                         </span>
                       </TableCell>

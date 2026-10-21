@@ -9134,5 +9134,47 @@ reaches the systemd `TimeoutStopSec` (90 s); a controlled restart can take that 
 carve-out in `lock-app-dir.sh`; updater runtime chown + drop-in; `setup.sh` `ReadWritePaths`;
 `logger.ts` destination error listener. The client already has the manual drop-in and permissions.
 
+## [2026-10-21] Responsive layout for 15"/17"/32" screens
+
+**Decision.** Cap the app content at 1536px and centre it; make the sidebar responsive
+(`w-56 sm:w-60 lg:w-64 xl:w-72`, icon rail `md:w-14 lg:w-14 xl:w-16`); add xl/2xl columns to the
+dashboard grids; convert the 50 hardcoded px font-size tokens in 19 files to rem equivalents (same
+visual size at the 16px root); add Tailwind v4 `3xl`/`4xl` breakpoints; cap the admin shell content
+at 1536px. Files: `components/layout.tsx`, `admin/components/AdminShell.tsx`,
+`pages/dashboard.tsx`, `src/index.css`, plus the rem replacements. The viewport meta in
+`index.html` was already correct. The admin portal keeps its 220px nav; only its content is capped.
+
+**Why.** The 32" stretch was the absence of a content max-width, not the fonts. The 17" "zoom" is
+OS/browser DPI: a 1600×900 panel at Windows 125% presents ~1280×720 CSS pixels, so the CSS viewport
+shrinks and the responsive breakpoints/layout must adapt. The 256px sidebar was proportionally fine
+but scaling it with the viewport matches the requested design.
+
+**Rejected — the proposed root font-size clamp.**
+`:root { font-size: clamp(14px, calc(0.875rem + 0.25vw), 17px) }`:
+- It scales **every rem-based Tailwind spacing utility** (sidebar `w-64`, padding, gaps), not just
+  text; the whole layout would grow with the root.
+- It resolves to 17px at 1280px (the max), i.e. it makes the 17" at 125% DPI **larger**, the
+  opposite of the goal. The spec's comment (15px at 1024 / 16px at 1440 / 16.5px at 1920) does not
+  match its own formula.
+- OS DPI scaling already scales CSS pixels; px vs rem does not counteract it.
+The responsive layout at a 16px root is the fix; the px→rem replacement still makes the type
+relative to the root.
+
+**Verified.** Frontend typecheck clean; 131 tests pass; production build succeeds. Playwright at
+1024/1280/1366/1440/1536/1920/2560 (temporary uppercase QA user, deleted afterwards):
+- content cap 768 / 992 / 1078 / 1152 / 1248 / 1536 / 1536; sidebar 256 @1024, 288 from 1280;
+- dashboard card grid 2→3→4 columns; report selector 3→4→5;
+- `document.scrollWidth == innerWidth` and cap `scrollWidth == clientWidth` at every width;
+- no console errors. Screenshots: `/tmp/smt-dashboard-*.png`, `/tmp/smt-reports-*.png`.
+
+**Discovered, not fixed (unrelated).** `resolveLoginIdentifier()` in `routes/auth.ts` uppercases any
+employee ID that is not one of the six seeded names (`operator1`, `qa1`, …), so a real ID stored
+with lowercase/mixed case (the dev DB has `suraj_gurav` and `Suraj_Gurav`) cannot log in. The
+responsive test used an uppercase temporary ID. This needs its own auth fix (case-insensitive
+lookup, or try exact then upper) and tests.
+
+**Not deployed** to the client. The client runs v2.9.0; this UI change needs a frontend build and a
+release/update (the API serves the built SPA).
+
 
 

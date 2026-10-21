@@ -96,7 +96,7 @@ export function LogPanel() {
                   </span>
                   <span className={colorByType[entry.type]}>{iconByType[entry.type]}</span>
                   {entry.feederId && (
-                    <span className="rounded-full bg-primary/15 px-2 py-0.5 text-[10px] text-primary">
+                    <span className="rounded-full bg-primary/15 px-2 py-0.5 text-[0.625rem] text-primary">
                       {entry.feederId}
                     </span>
                   )}

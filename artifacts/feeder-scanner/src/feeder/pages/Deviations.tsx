@@ -594,13 +594,13 @@ export default function Deviations() {
               <CardContent className="space-y-3">
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   <div className="rounded-sm border border-border bg-muted/40 px-3 py-2">
-                    <div className="text-[11px] font-bold uppercase tracking-wide text-muted-foreground">
+                    <div className="text-[0.6875rem] font-bold uppercase tracking-wide text-muted-foreground">
                       BOM requires
                     </div>
                     <div className="font-mono text-sm break-all">{d.standardComponent || "—"}</div>
                   </div>
                   <div className="rounded-sm border border-amber-400 bg-amber-50 px-3 py-2 dark:bg-amber-950/30">
-                    <div className="text-[11px] font-bold uppercase tracking-wide text-amber-700 dark:text-amber-400">
+                    <div className="text-[0.6875rem] font-bold uppercase tracking-wide text-amber-700 dark:text-amber-400">
                       Using instead
                     </div>
                     <div className="font-mono text-sm break-all">{d.deviationComponent}</div>

@@ -86,12 +86,12 @@ export function BomCard({ bom, onDelete, onSetStatus, onReimport }: { bom: any; 
               <span className={`text-xs font-semibold px-2.5 py-1 rounded-full ${statusBadgeColor}`}>
                 {status}
               </span>
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-sky-200 bg-sky-50 px-2.5 py-1 text-[10px] font-bold uppercase tracking-[0.18em] text-sky-700">
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-sky-200 bg-sky-50 px-2.5 py-1 text-[0.625rem] font-bold uppercase tracking-[0.18em] text-sky-700">
                 <History className="h-3.5 w-3.5" />
                 Rev {bom.revisionLabel || "Original"}
               </span>
               {bom.isLatest && (
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[10px] font-bold uppercase tracking-[0.18em] text-emerald-700">
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[0.625rem] font-bold uppercase tracking-[0.18em] text-emerald-700">
                   <BadgeCheck className="h-3.5 w-3.5" />
                   Latest
                 </span>
@@ -163,7 +163,7 @@ export function BomCard({ bom, onDelete, onSetStatus, onReimport }: { bom: any; 
           <div className="mt-5 grid grid-cols-1 gap-2 sm:grid-cols-2">
             {metadata.map((item) => (
               <div key={item.label} className="min-w-0 rounded-2xl border border-border/70 bg-background/80 px-3 py-2.5 shadow-sm">
-                <div className="text-[10px] font-semibold uppercase tracking-[0.2em] text-muted-foreground">{item.label}</div>
+                <div className="text-[0.625rem] font-semibold uppercase tracking-[0.2em] text-muted-foreground">{item.label}</div>
                 <div className="mt-1 truncate text-sm font-medium text-foreground" title={item.value}>{item.value}</div>
               </div>
             ))}
@@ -178,7 +178,7 @@ export function BomCard({ bom, onDelete, onSetStatus, onReimport }: { bom: any; 
                     <Icon className="h-4 w-4" />
                   </div>
                   <div className="text-2xl font-bold text-navy">{item.value}</div>
-                  <div className="text-[11px] font-medium uppercase tracking-[0.18em] text-muted-foreground">{item.label}</div>
+                  <div className="text-[0.6875rem] font-medium uppercase tracking-[0.18em] text-muted-foreground">{item.label}</div>
                 </div>
               );
             })}

@@ -259,7 +259,7 @@ export default function VerificationPage() {
                   <div className="absolute inset-0 flex items-center justify-center text-center">
                     <div>
                       <div className="text-3xl font-black">{progress.percentage}%</div>
-                      <div className="text-[10px] uppercase tracking-[0.3em] text-muted-foreground">Complete</div>
+                      <div className="text-[0.625rem] uppercase tracking-[0.3em] text-muted-foreground">Complete</div>
                     </div>
                   </div>
                 </div>

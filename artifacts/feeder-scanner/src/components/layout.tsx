@@ -175,8 +175,8 @@ export function Layout({ children }: { children: ReactNode }) {
 
       {/* Sidebar */}
       <aside className={cn(
-        "fixed md:static inset-y-0 left-0 z-50 w-64 border-r border-border bg-sidebar text-sidebar-foreground flex flex-col shrink-0 transition-all duration-300 transform md:transform-none",
-        collapsed && "md:w-16",
+        "fixed md:static inset-y-0 left-0 z-50 w-56 sm:w-60 lg:w-64 xl:w-72 border-r border-border bg-sidebar text-sidebar-foreground flex flex-col shrink-0 transition-all duration-300 transform md:transform-none",
+        collapsed && "md:w-14 lg:w-14 xl:w-16",
         sidebarOpen ? "translate-x-0" : "-translate-x-full md:translate-x-0"
       )}>
         <div className={cn(
@@ -362,7 +362,9 @@ export function Layout({ children }: { children: ReactNode }) {
             </Button>
           </div>
         </div>
-        {children}
+        <div className="w-full max-w-[1536px] mx-auto min-w-0" data-testid="content-cap">
+          {children}
+        </div>
       </main>
     </div>
   );

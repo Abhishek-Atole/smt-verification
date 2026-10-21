@@ -126,6 +126,13 @@
   --color-admin-border: #1e2a3a;
 }
 
+/* Large-display breakpoints. Tailwind v4's stock 2xl is 1536px; these add the
+   32" FHD/QHD steps without changing the stock scale. */
+@theme {
+  --breakpoint-3xl: 120rem; /* 1920px */
+  --breakpoint-4xl: 160rem; /* 2560px */
+}
+
 :root {
   --background: 210 20% 98%;
   --foreground: 222 47% 11%;

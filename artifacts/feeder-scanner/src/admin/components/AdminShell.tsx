@@ -30,7 +30,7 @@ export default function AdminShell({ onLogout, children }: { onLogout: () => voi
     >
       <AdminNav onLogout={onLogout} />
       <main style={{ flex: 1, overflowY: "auto", padding: "1.5rem 2rem" }}>
-        {children}
+        <div style={{ maxWidth: 1536, margin: "0 auto", width: "100%" }}>{children}</div>
       </main>
     </div>
   );

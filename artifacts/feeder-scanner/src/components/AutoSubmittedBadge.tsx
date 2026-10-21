@@ -10,7 +10,7 @@
 export function AutoSubmittedBadge({ label }: { label: string }) {
   return (
     <span
-      className="inline-block px-2 py-0.5 text-[10px] font-mono font-bold rounded-sm uppercase tracking-wide bg-destructive/10 text-destructive border border-destructive/30"
+      className="inline-block px-2 py-0.5 text-[0.625rem] font-mono font-bold rounded-sm uppercase tracking-wide bg-destructive/10 text-destructive border border-destructive/30"
       title={label}
     >
       {label}

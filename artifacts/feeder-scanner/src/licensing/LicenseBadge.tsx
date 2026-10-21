@@ -19,7 +19,7 @@ export function LicenseBadge() {
       : 'bg-red-900/60 text-red-300 border-red-700';
 
   return (
-    <span className={`inline-block text-[10px] font-mono font-bold px-1.5 py-0.5 border rounded ${colorClass}`}>
+    <span className={`inline-block text-[0.625rem] font-mono font-bold px-1.5 py-0.5 border rounded ${colorClass}`}>
       {label}
     </span>
   );

@@ -182,7 +182,7 @@ export default function MySessionsToday() {
               className="rounded-xl p-3 text-center bg-card border border-border"
             >
               <div className={`font-mono text-2xl font-bold ${s.className}`}>{s.value}</div>
-              <div className="text-[10px] text-muted-foreground uppercase tracking-wide mt-0.5">
+              <div className="text-[0.625rem] text-muted-foreground uppercase tracking-wide mt-0.5">
                 {s.label}
               </div>
             </div>
@@ -226,7 +226,7 @@ export default function MySessionsToday() {
                 <div className="flex items-start justify-between gap-4">
                   <div className="flex-1 min-w-0">
                     <span
-                      className={`inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-widest px-2 py-0.5 rounded-full ${style.className}`}
+                      className={`inline-flex items-center gap-1 text-[0.625rem] font-bold uppercase tracking-widest px-2 py-0.5 rounded-full ${style.className}`}
                     >
                       {style.icon}
                       {style.label}

@@ -562,7 +562,7 @@ export default function Dashboard() {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 lg:gap-6">
             <Card className="border-0 bg-gradient-to-br from-blue-50/50 to-background hover:shadow-md transition-shadow duration-200">
               <CardHeader className="pb-3">
                 <CardTitle className="text-xs uppercase tracking-widest font-semibold text-muted-foreground flex items-center gap-2">
@@ -628,7 +628,7 @@ export default function Dashboard() {
             <p className="text-muted-foreground font-medium">No active sessions. Start a new session to begin verification.</p>
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-4 lg:gap-5">
             {activeSessions.slice(0, 5).map(session => (
               <Card key={session.id} className="bg-card border-border hover:border-primary/50 transition-colors shadow-sm">
                 <CardHeader className="pb-2">
@@ -696,7 +696,7 @@ export default function Dashboard() {
         {completedSessions.length === 0 ? (
           <p className="text-muted-foreground text-sm py-4">No completed sessions.</p>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-4 lg:gap-5">
             {completedSessions.slice(0, 4).map(session => (
               <Card key={session.id} className="bg-card shadow-sm">
                 <CardHeader className="pb-2">

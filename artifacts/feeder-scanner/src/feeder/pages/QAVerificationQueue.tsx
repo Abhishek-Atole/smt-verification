@@ -68,14 +68,14 @@ function SplicingCountdown({ submittedAt }: { submittedAt: string }) {
   const label = absMin >= 60 ? `${Math.floor(absMin / 60)}h ${absMin % 60}m` : `${absMin}m`;
   if (msLeft < 0) {
     return (
-      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-300 text-[10px] font-mono font-bold uppercase tracking-wider">
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-300 text-[0.625rem] font-mono font-bold uppercase tracking-wider">
         <AlertCircle className="w-3 h-3" /> Overdue +{label}
       </span>
     );
   }
   const warn = msLeft < 30 * 60 * 1000;
   return (
-    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-sm text-[10px] font-mono font-semibold ${warn ? "bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300" : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"}`}>
+    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-sm text-[0.625rem] font-mono font-semibold ${warn ? "bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300" : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"}`}>
       <Clock className="w-3 h-3" /> QA due in {label}
     </span>
   );
@@ -177,7 +177,7 @@ export default function QAVerificationQueue() {
               onClick={() => setLocation(`/feeder/qa-queue/${session.id}`)}
             >
               <TableCell>
-                <span className="inline-block px-2 py-1 rounded-sm bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-slate-100 text-[11px] font-mono font-semibold tracking-wide">
+                <span className="inline-block px-2 py-1 rounded-sm bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-slate-100 text-[0.6875rem] font-mono font-semibold tracking-wide">
                   {session.sessionCode}
                 </span>
               </TableCell>

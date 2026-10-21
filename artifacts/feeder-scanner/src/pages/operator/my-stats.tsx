@@ -131,7 +131,7 @@ export default function MyStats() {
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             {kpis.map((k) => (
               <div key={k.label} className="rounded-xl p-4 flex flex-col gap-2 bg-card border border-border">
-                <span className="text-[9px] font-bold uppercase tracking-widest text-muted-foreground">
+                <span className="text-[0.5625rem] font-bold uppercase tracking-widest text-muted-foreground">
                   {k.label}
                 </span>
                 <div className="flex items-end gap-1">

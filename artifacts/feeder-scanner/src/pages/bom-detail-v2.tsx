@@ -983,11 +983,11 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
                         {rev.revisionLabel || "Original"}
                       </span>
                       {isLatestCard ? (
-                        <span className="rounded-full bg-green-600 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white">
+                        <span className="rounded-full bg-green-600 px-2 py-0.5 text-[0.625rem] font-bold uppercase tracking-wide text-white">
                           Latest
                         </span>
                       ) : (
-                        <span className="rounded-full bg-blue-100 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-blue-700">
+                        <span className="rounded-full bg-blue-100 px-2 py-0.5 text-[0.625rem] font-bold uppercase tracking-wide text-blue-700">
                           Revision
                         </span>
                       )}

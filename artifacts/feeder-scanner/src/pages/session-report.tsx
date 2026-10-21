@@ -431,7 +431,7 @@ export default function SessionReport() {
             })
             .map(({ label, value }) => (
             <div key={label} className="min-w-0 rounded-sm border border-border bg-background px-3 py-2.5 shadow-sm">
-              <div className="text-[10px] sm:text-xs font-bold text-muted-foreground uppercase tracking-wide truncate">
+              <div className="text-[0.625rem] sm:text-xs font-bold text-muted-foreground uppercase tracking-wide truncate">
                 {label}
               </div>
               <div className={`mt-1 text-xs sm:text-sm font-bold truncate ${label === "BOM" && isFreeScanMode ? "text-amber-600" : "text-foreground"}`}>
@@ -453,7 +453,7 @@ export default function SessionReport() {
           { label: "STATUS", value: isComplete ? "OK" : "INCOMPLETE", color: isComplete ? "text-success" : "text-destructive" },
         ].map(({ label, value, color }) => (
           <div key={label} className="bg-card border border-border p-2 sm:p-3 rounded-sm text-center">
-            <div className="text-muted-foreground font-mono text-[10px] sm:text-xs mb-1 truncate">{label}</div>
+            <div className="text-muted-foreground font-mono text-[0.625rem] sm:text-xs mb-1 truncate">{label}</div>
             <div className={`text-base sm:text-lg lg:text-xl font-mono font-black ${color} truncate`}>{value}</div>
           </div>
         ))}
@@ -627,7 +627,7 @@ export default function SessionReport() {
                     key={label}
                     className="bg-card border border-border p-4 rounded-sm"
                   >
-                    <div className="text-muted-foreground font-mono text-[10px] mb-2">
+                    <div className="text-muted-foreground font-mono text-[0.625rem] mb-2">
                       {icon} {label}
                     </div>
                     <div className={`text-2xl font-mono font-black ${color}`}>

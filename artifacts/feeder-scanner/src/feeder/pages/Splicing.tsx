@@ -1184,7 +1184,7 @@ export default function SplicingPage() {
                 <AppLogo className="h-9 w-9" />
               </div>
               <div className="min-w-0 space-y-1.5">
-                <div className="inline-flex items-center gap-2 rounded-full border border-amber-300/30 bg-white/10 px-3 py-1 text-[11px] font-bold uppercase tracking-[0.28em] text-amber-200">
+                <div className="inline-flex items-center gap-2 rounded-full border border-amber-300/30 bg-white/10 px-3 py-1 text-[0.6875rem] font-bold uppercase tracking-[0.28em] text-amber-200">
                   <Scissors className="h-3.5 w-3.5" /> Guided Splice Station
                 </div>
                 <h1 className="truncate text-2xl font-black tracking-tight md:text-3xl">Splicing Station</h1>
@@ -1222,7 +1222,7 @@ export default function SplicingPage() {
               { label: "Mode",     value: `${currentSessionVerificationMode} / ${workflowLocked ? "Locked" : "Ready"}` },
             ].map(({ label, value }) => (
               <div key={label} className="rounded-2xl border border-border/70 bg-muted/30 p-3">
-                <div className="text-[11px] font-bold uppercase tracking-[0.24em] text-muted-foreground">{label}</div>
+                <div className="text-[0.6875rem] font-bold uppercase tracking-[0.24em] text-muted-foreground">{label}</div>
                 <div className="mt-1 truncate font-mono text-sm font-semibold">{String(value)}</div>
               </div>
             ))}
@@ -1293,7 +1293,7 @@ export default function SplicingPage() {
                           : "border-border bg-muted/25 text-muted-foreground"
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-1 text-[10px]">
+                    <div className="flex items-center justify-between gap-1 text-[0.625rem]">
                       <span>{index + 1}</span>
                       <span className="tracking-[0.28em]">{item.done ? "OK" : isActive ? "NOW" : "WAIT"}</span>
                     </div>
@@ -1367,11 +1367,11 @@ export default function SplicingPage() {
 
                 <div className="mt-4 grid grid-cols-2 gap-3">
                   <div className="rounded-lg border bg-muted/20 p-3">
-                    <div className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">Feeder</div>
+                    <div className="text-[0.6875rem] font-bold uppercase tracking-wider text-muted-foreground">Feeder</div>
                     <div className="mt-1 font-mono text-lg font-bold">{feederNumber || "—"}</div>
                   </div>
                   <div className="rounded-lg border bg-muted/20 p-3">
-                    <div className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">Matched BOM</div>
+                    <div className="text-[0.6875rem] font-bold uppercase tracking-wider text-muted-foreground">Matched BOM</div>
                     <div className="mt-1 font-mono text-sm font-semibold">
                       {lockedBomItem ? `${lockedBomItem.mpn1 || "-"} ${lockedBomItem.description ? `+ ${lockedBomItem.description}` : ""}`.trim() : "—"}
                     </div>
@@ -1384,7 +1384,7 @@ export default function SplicingPage() {
               {step !== "confirm" && !workflowLocked && !splicingClosed ? (
                 <div className="flex flex-col gap-3 md:col-span-2">
                   <div className="rounded-2xl border border-border/70 bg-background/90 p-4 shadow-sm md:p-6">
-                    <div className="mb-2 flex items-center justify-between gap-2 text-[11px] font-bold uppercase tracking-[0.22em] text-muted-foreground">
+                    <div className="mb-2 flex items-center justify-between gap-2 text-[0.6875rem] font-bold uppercase tracking-[0.22em] text-muted-foreground">
                       <span>Live scan input</span>
                       <span>{step === "feeder" ? "Feeder" : step === "oldSpool" ? "Old spool" : step === "newSpool" ? "New spool" : "Lot code (optional)"}</span>
                     </div>
@@ -1468,7 +1468,7 @@ export default function SplicingPage() {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-3">
                     <div>
-                      <div className="text-[11px] font-bold uppercase tracking-[0.24em] text-emerald-700 dark:text-emerald-300">Final review</div>
+                      <div className="text-[0.6875rem] font-bold uppercase tracking-[0.24em] text-emerald-700 dark:text-emerald-300">Final review</div>
                       <div className="mt-1 text-sm text-muted-foreground">Confirm the record before it is written to the session log.</div>
                     </div>
                     {autoSubmitCountdown !== null && !finalizing && (
@@ -1494,7 +1494,7 @@ export default function SplicingPage() {
                     { label: "Timestamp",    value: summary.timestampUtc, note: "UTC time" },
                   ].map((item) => (
                     <div key={item.label} className="rounded-2xl border border-border/70 bg-background/90 p-3 shadow-sm">
-                      <div className="text-[11px] font-bold uppercase tracking-[0.24em] text-muted-foreground">{item.label}</div>
+                      <div className="text-[0.6875rem] font-bold uppercase tracking-[0.24em] text-muted-foreground">{item.label}</div>
                       <div className="mt-2 break-words font-mono text-sm font-semibold text-foreground">{item.value}</div>
                       <div className="mt-2 text-xs text-muted-foreground">{item.note}</div>
                     </div>
@@ -1598,7 +1598,7 @@ export default function SplicingPage() {
             </CardHeader>
             <CardContent className="p-4">
               <div className="mb-2 hidden sm:block overflow-x-auto">
-                <div className="grid min-w-[700px] grid-cols-7 gap-2 rounded-xl border border-border/70 bg-muted/35 px-3 py-2 text-[11px] font-bold uppercase tracking-[0.22em] text-muted-foreground">
+                <div className="grid min-w-[700px] grid-cols-7 gap-2 rounded-xl border border-border/70 bg-muted/35 px-3 py-2 text-[0.6875rem] font-bold uppercase tracking-[0.22em] text-muted-foreground">
                   <div>Time</div>
                   <div>Feeder</div>
                   <div>Old / New</div>
@@ -1631,7 +1631,7 @@ export default function SplicingPage() {
                         {row.durationSeconds != null ? formatDuration(row.durationSeconds) : "—"}
                       </div>
                       <div>
-                        <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
+                        <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[0.625rem] font-bold uppercase tracking-wider ${
                           row.status === "verified"   ? "bg-emerald-100 text-emerald-700"
                           : row.status === "alternate" ? "bg-amber-100 text-amber-700"
                           : "bg-red-100 text-red-700"

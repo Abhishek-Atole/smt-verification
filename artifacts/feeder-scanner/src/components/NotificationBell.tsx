@@ -104,7 +104,7 @@ export function NotificationBell({
       >
         <Bell className="h-4 w-4" />
         {unread > 0 && (
-          <span className="absolute -right-0.5 -top-0.5 inline-flex min-w-[1.1rem] items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-bold leading-4 text-white">
+          <span className="absolute -right-0.5 -top-0.5 inline-flex min-w-[1.1rem] items-center justify-center rounded-full bg-red-600 px-1 text-[0.625rem] font-bold leading-4 text-white">
             {unread > 99 ? "99+" : unread}
           </span>
         )}
@@ -134,7 +134,7 @@ export function NotificationBell({
                       {n.detail && (
                         <p className="mt-0.5 text-xs text-muted-foreground whitespace-pre-line line-clamp-3">{n.detail}</p>
                       )}
-                      <p className="mt-1 text-[11px] text-muted-foreground/70">{timeAgo(n.createdAt)}</p>
+                      <p className="mt-1 text-[0.6875rem] text-muted-foreground/70">{timeAgo(n.createdAt)}</p>
                     </div>
                   </div>
                 ))

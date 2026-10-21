@@ -157,7 +157,7 @@ export default function ActiveSessions() {
                   <div className="flex items-start justify-between mb-4">
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2 mb-1">
-                        <span className="inline-block px-2 py-0.5 rounded-sm bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-slate-100 text-[11px] font-mono font-semibold tracking-wide">
+                        <span className="inline-block px-2 py-0.5 rounded-sm bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-slate-100 text-[0.6875rem] font-mono font-semibold tracking-wide">
                           {session.sessionCode}
                         </span>
                         <ElapsedBadge startedAt={session.startedAt} />
@@ -172,10 +172,10 @@ export default function ActiveSessions() {
                   {session.progress && session.progress.total > 0 && (
                     <div className="mb-3">
                       <div className="flex items-center justify-between mb-1">
-                        <span className="text-[11px] font-mono text-muted-foreground">
+                        <span className="text-[0.6875rem] font-mono text-muted-foreground">
                           Feeders verified
                         </span>
-                        <span className="text-[11px] font-mono font-semibold text-primary">
+                        <span className="text-[0.6875rem] font-mono font-semibold text-primary">
                           {session.progress.verified}/{session.progress.total} ·{" "}
                           {session.progress.percentage}%
                         </span>
@@ -247,7 +247,7 @@ export default function ActiveSessions() {
                 onClick={() => setLocation(`/feeder/sessions/${session.id}`)}
               >
                 <TableCell>
-                  <span className="inline-block px-2 py-1 rounded-sm bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-slate-100 text-[11px] font-mono font-semibold tracking-wide">
+                  <span className="inline-block px-2 py-1 rounded-sm bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-slate-100 text-[0.6875rem] font-mono font-semibold tracking-wide">
                     {session.sessionCode}
                   </span>
                 </TableCell>
@@ -296,7 +296,7 @@ export default function ActiveSessions() {
             >
               <div className="flex items-start justify-between mb-3">
                 <div className="flex-1 min-w-0">
-                  <span className="inline-block px-2 py-0.5 rounded-sm bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-slate-100 text-[11px] font-mono font-semibold tracking-wide">
+                  <span className="inline-block px-2 py-0.5 rounded-sm bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-slate-100 text-[0.6875rem] font-mono font-semibold tracking-wide">
                     {session.sessionCode}
                   </span>
                 </div>
