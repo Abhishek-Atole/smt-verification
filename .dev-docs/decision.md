@@ -9167,14 +9167,41 @@ relative to the root.
 - `document.scrollWidth == innerWidth` and cap `scrollWidth == clientWidth` at every width;
 - no console errors. Screenshots: `/tmp/smt-dashboard-*.png`, `/tmp/smt-reports-*.png`.
 
-**Discovered, not fixed (unrelated).** `resolveLoginIdentifier()` in `routes/auth.ts` uppercases any
-employee ID that is not one of the six seeded names (`operator1`, `qa1`, …), so a real ID stored
-with lowercase/mixed case (the dev DB has `suraj_gurav` and `Suraj_Gurav`) cannot log in. The
-responsive test used an uppercase temporary ID. This needs its own auth fix (case-insensitive
-lookup, or try exact then upper) and tests.
+**Discovered and fixed separately.** `resolveLoginIdentifier()` uppercased any employee ID that was
+not one of the six seeded names (`operator1`, `qa1`, …), so real IDs stored lowercase/mixed (the dev
+DB has `suraj_gurav` and `Suraj_Gurav`) could not log in. The fix is the next entry.
 
 **Not deployed** to the client. The client runs v2.9.0; this UI change needs a frontend build and a
 release/update (the API serves the built SPA).
+
+## [2026-10-21] Employee-ID login matches case-insensitively
+
+**Decision.** The `/auth/login` user lookup now compares `lower(employee_id) = lower(input)`
+(`lower(username)` on legacy schemas) and orders an exact-case match first:
+`ORDER BY (employee_id = input) DESC`. The `resolveLoginIdentifier` helper — a hardcoded seeded-name
+list with an uppercase fallback — is removed. Role, password, active and device checks are
+unchanged.
+
+**Why.** The old resolver uppercased every ID that was not one of the six seeded names, so real IDs
+stored mixed-case (`Suraj_Gurav`) or lowercase (`suraj_gurav` — both exist in the dev DB) could
+never be found. The seeded users and `EMP###` codes keep working, and a user can type their ID in
+any case.
+
+**Limits.** Case-variant duplicate rows are deterministic only when the typed spelling matches one
+of them; the dev DB's two Suraj rows should be merged separately. `lower(...)` is not index-backed;
+the login is rate-limited, so that is acceptable. The role still has to be selected correctly in the
+form.
+
+**Verified.** Live against the rebuilt dev API with a temporary mixed-case QA user:
+`Mixed_Case_Login`, `mixed_case_login` and `MIXED_CASE_LOGIN` all returned 200 with the same
+user/role; a wrong password returned 401. API typecheck clean; 501 tests pass. The temporary user
+and its login/refresh rows were deleted (the append-only audit entries remain). Not deployed to the
+client — v2.9.0 still runs the old resolver.
+
+**Dev-licence note.** The dev Wi-Fi MAC changed between the responsive test and this check, so the
+dev licence was re-issued for the current fingerprint (`dccb7750…`, key id `29FFDE8F`, valid until
+2027-10-21); the previous `de26d868…` licence is kept as `app.lic.pre-wifi-mac.bak`. The client's
+Ethernet fingerprint is unchanged.
 
 
 

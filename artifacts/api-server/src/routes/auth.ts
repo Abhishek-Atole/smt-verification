@@ -124,7 +124,7 @@ function parseLoginPayload(body: unknown): { username: string; password: string;
   return { username, password, role: role as UserRole };
 }
 
-// ─── login identifier resolution (legacy compat) ────────────────────────────
+// ─── login identifier columns (legacy compat) ───────────────────────────────
 let userTableColumnsPromise: Promise<Set<string>> | null = null;
 async function getUserTableColumns(): Promise<Set<string>> {
   if (!userTableColumnsPromise) {
@@ -140,15 +140,10 @@ async function getUserTableColumns(): Promise<Set<string>> {
   return userTableColumnsPromise;
 }
 
-function resolveLoginIdentifier(username: string, identifierColumn: string): string {
-  const normalized = username.trim();
-  if (identifierColumn !== "employee_id") return normalized.toLowerCase();
-  // Seeded users use lowercase employee_id; EMP### codes are uppercase.
-  if (/^emp\d+$/i.test(normalized)) return normalized.toUpperCase();
-  const lower = normalized.toLowerCase();
-  const seeded = ["operator1", "operator2", "qa1", "engineer1", "admin1", "storekeeper1"];
-  return seeded.includes(lower) ? lower : normalized.toUpperCase();
-}
+// Employee IDs have been stored in lowercase (the seeded users), uppercase (`EMP###`)
+// and mixed case (real staff IDs such as `Suraj_Gurav`). The lookup below matches
+// case-insensitively and prefers the exact stored spelling, so the old hardcoded
+// seeded-name list and uppercase-only fallback are no longer needed.
 
 // ─── login event recorder ───────────────────────────────────────────────────
 async function recordLoginEvent(input: {
@@ -230,7 +225,7 @@ router.post("/auth/login", async (req: Request, res: Response) => {
   const identifierColumn = columns.has("employee_id") ? "employee_id" : "username";
   const passwordColumn   = columns.has("password_hash") ? "password_hash" : "password";
   const displayColumn    = columns.has("name") ? "name" : identifierColumn;
-  const loginIdentifier  = resolveLoginIdentifier(username, identifierColumn);
+  const loginIdentifier  = username.trim();
 
   type Row = {
     id: string;
@@ -251,8 +246,9 @@ router.post("/auth/login", async (req: Request, res: Response) => {
       COALESCE(is_active, TRUE)            AS is_active,
       COALESCE(must_change_password, TRUE) AS must_change_password
     FROM users
-    WHERE ${sql.identifier(identifierColumn)} = ${loginIdentifier}
+    WHERE lower(${sql.identifier(identifierColumn)}) = lower(${loginIdentifier})
       AND role = ${role}
+    ORDER BY (${sql.identifier(identifierColumn)} = ${loginIdentifier}) DESC
     LIMIT 1
   `);
   const rows = (result as unknown as { rows: Row[] }).rows ?? [];
