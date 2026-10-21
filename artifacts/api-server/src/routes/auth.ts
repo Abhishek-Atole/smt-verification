@@ -28,6 +28,7 @@ import { auditLog } from "../lib/auditLogger";
 import { logger } from "../lib/logger";
 import { checkLockout, recordFailure, recordSuccess } from "../lib/lockoutStore";
 import { unrevoke } from "../lib/tokenBlacklist";
+import { pickUniqueLoginCandidate } from "../lib/loginIdentifier";
 import type { DeviceRequest } from "../middleware/deviceGuard";
 import { getSecuritySettings } from "../lib/deviceStore";
 import type { DeviceType } from "@workspace/db/schema";
@@ -248,11 +249,24 @@ router.post("/auth/login", async (req: Request, res: Response) => {
     FROM users
     WHERE lower(${sql.identifier(identifierColumn)}) = lower(${loginIdentifier})
       AND role = ${role}
-    ORDER BY (${sql.identifier(identifierColumn)} = ${loginIdentifier}) DESC
-    LIMIT 1
+    ORDER BY (${sql.identifier(identifierColumn)} = ${loginIdentifier}) DESC, id ASC
+    LIMIT 2
   `);
   const rows = (result as unknown as { rows: Row[] }).rows ?? [];
-  const user = rows[0];
+  const { candidate: user, ambiguous } = pickUniqueLoginCandidate(rows, loginIdentifier);
+
+  // Two accounts differing only by case, with no exact spelling to break the tie.
+  // Refusing is safer than letting the planner pick one; same generic response so
+  // this cannot be used to enumerate accounts.
+  if (ambiguous) {
+    const failure = recordFailure("user-login", lockoutKey, failedAttemptThreshold);
+    await recordLoginEvent({ employeeId: username, ip: req.ip, ua: req.get("user-agent"), result: "failure", reason: failure.justLocked ? "locked" : "ambiguous_identifier" });
+    if (failure.justLocked) {
+      await auditLog({ event: "SECURITY_ACCOUNT_LOCKED", detail: `username=${username} reason=ambiguous_identifier`, ip: req.ip });
+    }
+    res.status(401).json({ error: "auth_invalid_credentials", message: "Invalid username, password, or role" });
+    return;
+  }
 
   // No role enumeration: wrong role and wrong password produce IDENTICAL output.
   if (!user) {

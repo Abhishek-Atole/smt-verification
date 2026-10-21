@@ -7,7 +7,7 @@ made); this file records *what the code does*, so a change can be reasoned about
 live API/browser check). Sections marked ⚠️ are mapped by route/status only — the internals have not been
 traced yet. Do not treat ⚠️ as authoritative; verify before relying on it.
 
-Last traced: **2026-10-19** (signed file licence gate). Earlier sections carry their own trace dates;
+Last traced: **2026-10-20** (signed file licence gate). Earlier sections carry their own trace dates;
 a section older than the code it describes is a bug in this file.
 
 ---
@@ -236,21 +236,11 @@ Other endpoints: `GET /verification/handover/operators` (the picker list), `GET 
 - **Numeric path ids.** `bom.ts` and `sessions.ts` reject a non-numeric `:bomId` / `:itemId` /
   `:sessionId` with **400** in `router.param()` — one guard per parameter, so every route carrying it
   is covered, including ones added later. A valid-but-absent id still reaches the handler and **404**s.
-- **License / activation.** Two layers, and they answer different questions (2026-10-16/17):
-  * **Client** — `src/activation/*`: ECDSA P-256 verification against `publicKey.ts`. The private key
-    exists only on the developer's machine (`tools/keygen/keygen.js`), so the app can verify but never
-    sign. The record in localStorage is either a **trial marker** (expiry-only, explicitly not a
-    signed credential) or an **activation key** re-verified on every load. `installId` is a real
-    per-install UUID, not `getMachineId()`. Expiry is local end-of-day.
-  * **Server** — `middleware/activationGate.ts`, mounted in `app.ts` **after** `deviceGuard`. Reads
-    `x-install-id` (sent by the client's global fetch interceptor). **ENROLLMENT** while no
-    `activation_enrollments` row has a `key_id`: any install is recorded, with a server-anchored
-    `trial_started_at`. **ENFORCING** once any row does: the install must be licensed and not past
-    `valid_to`, else 403. A lookup error is not a refusal — `42P01` allows, other errors serve the
-    last-known verdict, only a definite past-due row 403s. `/admin` and `/auth` are exempt so the
-    recovery path works while locked.
-  * The server gate does not detect a patched UI; the client gate does not survive a wiped
-    localStorage. Neither replaces the other.
+- **Licence.** The signed-file redesign (2026-10-19/20) replaced the browser-local activation
+  and trial layer and the old `middleware/activationGate.ts`. The request gate is now
+  `middleware/licenceGate.ts` — see **§10g** for the full flow. `activation_enrollments`,
+  `tools/keygen/`, `src/activation/*` and the trial/overlay components remain in the tree as
+  history and are no longer read.
 
 ### 10a. Security request paths (traced by active testing, 2026-09-27)
 
@@ -274,8 +264,8 @@ exploitation testing". Facts below are what the code was observed to do.
   passes with a bootstrap warning; an unreadable allow-list fails **closed** as 503. `req.ip` comes from
   `X-Forwarded-For` **only when `TRUST_PROXY` is set** (`app.ts:33`) — so setting it with no proxy in front
   makes the allow-list forgeable. `lib/validateEnv.ts:19` refuses startup for the
-  `TRUST_PROXY` + `COOKIE_SECURE=false` **combination**, not for either alone. **`activationGate` runs
-  immediately after `deviceGuard`** (`app.ts:215`, `:266`): device identity first, then licensing.
+  `TRUST_PROXY` + `COOKIE_SECURE=false` **combination**, not for either alone. **`licenceGate` runs
+  immediately after `deviceGuard`** (`app.ts:216`, `:258`): device identity first, then licensing.
 - **Admin IP allow-list** (`requireAdminIp`) is a *separate* layer from the device guard and now uses
   the same `matchesIp` matcher (`lib/ipMatch.ts`), so a CIDR in `ADMIN_IP_ALLOWLIST` means the same
   thing to both. `setup.sh` writes the shop subnet alongside loopback; an **empty** list means ALLOW
@@ -404,7 +394,7 @@ minimum setting.
 | Auth / session / lockout | `pages/Login.tsx`, auth-context | `routes/auth.ts` (`:67` flags, `:201` login, `:522` verify-override), `lib/lockoutStore.ts`, `app.ts:54-67` |
 | Device allow-list | – (server-side gate) | `middleware/deviceGuard.ts`, `lib/ipMatch.ts`, `lib/deviceStore.ts` |
 | Attachment upload / serve | `feeder/DeviationModal.tsx` | `routes/deviations.ts:298-430` |
-| License / activation | `activation/*`, `licensing/*` (guard, overlay, use-license) | `middleware/activationGate.ts`, `activation_enrollments`; key issued by `tools/keygen/keygen.js` off-repo |
+| Licence (signed file) | `licensing/*` (read-only context, badge, banner) | `middleware/licenceGate.ts`, `lib/licence/verify.ts`, `lib/licence/device-id.ts`; `.lic` files issued by `scripts/issue-licence.mjs` (pruned from releases) |
 | Application log file | – (server-side) | `lib/logFile.ts`, `lib/logger.ts` |
 
 ## 12. Prefix-tolerant scan matching, and BOM import / re-import ✅ (traced 2026-10-12)

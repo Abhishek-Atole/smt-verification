@@ -35,6 +35,7 @@ die()  { printf '\033[0;31mERROR: %s\033[0m\n' "$*" >&2; exit 1; }
 
 DONE=0
 cleanup() {
+  if [ -n "${PRECHECK_ANCHOR:-}" ]; then rm -f "$PRECHECK_ANCHOR"; fi
   [ "$DONE" -eq 1 ] && return
   printf '\n\033[0;31mUpdate did not finish.\033[0m\n' >&2
   if ! systemctl is-active --quiet "$SERVICE"; then
@@ -126,9 +127,12 @@ printf '%s' "$NEW_FP" | grep -qE '^[a-f0-9]{64}$' || die "Could not compute the 
 printf '  NEW DEVICE ID: %s\n' "$NEW_FP"
 
 say "Validating the supplied licence against this machine"
-LICENCE_CHECK="$( cd "$APP_DIR/artifacts/api-server" && LICENCE_TO_CHECK="$LICENCE_FILE" ./node_modules/.bin/tsx -e "import { verifyLicence } from './src/lib/licence/verify.ts'; const r = verifyLicence({ licenceFile: process.env.LICENCE_TO_CHECK, lastSeenFile: '/tmp/smt-licence-precheck' }); console.log(JSON.stringify(r)); if (!r.valid) process.exit(1);" )" \
+# A per-run anchor file: a fixed /tmp path is shared between overlapping runs and can be
+# pre-created by another local user. The trap removes it on any exit path.
+PRECHECK_ANCHOR="$(mktemp /tmp/smt-licence-precheck.XXXXXX)"
+LICENCE_CHECK="$( cd "$APP_DIR/artifacts/api-server" && LICENCE_TO_CHECK="$LICENCE_FILE" ANCHOR="$PRECHECK_ANCHOR" ./node_modules/.bin/tsx -e "import { verifyLicence } from './src/lib/licence/verify.ts'; const r = verifyLicence({ licenceFile: process.env.LICENCE_TO_CHECK, lastSeenFile: process.env.ANCHOR }); console.log(JSON.stringify(r)); if (!r.valid) process.exit(1);" )" \
   || die "Licence is not valid for this machine. Device ID: $NEW_FP — issue a new .lic for it."
-rm -f /tmp/smt-licence-precheck
+rm -f "$PRECHECK_ANCHOR"
 printf '  %s\n' "$LICENCE_CHECK"
 KEY_ID="$(printf '%s' "$LICENCE_CHECK" | sed -n 's/.*"keyId":"\([^"]*\)".*/\1/p')"
 VALID_UNTIL="$(printf '%s' "$LICENCE_CHECK" | sed -n 's/.*"validUntil":"\([^"]*\)".*/\1/p')"

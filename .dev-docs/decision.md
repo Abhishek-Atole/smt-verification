@@ -9248,3 +9248,43 @@ Verified: API typecheck + 504 tests (504 skipped), frontend typecheck + 131 test
 endpoints 200 against the dev DB, filters narrow results, custom range returns rows, CSV export
 applies the line filter with clean headers, and a Playwright pass over all twelve cards shows no
 console errors.
+
+## [2026-10-21] Review-fix pass — login ambiguity, licence MAC stability, report date bounds, archive publishing
+
+Findings from the review, verified against the code before touching anything:
+
+- **Ambiguous case-insensitive login now refuses.** `ORDER BY exact DESC` picked an arbitrary
+  account when two rows differed only by case. The lookup reads at most two rows and
+  `pickUniqueLoginCandidate` accepts an exact spelling, a single case-insensitive match, and
+  nothing else — two variants with no exact spelling get the same generic 401 and count as a
+  failed attempt. The functional index was **skipped**: `users` holds 17 rows on the dev DB, and
+  an index is a schema migration, not a code fix.
+- **Device fingerprint MACs come from sysfs.** `os.networkInterfaces()` only reports an interface
+  while it has an address, so a down link or unplugged cable changed the licence binding. The
+  fingerprint now reads `/sys/class/net/*` for interfaces with a backing `device`, accepts only
+  `addr_assign_type = 0` (permanent — Wi-Fi randomisation is ignored), rejects invalid/all-zero
+  MACs, and falls back to the interface list when sysfs has no usable address. The dev fingerprint
+  is unchanged (`dccb7750…`); the updater still recomputes and validates the `.lic` before install,
+  so a changed fingerprint fails loudly rather than half-deploying.
+- **Report date strings are passed raw to `parseDateBound`.** `parseReportFilters` was constructing
+  Dates first, which made `parseDateBound` return them unchanged — the custom end-of-day fix was
+  dead code. Verified: a single-day alarm query for 2026-09-23 now returns the four 15:xx IST
+  mismatches that the Date path dropped. `validateFilters` uses the same bound parser. Export now
+  rejects missing/invalid date input with 400 instead of returning an empty file.
+- **Audit archive publishes exclusively.** A unique per-run temp file, an atomic no-replace publish
+  (`link`, exclusive-copy fallback), temp cleanup in `finally`, and coalesced overlapping
+  `runAuditArchive` ticks. The day listing now stops one hour before the current day boundary, so a
+  transaction that started before midnight and committed after it is still archived. Residual: a
+  transaction open longer than an hour can land late; reconciling the CSV by row id is the upgrade.
+- **Smaller fixes:** operator report `ORDER BY pass_rate DESC NULLS LAST`; expanded sidebar
+  `md:w-64` (240 → 256px) so the operator header controls fit; report-specific filters reset and
+  re-apply on report switch; alarm date-only values formatted from their components, not UTC
+  midnight; the Flag column got its own React key (`id`) instead of duplicating `repeatFailures`;
+  the updater uses an `mktemp` anchor passed via `ANCHOR` and cleans it from the exit trap.
+- `flow.md` header moved to 2026-10-20, §10's activation narrative replaced with a pointer to
+  §10g, and §10a now names `licenceGate` in the correct pipeline position.
+
+Verified: API typecheck, 509 tests (504 skipped); frontend typecheck, 131 tests; both builds;
+live custom-range/export/auth-lookup checks; Playwright at 768/1024/1280 confirms the sidebar
+widths and no header overflow, and report switching drops the previous report's contextual fields
+with no console errors.

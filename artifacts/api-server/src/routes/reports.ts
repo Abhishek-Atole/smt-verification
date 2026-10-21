@@ -25,38 +25,43 @@ router.use("/reports", requireRole("qa", "supervisor", "admin"));
 /**
  * Middleware to validate date filters
  */
+const VALID_DATE_FILTERS = ["today", "yesterday", "last7", "last30", "custom"] as const;
+
+function dateFilterError(input: {
+  startDate?: unknown;
+  endDate?: unknown;
+  dateFilter?: unknown;
+}): string | null {
+  const { startDate, endDate, dateFilter } = input;
+  const hasStart = typeof startDate === "string" && startDate.trim() !== "";
+  const hasEnd = typeof endDate === "string" && endDate.trim() !== "";
+
+  if (dateFilter !== undefined && dateFilter !== "") {
+    if (!VALID_DATE_FILTERS.includes(String(dateFilter) as (typeof VALID_DATE_FILTERS)[number])) {
+      return "Invalid dateFilter";
+    }
+    if (String(dateFilter) === "custom") {
+      if (!hasStart || !hasEnd) return "Custom range requires both startDate and endDate";
+    } else if (hasStart || hasEnd) {
+      return "Cannot use dateFilter with startDate/endDate; choose one";
+    }
+  } else if (!hasStart || !hasEnd) {
+    return "Either dateFilter (today/yesterday/last7/last30) or both startDate and endDate are required";
+  }
+
+  if (hasStart && isNaN(new Date(String(startDate)).getTime())) {
+    return "Invalid startDate format. Use ISO 8601 (YYYY-MM-DD) or valid date string";
+  }
+  if (hasEnd && isNaN(new Date(String(endDate)).getTime())) {
+    return "Invalid endDate format. Use ISO 8601 (YYYY-MM-DD) or valid date string";
+  }
+
+  return null;
+}
+
 function validateDateFilters(req: any, res: any, next: any) {
-  const { startDate, endDate, dateFilter } = req.query;
-
-  if (!dateFilter && (!startDate || !endDate)) {
-    return res.status(400).json({
-      error: "Either dateFilter (today/yesterday/last7/last30) or both startDate and endDate are required",
-    });
-  }
-
-  if (dateFilter && !["today", "yesterday", "last7", "last30", "custom"].includes(String(dateFilter))) {
-    return res.status(400).json({ error: "Invalid dateFilter" });
-  }
-
-  // Validate date format if provided
-  if (startDate && typeof startDate === "string") {
-    const date = new Date(startDate);
-    if (isNaN(date.getTime())) {
-      return res.status(400).json({
-        error: "Invalid startDate format. Use ISO 8601 (YYYY-MM-DD) or valid date string",
-      });
-    }
-  }
-
-  if (endDate && typeof endDate === "string") {
-    const date = new Date(endDate);
-    if (isNaN(date.getTime())) {
-      return res.status(400).json({
-        error: "Invalid endDate format. Use ISO 8601 (YYYY-MM-DD) or valid date string",
-      });
-    }
-  }
-
+  const error = dateFilterError(req.query);
+  if (error) return res.status(400).json({ error });
   next();
 }
 
@@ -78,8 +83,11 @@ function queryNumber(value: unknown): number | undefined {
  */
 function parseReportFilters(req: any): ReportFilters {
   return {
-    startDate: req.query.startDate ? new Date(req.query.startDate as string) : undefined,
-    endDate: req.query.endDate ? new Date(req.query.endDate as string) : undefined,
+    // Keep raw strings: FilterService.parseDateBound turns a bare YYYY-MM-DD into the
+    // local calendar day. `new Date("2026-10-21")` here would make it UTC midnight and
+    // silently bypass the end-of-day bound.
+    startDate: queryString(req.query.startDate),
+    endDate: queryString(req.query.endDate),
     dateFilter: req.query.dateFilter as ReportFilters["dateFilter"],
     lineId: queryString(req.query.line),
     pcbId: queryString(req.query.pcb),
@@ -110,8 +118,8 @@ function executeRows(result: any): any[] {
 function normalizeBodyFilters(raw: any): ReportFilters {
   const f = raw ?? {};
   return {
-    startDate: f.startDate ? new Date(f.startDate) : undefined,
-    endDate: f.endDate ? new Date(f.endDate) : undefined,
+    startDate: queryString(f.startDate),
+    endDate: queryString(f.endDate),
     dateFilter: f.dateFilter as ReportFilters["dateFilter"],
     lineId: queryString(f.line) ?? queryString(f.lineId),
     pcbId: queryString(f.pcb) ?? queryString(f.pcbId),
@@ -505,6 +513,14 @@ router.post("/reports/export/:reportType", requireRole("qa", "supervisor", "admi
 
     if (!["pdf", "xlsx", "csv"].includes(format)) {
       return res.status(400).json({ error: "Invalid export format. Use: pdf, xlsx, or csv" });
+    }
+
+    // BOM export is keyed by bomId, not a date range. Every other export must carry
+    // the same valid date input the on-screen report requires; otherwise the
+    // generators silently return [] (they catch their own validation errors).
+    if (reportType !== "bom") {
+      const dateError = dateFilterError(filters);
+      if (dateError) return res.status(400).json({ error: dateError });
     }
 
     // Generate the report data based on type

@@ -302,7 +302,7 @@ export class ReportService {
           ROUND(SUM(scans)::numeric / NULLIF(SUM(minutes), 0), 2) as feeders_per_minute
         FROM per_session
         GROUP BY operator_name
-        ORDER BY pass_rate DESC;
+        ORDER BY pass_rate DESC NULLS LAST;
       `;
 
       const results = await db.execute(query);

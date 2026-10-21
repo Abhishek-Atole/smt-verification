@@ -1,5 +1,5 @@
-import { existsSync } from "node:fs";
-import { mkdir, rename, writeFile } from "node:fs/promises";
+import { constants, existsSync } from "node:fs";
+import { copyFile, link, mkdir, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { sql } from "drizzle-orm";
 import { db } from "@workspace/db";
@@ -11,11 +11,16 @@ import { logger } from "../lib/logger";
 // same dated convention as the report archive (…/YYYY/MM/session), with a UTF-8 BOM so
 // Excel opens it without mojibake.
 //
-// A day is written once it has ENDED. Re-running for a day whose file exists is a no-op,
-// so the hourly tick doubles as catch-up: a machine that was off at midnight gets the
-// missing file on its next boot. ponytail: fixed 90-day lookback; raise it if an install
-// is ever down longer than that.
+// A day is written once it ended at least an hour ago. The grace period covers a
+// transaction that started before midnight and committed after it: `created_at` is the
+// transaction start, so archiving at 00:00 could otherwise miss that row forever (the
+// exists-check makes the file permanent). ponytail: a transaction open longer than an
+// hour can still land late; reconciling the CSV by row id is the upgrade if that ever
+// happens. Re-running for an archived day is a no-op, so the hourly tick doubles as
+// catch-up: a machine that was off at midnight gets the missing file on its next boot.
+// ponytail: fixed 90-day lookback; raise it if an install is ever down longer than that.
 const LOOKBACK_DAYS = 90;
+let tmpSeq = 0;
 
 interface AuditRow {
   id: number;
@@ -59,6 +64,31 @@ export function auditCsv(rows: AuditRow[]): string {
     ...rows.map((row) => COLUMNS.map((column) => csvField(row[column])).join(",")),
   ];
   return `﻿${lines.join("\r\n")}\r\n`;
+}
+
+/**
+ * Publish a completed temp file without ever replacing an existing archive.
+ * `link` is atomic and fails with EEXIST; filesystems without hard-link support
+ * fall back to an exclusive copy. Returns false when the destination already exists.
+ */
+async function publishExclusive(tmpPath: string, filePath: string): Promise<boolean> {
+  try {
+    await link(tmpPath, filePath);
+    return true;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === "EEXIST") return false;
+    if (code === "EPERM" || code === "EXDEV" || code === "ENOTSUP" || code === "EOPNOTSUPP") {
+      try {
+        await copyFile(tmpPath, filePath, constants.COPYFILE_EXCL);
+        return true;
+      } catch (copyErr) {
+        if ((copyErr as NodeJS.ErrnoException)?.code === "EEXIST") return false;
+        throw copyErr;
+      }
+    }
+    throw err;
+  }
 }
 
 async function archiveRoot(): Promise<string> {
@@ -115,23 +145,41 @@ export async function archiveAuditLogsForDay(day: string): Promise<boolean> {
   if (rows.length === 0) return false;
 
   await mkdir(dir, { recursive: true, mode: 0o750 });
-  // Write-then-rename: a half-written file must not satisfy the existsSync guard on the
-  // next tick and be treated as the day's archive.
-  const tmpPath = `${filePath}.tmp`;
-  await writeFile(tmpPath, auditCsv(rows), { encoding: "utf8", mode: 0o640 });
-  await rename(tmpPath, filePath);
+  // Write-then-publish: a half-written file must not satisfy the existsSync guard on the
+  // next tick and be treated as the day's archive. The temp name is unique per run, so
+  // two overlapping runs cannot write into each other's file, and the exclusive publish
+  // means only one of them can be the day's archive.
+  const tmpPath = `${filePath}.${process.pid}.${++tmpSeq}.tmp`;
+  try {
+    await writeFile(tmpPath, auditCsv(rows), { encoding: "utf8", mode: 0o640 });
+    if (!(await publishExclusive(tmpPath, filePath))) return false;
+  } finally {
+    await unlink(tmpPath).catch(() => {});
+  }
   logger.info({ day, rows: rows.length, filePath }, "audit log archived");
   return true;
 }
 
 /** Archive every completed day in the lookback window that has rows and no file yet. */
-export async function runAuditArchive(): Promise<number> {
+let archiveRun: Promise<number> | null = null;
+
+export function runAuditArchive(): Promise<number> {
+  // Coalesce overlapping ticks (boot + hourly, or a slow run): the second caller waits
+  // on the run already in flight instead of listing and writing the same days again.
+  if (archiveRun) return archiveRun;
+  archiveRun = doRunAuditArchive().finally(() => {
+    archiveRun = null;
+  });
+  return archiveRun;
+}
+
+async function doRunAuditArchive(): Promise<number> {
   try {
     const result = await db.execute<{ day: string }>(sql`
       SELECT DISTINCT to_char(created_at, 'YYYY-MM-DD') AS day
       FROM audit_logs
       WHERE created_at >= now() - make_interval(days => ${LOOKBACK_DAYS}::int)
-        AND created_at <  date_trunc('day', now())
+        AND created_at <  date_trunc('day', now() - interval '1 hour')
       ORDER BY day
     `);
     const days = ((result as unknown as { rows?: Array<{ day: string }> }).rows ?? []).map((row) => row.day);

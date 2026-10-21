@@ -3,6 +3,8 @@ import React from "react";
 
 interface Column {
   key: string;
+  /** Distinct React key when two columns read the same field (e.g. value + flag). */
+  id?: string;
   label: string;
   format?: (value: any) => string | React.ReactNode;
 }
@@ -61,7 +63,7 @@ export const ReportDisplay: React.FC<ReportDisplayProps> = ({
             <tr className="bg-gray-50 border-b border-gray-200">
               {columns.map((col) => (
                 <th
-                  key={col.key}
+                  key={col.id ?? col.key}
                   className="px-6 py-3 text-left text-sm font-medium text-gray-700"
                 >
                   {col.label}
@@ -81,7 +83,7 @@ export const ReportDisplay: React.FC<ReportDisplayProps> = ({
                   const value = row[col.key];
                   const displayValue = col.format ? col.format(value) : value;
                   return (
-                    <td key={col.key} className="px-6 py-4 text-sm text-gray-900">
+                    <td key={col.id ?? col.key} className="px-6 py-4 text-sm text-gray-900">
                       {displayValue}
                     </td>
                   );

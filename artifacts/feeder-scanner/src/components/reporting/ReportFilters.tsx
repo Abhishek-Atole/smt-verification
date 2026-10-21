@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { type ReportFilters } from "@/services/reportApi";
 
 interface ReportFiltersComponentProps {
@@ -67,6 +67,7 @@ export const ReportFiltersComponent: React.FC<ReportFiltersComponentProps> = ({
     selectedDateFilter?: NonNullable<ReportFilters["dateFilter"]>,
     selectedStartDate?: string,
     selectedEndDate?: string,
+    resetReportFields = false,
   ) => {
     const appliedFilter = selectedDateFilter || dateFilter;
 
@@ -87,25 +88,53 @@ export const ReportFiltersComponent: React.FC<ReportFiltersComponentProps> = ({
     if (operator) filters.operator = operator;
     if (shift) filters.shift = shift;
 
-    if (hasPartFilter && partNumber) filters.partNumber = partNumber;
-    if (reportType === "lot-traceability" && lotNumber) filters.lotNumber = lotNumber;
-    if (reportType === "alarm") {
-      if (severityFilter !== "all") filters.severity = severityFilter as NonNullable<ReportFilters["severity"]>;
-      if (alarmType) filters.alarmType = alarmType;
+    // Contextual fields belong to the report that owns them. On a report switch they are
+    // skipped entirely, so the new report starts at its defaults instead of inheriting the
+    // previous one's part number / status / severity.
+    if (!resetReportFields) {
+      if (hasPartFilter && partNumber) filters.partNumber = partNumber;
+      if (reportType === "lot-traceability" && lotNumber) filters.lotNumber = lotNumber;
+      if (reportType === "alarm") {
+        if (severityFilter !== "all") filters.severity = severityFilter as NonNullable<ReportFilters["severity"]>;
+        if (alarmType) filters.alarmType = alarmType;
+      }
+      if (reportType === "error-analysis" && errorType) filters.errorType = errorType;
+      if (reportType === "deviations") {
+        filters.status = status;
+        if (approver) filters.approver = approver;
+      }
+      if (reportType === "feeder-reliability") {
+        const n = Number(minFailures);
+        if (Number.isFinite(n) && n >= 1) filters.minFailures = Math.floor(n);
+      }
+      if (reportType === "trend") filters.metric = metric;
     }
-    if (reportType === "error-analysis" && errorType) filters.errorType = errorType;
-    if (reportType === "deviations") {
-      filters.status = status;
-      if (approver) filters.approver = approver;
-    }
-    if (reportType === "feeder-reliability") {
-      const n = Number(minFailures);
-      if (Number.isFinite(n) && n >= 1) filters.minFailures = Math.floor(n);
-    }
-    if (reportType === "trend") filters.metric = metric;
 
     onFiltersChange(filters);
   };
+
+  // Switching reports re-applies immediately with the new report's defaults; the shared
+  // date/line/operator/shift selection is kept, the previous report's fields are cleared.
+  const previousReportType = useRef(reportType);
+  useEffect(() => {
+    if (previousReportType.current === reportType) return;
+    previousReportType.current = reportType;
+
+    setPartNumber("");
+    setLotNumber("");
+    setSeverityFilter("all");
+    setAlarmType("");
+    setErrorType("");
+    setStatus("all");
+    setApprover("");
+    setMinFailures("2");
+    setMetric("fpy");
+
+    handleApplyFilters(undefined, undefined, undefined, true);
+    // handleApplyFilters reads the current (shared) filter state; reportType is the only
+    // trigger. Adding it to the dependency list would re-apply on every keystroke.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reportType]);
 
   return (
     <div className="bg-white rounded-lg shadow-md p-6">

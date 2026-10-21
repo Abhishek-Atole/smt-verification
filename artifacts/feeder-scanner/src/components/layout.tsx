@@ -175,7 +175,7 @@ export function Layout({ children }: { children: ReactNode }) {
 
       {/* Sidebar */}
       <aside className={cn(
-        "fixed md:static inset-y-0 left-0 z-50 w-56 sm:w-60 lg:w-64 xl:w-72 border-r border-border bg-sidebar text-sidebar-foreground flex flex-col shrink-0 transition-all duration-300 transform md:transform-none",
+        "fixed md:static inset-y-0 left-0 z-50 w-56 sm:w-60 md:w-64 lg:w-64 xl:w-72 border-r border-border bg-sidebar text-sidebar-foreground flex flex-col shrink-0 transition-all duration-300 transform md:transform-none",
         collapsed && "md:w-14 lg:w-14 xl:w-16",
         sidebarOpen ? "translate-x-0" : "-translate-x-full md:translate-x-0"
       )}>

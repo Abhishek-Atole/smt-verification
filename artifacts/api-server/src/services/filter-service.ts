@@ -158,8 +158,11 @@ export class FilterService {
         throw new Error("Both startDate and endDate must be provided together");
       }
 
-      const start = new Date(filters.startDate);
-      const end = new Date(filters.endDate);
+      // Use the same bound parsing as buildDateQuery: a bare YYYY-MM-DD is a local
+      // calendar day, not UTC midnight. Validating with `new Date(value)` here while
+      // the query used local bounds rejected/ordered ranges differently.
+      const start = parseDateBound(filters.startDate, false);
+      const end = parseDateBound(filters.endDate, true);
 
       if (isNaN(start.getTime()) || isNaN(end.getTime())) {
         throw new Error("Invalid date format");

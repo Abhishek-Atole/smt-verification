@@ -20,6 +20,19 @@ type ReportType =
   | "trend"
   | "deviations";
 
+/**
+ * A date-only value (YYYY-MM-DD) is a calendar day, not a UTC instant. `new Date("2026-09-23")`
+ * is UTC midnight, which renders as the previous day west of Greenwich. Read the components and
+ * build a local date instead; full timestamps still fall through to Date.
+ */
+function formatDateOnly(value: string | null | undefined): string {
+  if (!value) return "—";
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(value));
+  if (!match) return new Date(value).toLocaleDateString();
+  const [, year, month, day] = match;
+  return new Date(Number(year), Number(month) - 1, Number(day)).toLocaleDateString();
+}
+
 const REPORT_TYPES: { id: ReportType; name: string; description: string }[] = [
   {
     id: "fpy",
@@ -199,6 +212,7 @@ export default function Reports() {
           },
           {
             key: "repeatFailures",
+            id: "repeatFailureFlag",
             label: "Flag",
             format: (v: number) =>
               v >= 3 ? (
@@ -213,7 +227,7 @@ export default function Reports() {
           {
             key: "day",
             label: "Date",
-            format: (v: string) => (v ? new Date(v).toLocaleDateString() : "—"),
+            format: (v: string) => formatDateOnly(v),
           },
           { key: "alarmType", label: "Type" },
           {
