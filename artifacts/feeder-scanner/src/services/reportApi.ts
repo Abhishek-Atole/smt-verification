@@ -6,6 +6,17 @@ export interface ReportFilters {
   pcb?: string;
   operator?: string;
   shift?: string;
+  // Report-specific filters. The server ignores the ones its report has no column for.
+  partNumber?: string;
+  lotNumber?: string;
+  severity?: "critical" | "warning" | "info";
+  alarmType?: string;
+  errorType?: string;
+  status?: "pending" | "approved" | "rejected" | "all";
+  approver?: string;
+  minFailures?: number;
+  /** Frontend-only: which trend series to plot. */
+  metric?: "fpy" | "errors" | "volume";
 }
 
 export interface FPYReportData {
@@ -42,6 +53,8 @@ export interface OperatorComparisonData {
 
 export interface FeederReportData {
   feederNumber: string;
+  slot: string | null;
+  partNumber: string | null;
   usageCount: number;
   failCount: number;
   errorRate: number;
@@ -56,32 +69,43 @@ export interface FeederReliabilityData {
 }
 
 export interface AlarmReportData {
+  day: string;
   alarmType: string;
+  severity: "critical" | "warning" | "info";
   feederNumber: string;
   mismatchCount: number;
-  severity: number;
   lastOccurredAt: string;
 }
 
 export interface ErrorAnalysisData {
-  identifier: string;
+  errorType: string;
+  feederNumber: string;
+  partNumber: string | null;
   failCount: number;
-  errorRate: number;
+  pct: number;
+  cumulativePct: number;
 }
 
 export interface ComponentReportData {
   mpn: string;
+  description: string | null;
   usageCount: number;
   failCount: number;
+  failureRate: number;
+  uniqueLots: number;
+  uniqueFeeders: number;
 }
 
 export interface LotTraceabilityData {
   lotNumber: string;
+  partNumber: string | null;
   dateCode: string;
   usageCount: number;
   failCount: number;
   failRate: number;
   affectedFeeders?: string[];
+  firstUsed: string | null;
+  lastUsed: string | null;
 }
 
 export interface TrendReportData {
@@ -91,6 +115,8 @@ export interface TrendReportData {
   passCount: number;
   failCount: number;
   passRate: number;
+  rolling7Scans: number;
+  rolling7PassRate: number;
 }
 
 /** One row of the deviation register: what was substituted, why, and the decision. */
@@ -140,6 +166,14 @@ function buildQueryString(filters: ReportFilters): string {
   if (filters.pcb) params.append("pcb", filters.pcb);
   if (filters.operator) params.append("operator", filters.operator);
   if (filters.shift) params.append("shift", filters.shift);
+  if (filters.partNumber) params.append("partNumber", filters.partNumber);
+  if (filters.lotNumber) params.append("lotNumber", filters.lotNumber);
+  if (filters.severity) params.append("severity", filters.severity);
+  if (filters.alarmType) params.append("alarmType", filters.alarmType);
+  if (filters.errorType) params.append("errorType", filters.errorType);
+  if (filters.status) params.append("status", filters.status);
+  if (filters.approver) params.append("approver", filters.approver);
+  if (filters.minFailures != null) params.append("minFailures", String(filters.minFailures));
 
   return params.toString();
 }

@@ -1,6 +1,13 @@
 import { db } from "@workspace/db";
 import { sessionsTable, scanRecordsTable } from "@workspace/db/schema";
-import { ReportFilters, FilterService } from "./filter-service";
+import {
+  ReportFilters,
+  FilterService,
+  sessionFilterSql,
+  PASS_RESULT_SQL,
+  VALID_RESULT_SQL,
+  FAIL_RESULT_SQL,
+} from "./filter-service";
 import { AnalyticsService } from "./analytics-service";
 import { sql } from "drizzle-orm";
 import { logger } from "../lib/logger";
@@ -57,6 +64,8 @@ export interface OperatorComparisonData {
 
 export interface FeederPerformanceData {
   feederNumber: string;
+  slot: string | null;
+  partNumber: string | null;
   usageCount: number;
   failCount: number;
   errorRate: number;
@@ -70,36 +79,46 @@ export interface FeederReliabilityData {
   lastFailedAt: Date;
 }
 
+export type AlarmSeverity = "critical" | "warning" | "info";
+
 export interface AlarmReportData {
+  day: string;
   alarmType: string;
+  severity: AlarmSeverity;
   feederNumber: string;
   mismatchCount: number;
   lastOccurredAt: Date;
-  severity: number;
 }
 
 export interface ErrorAnalysisData {
-  type: "feeder" | "component";
-  identifier: string;
+  errorType: string;
+  feederNumber: string;
+  partNumber: string | null;
   failCount: number;
-  errorRate: number;
+  pct: number;
+  cumulativePct: number;
 }
 
 export interface ComponentUsageData {
   mpn: string;
-  manufacturer?: string;
+  description?: string | null;
   usageCount: number;
   failCount: number;
-  bomUsageCount: number;
+  failureRate: number;
+  uniqueLots: number;
+  uniqueFeeders: number;
 }
 
 export interface LotTraceabilityData {
   lotNumber: string;
+  partNumber: string | null;
   dateCode?: string;
   usageCount: number;
   failCount: number;
   failRate: number;
   affectedFeeders: string[];
+  firstUsed: Date | null;
+  lastUsed: Date | null;
 }
 
 export interface TrendReportData {
@@ -110,6 +129,9 @@ export interface TrendReportData {
   failCount: number;
   passRate: number;
   avgCycleTime: number;
+  /** 7-day trailing average of the whole-day scan volume — the trend line, not the noise. */
+  rolling7Scans: number;
+  rolling7PassRate: number;
 }
 
 /**
@@ -157,19 +179,16 @@ export class ReportService {
       );
 
       const query = sql`
-        SELECT 
+        SELECT
           DATE(sr.scanned_at) as date,
-          COUNT(CASE WHEN sr.validation_result != 'unvalidated' THEN 1 END) as total_feeders,
-          COUNT(CASE WHEN sr.validation_result IN ('pass', 'alternate_pass', 'manual_pass') THEN 1 END) as pass_feeders,
-          COUNT(CASE WHEN sr.validation_result NOT IN ('pass', 'alternate_pass', 'manual_pass', 'unvalidated') THEN 1 END) as fail_feeders,
-          ROUND(100.0 * COUNT(CASE WHEN sr.validation_result IN ('pass', 'alternate_pass', 'manual_pass') THEN 1 END) / NULLIF(COUNT(CASE WHEN sr.validation_result != 'unvalidated' THEN 1 END), 0), 2) as fpy
+          COUNT(CASE WHEN ${VALID_RESULT_SQL} THEN 1 END) as total_feeders,
+          COUNT(CASE WHEN ${PASS_RESULT_SQL} THEN 1 END) as pass_feeders,
+          COUNT(CASE WHEN ${FAIL_RESULT_SQL} THEN 1 END) as fail_feeders,
+          ROUND(100.0 * COUNT(CASE WHEN ${PASS_RESULT_SQL} THEN 1 END) / NULLIF(COUNT(CASE WHEN ${VALID_RESULT_SQL} THEN 1 END), 0), 2) as fpy
         FROM scan_records sr
         JOIN sessions s ON sr.session_id = s.id
         WHERE sr.scanned_at BETWEEN ${startDate} AND ${endDate}
-          ${filters.lineId ? sql`AND s.supervisor_name = ${filters.lineId}` : sql``}
-          ${filters.pcbId ? sql`AND s.panel_name = ${filters.pcbId}` : sql``}
-          ${filters.operatorId ? sql`AND s.operator_name = ${filters.operatorId}` : sql``}
-          ${filters.shiftId ? sql`AND s.shift_name = ${filters.shiftId}` : sql``}
+          ${sessionFilterSql(filters)}
         GROUP BY DATE(sr.scanned_at)
         ORDER BY date DESC;
       `;
@@ -211,14 +230,14 @@ export class ReportService {
           s.id as session_id,
           s.operator_name,
           ROUND(EXTRACT(EPOCH FROM (s.end_time - s.start_time))::numeric / 3600, 2) as duration_hours,
-          ROUND(100.0 * COUNT(CASE WHEN sr.validation_result IN ('pass', 'alternate_pass', 'manual_pass') THEN 1 END) / NULLIF(COUNT(CASE WHEN sr.validation_result != 'unvalidated' THEN 1 END), 0), 2) as quality,
+          ROUND(100.0 * COUNT(CASE WHEN ${PASS_RESULT_SQL} THEN 1 END) / NULLIF(COUNT(CASE WHEN ${VALID_RESULT_SQL} THEN 1 END), 0), 2) as quality,
           ROUND(COUNT(sr.id)::numeric / NULLIF(EXTRACT(EPOCH FROM (s.end_time - s.start_time)) / 60, 0), 2) as efficiency,
           100.0 as availability
         FROM scan_records sr
         JOIN sessions s ON sr.session_id = s.id
         WHERE sr.scanned_at BETWEEN ${startDate} AND ${endDate}
           AND s.end_time IS NOT NULL
-          ${filters.operatorId ? sql`AND s.operator_name = ${filters.operatorId}` : sql``}
+          ${sessionFilterSql(filters)}
         GROUP BY s.id, s.operator_name
         ORDER BY session_id DESC;
       `;
@@ -261,17 +280,28 @@ export class ReportService {
       );
 
       const query = sql`
-        SELECT 
-          s.operator_name,
-          COUNT(DISTINCT s.id) as sessions_count,
-          COUNT(sr.id) as total_scans,
-          ROUND(100.0 * COUNT(CASE WHEN sr.validation_result IN ('pass', 'pass_free_scan', 'alternate_pass') THEN 1 END) / NULLIF(COUNT(*), 0), 2) as pass_rate,
-          ROUND(COUNT(sr.id)::numeric / NULLIF(SUM(EXTRACT(EPOCH FROM (s.end_time - s.start_time)) / 60), 0), 2) as feeders_per_minute
-        FROM scan_records sr
-        JOIN sessions s ON sr.session_id = s.id
-        WHERE sr.scanned_at BETWEEN ${startDate} AND ${endDate}
-          ${filters.lineId ? sql`AND s.supervisor_name = ${filters.lineId}` : sql``}
-        GROUP BY s.operator_name
+        WITH per_session AS (
+          SELECT
+            s.id,
+            s.operator_name,
+            COUNT(sr.id) as scans,
+            COUNT(CASE WHEN ${VALID_RESULT_SQL} THEN 1 END) as valid_scans,
+            COUNT(CASE WHEN ${PASS_RESULT_SQL} THEN 1 END) as passes,
+            EXTRACT(EPOCH FROM (s.end_time - s.start_time)) / 60 as minutes
+          FROM scan_records sr
+          JOIN sessions s ON sr.session_id = s.id
+          WHERE sr.scanned_at BETWEEN ${startDate} AND ${endDate}
+            ${sessionFilterSql(filters)}
+          GROUP BY s.id, s.operator_name, s.end_time, s.start_time
+        )
+        SELECT
+          operator_name,
+          COUNT(*) as sessions_count,
+          SUM(scans) as total_scans,
+          ROUND(100.0 * SUM(passes) / NULLIF(SUM(valid_scans), 0), 2) as pass_rate,
+          ROUND(SUM(scans)::numeric / NULLIF(SUM(minutes), 0), 2) as feeders_per_minute
+        FROM per_session
+        GROUP BY operator_name
         ORDER BY pass_rate DESC;
       `;
 
@@ -326,14 +356,20 @@ export class ReportService {
       );
 
       const query = sql`
-        SELECT 
+        SELECT
           sr.feeder_number,
+          MAX(sr.location) as slot,
+          MAX(sr.part_number) as part_number,
           COUNT(*) as usage_count,
-          COUNT(CASE WHEN sr.validation_result NOT IN ('pass', 'pass_free_scan', 'alternate_pass') THEN 1 END) as fail_count,
-          ROUND(100.0 * COUNT(CASE WHEN sr.validation_result NOT IN ('pass', 'pass_free_scan', 'alternate_pass') THEN 1 END) / NULLIF(COUNT(*), 0), 2) as error_rate,
+          COUNT(CASE WHEN NOT (${PASS_RESULT_SQL}) THEN 1 END) as fail_count,
+          ROUND(100.0 * COUNT(CASE WHEN NOT (${PASS_RESULT_SQL}) THEN 1 END) / NULLIF(COUNT(*), 0), 2) as error_rate,
           MAX(sr.scanned_at) as last_used_at
         FROM scan_records sr
+        JOIN sessions s ON sr.session_id = s.id
         WHERE sr.scanned_at BETWEEN ${startDate} AND ${endDate}
+          AND ${VALID_RESULT_SQL}
+          ${sessionFilterSql(filters)}
+          ${filters.partNumber ? sql`AND (sr.part_number ILIKE '%' || ${filters.partNumber} || '%' OR sr.scanned_mpn ILIKE '%' || ${filters.partNumber} || '%')` : sql``}
         GROUP BY sr.feeder_number
         ORDER BY error_rate DESC, usage_count DESC
         LIMIT 50;
@@ -342,6 +378,8 @@ export class ReportService {
       const results = await db.execute(query);
       return extractRows(results).map((row) => ({
         feederNumber: row.feeder_number,
+        slot: row.slot ?? null,
+        partNumber: row.part_number ?? null,
         usageCount: row.usage_count || 0,
         failCount: row.fail_count || 0,
         errorRate: parseFloat(row.error_rate || "0"),
@@ -367,17 +405,24 @@ export class ReportService {
           : undefined
       );
 
+      const minFailures =
+        Number.isFinite(filters.minFailures) && (filters.minFailures as number) >= 1
+          ? Math.floor(filters.minFailures as number)
+          : 2;
+
       const query = sql`
-        SELECT 
+        SELECT
           sr.feeder_number,
           COUNT(*) as repeat_failures,
           COUNT(CASE WHEN sr.validation_result = 'mismatch' THEN 1 END) as warning_frequency,
           MAX(sr.scanned_at) as last_failed_at
         FROM scan_records sr
+        JOIN sessions s ON sr.session_id = s.id
         WHERE sr.scanned_at BETWEEN ${startDate} AND ${endDate}
-          AND sr.validation_result NOT IN ('pass', 'pass_free_scan', 'alternate_pass')
+          AND ${FAIL_RESULT_SQL}
+          ${sessionFilterSql(filters)}
         GROUP BY sr.feeder_number
-        HAVING COUNT(*) > 1
+        HAVING COUNT(*) >= ${minFailures}
         ORDER BY repeat_failures DESC
         LIMIT 50;
       `;
@@ -409,32 +454,49 @@ export class ReportService {
           : undefined
       );
 
+      // The shop's three alarm classes, over the same result vocabulary the scanner writes.
+      const ALARM_TYPES = sql`('mismatch', 'feeder_not_found', 'alternate_not_found')`;
+      const severitySql =
+        filters.severity === "critical"
+          ? sql`AND sr.validation_result = 'mismatch'`
+          : filters.severity === "warning"
+            ? sql`AND sr.validation_result = 'feeder_not_found'`
+            : filters.severity === "info"
+              ? sql`AND sr.validation_result = 'alternate_not_found'`
+              : sql``;
+
       const query = sql`
-        SELECT 
+        SELECT
+          DATE(sr.scanned_at) as day,
           sr.validation_result as alarm_type,
           sr.feeder_number,
           COUNT(*) as mismatch_count,
           MAX(sr.scanned_at) as last_occurred_at
         FROM scan_records sr
+        JOIN sessions s ON sr.session_id = s.id
         WHERE sr.scanned_at BETWEEN ${startDate} AND ${endDate}
-          AND sr.validation_result IN ('mismatch', 'feeder_not_found')
-        GROUP BY sr.validation_result, sr.feeder_number
+          AND sr.validation_result IN ${ALARM_TYPES}
+          ${severitySql}
+          ${filters.alarmType ? sql`AND sr.validation_result = ${filters.alarmType}` : sql``}
+          ${sessionFilterSql(filters)}
+        GROUP BY DATE(sr.scanned_at), sr.validation_result, sr.feeder_number
         ORDER BY mismatch_count DESC
-        LIMIT 100;
+        LIMIT 200;
       `;
 
       const results = await db.execute(query);
-      return extractRows(results).map((row, idx) => ({
-        alarmType:
+      return extractRows(results).map((row) => ({
+        day: row.day,
+        alarmType: row.alarm_type,
+        severity:
           row.alarm_type === "mismatch"
-            ? "high"
+            ? ("critical" as const)
             : row.alarm_type === "feeder_not_found"
-              ? "medium"
-              : "low",
+              ? ("warning" as const)
+              : ("info" as const),
         feederNumber: row.feeder_number,
         mismatchCount: row.mismatch_count || 0,
         lastOccurredAt: new Date(row.last_occurred_at),
-        severity: Math.min(10, Math.ceil((row.mismatch_count || 0) / 10)),
       }));
     } catch (error) {
       logger.error({ err: error }, "Alarm Report generation failed");
@@ -456,26 +518,50 @@ export class ReportService {
           : undefined
       );
 
-      const query = sql`
-        SELECT 
-          sr.feeder_number as identifier,
-          COUNT(*) as fail_count,
-          ROUND(100.0 * COUNT(*) / (SELECT COUNT(*) FROM scan_records WHERE scanned_at BETWEEN ${startDate} AND ${endDate}), 2) as error_rate
-        FROM scan_records sr
+      // Error TYPE is the scanner's validation_result (mismatch, feeder_not_found, …), not the
+      // feeder number — the Pareto is about what went wrong, and the feeder is a column on it.
+      // The percentage denominator is the same validated-scan count every other report uses.
+      const totalValid = sql`(
+        SELECT COUNT(*) FROM scan_records sr
+        JOIN sessions s ON sr.session_id = s.id
         WHERE sr.scanned_at BETWEEN ${startDate} AND ${endDate}
-          AND sr.validation_result NOT IN ('pass', 'pass_free_scan', 'alternate_pass')
-        GROUP BY sr.feeder_number
+          AND ${VALID_RESULT_SQL}
+          ${sessionFilterSql(filters)}
+      )`;
+
+      const query = sql`
+        SELECT
+          sr.validation_result as error_type,
+          sr.feeder_number,
+          sr.scanned_mpn as part_number,
+          COUNT(*) as fail_count,
+          ROUND(100.0 * COUNT(*) / NULLIF(${totalValid}, 0), 2) as pct
+        FROM scan_records sr
+        JOIN sessions s ON sr.session_id = s.id
+        WHERE sr.scanned_at BETWEEN ${startDate} AND ${endDate}
+          AND ${FAIL_RESULT_SQL}
+          ${filters.errorType ? sql`AND sr.validation_result = ${filters.errorType}` : sql``}
+          ${filters.partNumber ? sql`AND (sr.part_number ILIKE '%' || ${filters.partNumber} || '%' OR sr.scanned_mpn ILIKE '%' || ${filters.partNumber} || '%')` : sql``}
+          ${sessionFilterSql(filters)}
+        GROUP BY sr.validation_result, sr.feeder_number, sr.scanned_mpn
         ORDER BY fail_count DESC
-        LIMIT 10;
+        LIMIT 50;
       `;
 
       const results = await db.execute(query);
-      return extractRows(results).map((row) => ({
-        type: "feeder" as const,
-        identifier: row.identifier,
-        failCount: row.fail_count || 0,
-        errorRate: parseFloat(row.error_rate || "0"),
-      }));
+      let cumulative = 0;
+      return extractRows(results).map((row) => {
+        const pct = parseFloat(row.pct || "0");
+        cumulative = Math.round((cumulative + pct) * 100) / 100;
+        return {
+          errorType: row.error_type,
+          feederNumber: row.feeder_number,
+          partNumber: row.part_number ?? null,
+          failCount: row.fail_count || 0,
+          pct,
+          cumulativePct: cumulative,
+        };
+      });
     } catch (error) {
       logger.error({ err: error }, "Error Analysis Report generation failed");
       return [];
@@ -497,25 +583,39 @@ export class ReportService {
       );
 
       const query = sql`
-        SELECT 
+        SELECT
           sr.scanned_mpn as mpn,
+          MAX(sr.description) as description,
           COUNT(*) as usage_count,
-          COUNT(CASE WHEN sr.validation_result NOT IN ('pass', 'pass_free_scan', 'alternate_pass') THEN 1 END) as fail_count
+          COUNT(CASE WHEN NOT (${PASS_RESULT_SQL}) THEN 1 END) as fail_count,
+          COUNT(DISTINCT sr.lot_number) as unique_lots,
+          COUNT(DISTINCT sr.feeder_number) as unique_feeders
         FROM scan_records sr
+        JOIN sessions s ON sr.session_id = s.id
         WHERE sr.scanned_at BETWEEN ${startDate} AND ${endDate}
           AND sr.scanned_mpn IS NOT NULL
+          AND ${VALID_RESULT_SQL}
+          ${filters.partNumber ? sql`AND (sr.scanned_mpn ILIKE '%' || ${filters.partNumber} || '%' OR sr.part_number ILIKE '%' || ${filters.partNumber} || '%')` : sql``}
+          ${sessionFilterSql(filters)}
         GROUP BY sr.scanned_mpn
         ORDER BY usage_count DESC
         LIMIT 100;
       `;
 
       const results = await db.execute(query);
-      return extractRows(results).map((row) => ({
-        mpn: row.mpn,
-        usageCount: row.usage_count || 0,
-        failCount: row.fail_count || 0,
-        bomUsageCount: 0,
-      }));
+      return extractRows(results).map((row) => {
+        const usageCount = row.usage_count || 0;
+        const failCount = row.fail_count || 0;
+        return {
+          mpn: row.mpn,
+          description: row.description ?? null,
+          usageCount,
+          failCount,
+          failureRate: usageCount > 0 ? Math.round((failCount / usageCount) * 1000) / 10 : 0,
+          uniqueLots: row.unique_lots || 0,
+          uniqueFeeders: row.unique_feeders || 0,
+        };
+      });
     } catch (error) {
       logger.error({ err: error }, "Component Usage Report generation failed");
       return [];
@@ -537,17 +637,25 @@ export class ReportService {
       );
 
       const query = sql`
-        SELECT 
+        SELECT
           sr.lot_number,
-          sr.date_code,
+          MAX(sr.scanned_mpn) as part_number,
+          MAX(sr.date_code) as date_code,
           COUNT(*) as usage_count,
-          COUNT(CASE WHEN sr.validation_result NOT IN ('pass', 'pass_free_scan', 'alternate_pass') THEN 1 END) as fail_count,
-          ROUND(100.0 * COUNT(CASE WHEN sr.validation_result NOT IN ('pass', 'pass_free_scan', 'alternate_pass') THEN 1 END) / NULLIF(COUNT(*), 0), 2) as fail_rate,
-          ARRAY_AGG(DISTINCT sr.feeder_number) as affected_feeders
+          COUNT(CASE WHEN NOT (${PASS_RESULT_SQL}) THEN 1 END) as fail_count,
+          ROUND(100.0 * COUNT(CASE WHEN NOT (${PASS_RESULT_SQL}) THEN 1 END) / NULLIF(COUNT(*), 0), 2) as fail_rate,
+          ARRAY_AGG(DISTINCT sr.feeder_number) as affected_feeders,
+          MIN(sr.scanned_at) as first_used,
+          MAX(sr.scanned_at) as last_used
         FROM scan_records sr
+        JOIN sessions s ON sr.session_id = s.id
         WHERE sr.scanned_at BETWEEN ${startDate} AND ${endDate}
           AND sr.lot_number IS NOT NULL
-        GROUP BY sr.lot_number, sr.date_code
+          AND ${VALID_RESULT_SQL}
+          ${filters.lotNumber ? sql`AND sr.lot_number ILIKE '%' || ${filters.lotNumber} || '%'` : sql``}
+          ${filters.partNumber ? sql`AND (sr.scanned_mpn ILIKE '%' || ${filters.partNumber} || '%' OR sr.part_number ILIKE '%' || ${filters.partNumber} || '%')` : sql``}
+          ${sessionFilterSql(filters)}
+        GROUP BY sr.lot_number
         ORDER BY fail_count DESC
         LIMIT 100;
       `;
@@ -555,11 +663,14 @@ export class ReportService {
       const results = await db.execute(query);
       return extractRows(results).map((row) => ({
         lotNumber: row.lot_number,
+        partNumber: row.part_number ?? null,
         dateCode: row.date_code,
         usageCount: row.usage_count || 0,
         failCount: row.fail_count || 0,
         failRate: parseFloat(row.fail_rate || "0"),
         affectedFeeders: row.affected_feeders || [],
+        firstUsed: row.first_used ? new Date(row.first_used) : null,
+        lastUsed: row.last_used ? new Date(row.last_used) : null,
       }));
     } catch (error) {
       logger.error({ err: error }, "Lot Traceability Report generation failed");
@@ -582,23 +693,24 @@ export class ReportService {
       );
 
       const query = sql`
-        SELECT 
+        SELECT
           DATE(sr.scanned_at) as date,
           COUNT(DISTINCT s.id) as sessions_count,
           COUNT(sr.id) as total_scans,
-          COUNT(CASE WHEN sr.validation_result IN ('pass', 'pass_free_scan', 'alternate_pass') THEN 1 END) as pass_count,
-          COUNT(CASE WHEN sr.validation_result NOT IN ('pass', 'pass_free_scan', 'alternate_pass') THEN 1 END) as fail_count,
-          ROUND(100.0 * COUNT(CASE WHEN sr.validation_result IN ('pass', 'pass_free_scan', 'alternate_pass') THEN 1 END) / NULLIF(COUNT(*), 0), 2) as pass_rate,
+          COUNT(CASE WHEN ${PASS_RESULT_SQL} THEN 1 END) as pass_count,
+          COUNT(CASE WHEN ${FAIL_RESULT_SQL} THEN 1 END) as fail_count,
+          ROUND(100.0 * COUNT(CASE WHEN ${PASS_RESULT_SQL} THEN 1 END) / NULLIF(COUNT(CASE WHEN ${VALID_RESULT_SQL} THEN 1 END), 0), 2) as pass_rate,
           ROUND(AVG(EXTRACT(EPOCH FROM (s.end_time - s.start_time))), 2) as avg_cycle_time
         FROM scan_records sr
         JOIN sessions s ON sr.session_id = s.id
         WHERE sr.scanned_at BETWEEN ${startDate} AND ${endDate}
+          ${sessionFilterSql(filters)}
         GROUP BY DATE(sr.scanned_at)
-        ORDER BY date DESC;
+        ORDER BY date ASC;
       `;
 
       const results = await db.execute(query);
-      return extractRows(results).map((row) => ({
+      const rows = extractRows(results).map((row) => ({
         date: row.date || new Date().toISOString(),
         sessionsCount: row.sessions_count || 0,
         totalScans: row.total_scans || 0,
@@ -607,6 +719,18 @@ export class ReportService {
         passRate: parseFloat(row.pass_rate || "0"),
         avgCycleTime: parseFloat(row.avg_cycle_time || "0"),
       }));
+
+      // ponytail: 7-row trailing window, not seven calendar days — a day with no scans is a real
+      // hole and is not filled with zeroes. Upgrade to a generate_series join if the chart should
+      // show gaps as zero-volume days.
+      return rows.map((row, i) => {
+        const window = rows.slice(Math.max(0, i - 6), i + 1);
+        return {
+          ...row,
+          rolling7Scans: Math.round((window.reduce((s, r) => s + r.totalScans, 0) / window.length) * 100) / 100,
+          rolling7PassRate: Math.round((window.reduce((s, r) => s + r.passRate, 0) / window.length) * 100) / 100,
+        };
+      });
     } catch (error) {
       logger.error({ err: error }, "Trend Report generation failed");
       return [];
@@ -654,6 +778,9 @@ export class ReportService {
         LEFT JOIN sessions s ON s.id = cd.session_id
         WHERE cd.raised_at BETWEEN ${startDate} AND ${endDate}
           AND (${line}::text IS NULL OR s.line_name ILIKE '%' || ${line}::text || '%')
+          ${filters.status && filters.status !== "all" ? sql`AND cd.qa_status = ${filters.status}` : sql``}
+          ${filters.approver ? sql`AND cd.qa_approver_name ILIKE '%' || ${filters.approver} || '%'` : sql``}
+          ${filters.partNumber ? sql`AND (cd.deviation_component ILIKE '%' || ${filters.partNumber} || '%' OR cd.standard_component ILIKE '%' || ${filters.partNumber} || '%')` : sql``}
         ORDER BY cd.raised_at DESC;
       `;
 

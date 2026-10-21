@@ -1,7 +1,7 @@
 import { Router, type IRouter } from "express";
 import { db } from "@workspace/db";
 import { reportsTable, reportExportsTable, auditLogsTable, bomItemsTable } from "@workspace/db/schema";
-import { eq, desc, and, not } from "drizzle-orm";
+import { eq, desc, and, not, sql } from "drizzle-orm";
 import { ReportService } from "../services/report-service";
 import { ReportFilters } from "../services/filter-service";
 import { ExportService } from "../services/export-service";
@@ -34,6 +34,10 @@ function validateDateFilters(req: any, res: any, next: any) {
     });
   }
 
+  if (dateFilter && !["today", "yesterday", "last7", "last30", "custom"].includes(String(dateFilter))) {
+    return res.status(400).json({ error: "Invalid dateFilter" });
+  }
+
   // Validate date format if provided
   if (startDate && typeof startDate === "string") {
     const date = new Date(startDate);
@@ -56,20 +60,121 @@ function validateDateFilters(req: any, res: any, next: any) {
   next();
 }
 
+function queryString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
+}
+
+function queryNumber(value: unknown): number | undefined {
+  const raw = queryString(value);
+  if (!raw) return undefined;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+/**
+ * One parser for all twelve report endpoints. They used to repeat the same six-line object
+ * literal per route, which is how the line filter ended up reading `supervisor_name` in some
+ * reports and never being wired at all in others.
+ */
+function parseReportFilters(req: any): ReportFilters {
+  return {
+    startDate: req.query.startDate ? new Date(req.query.startDate as string) : undefined,
+    endDate: req.query.endDate ? new Date(req.query.endDate as string) : undefined,
+    dateFilter: req.query.dateFilter as ReportFilters["dateFilter"],
+    lineId: queryString(req.query.line),
+    pcbId: queryString(req.query.pcb),
+    operatorId: queryString(req.query.operator),
+    shiftId: queryString(req.query.shift),
+    partNumber: queryString(req.query.partNumber),
+    lotNumber: queryString(req.query.lotNumber),
+    severity: queryString(req.query.severity),
+    alarmType: queryString(req.query.alarmType),
+    errorType: queryString(req.query.errorType),
+    status: queryString(req.query.status),
+    approver: queryString(req.query.approver),
+    minFailures: queryNumber(req.query.minFailures),
+  };
+}
+
+function executeRows(result: any): any[] {
+  if (Array.isArray(result)) return result;
+  if (result && Array.isArray(result.rows)) return result.rows;
+  return [];
+}
+
+/**
+ * The export endpoint takes its filters in the JSON body under the frontend's names
+ * (`line`, `shift`, …) while the generators read `lineId`, `shiftId`, … . Without this
+ * mapping every export silently ignored the filters the operator had selected.
+ */
+function normalizeBodyFilters(raw: any): ReportFilters {
+  const f = raw ?? {};
+  return {
+    startDate: f.startDate ? new Date(f.startDate) : undefined,
+    endDate: f.endDate ? new Date(f.endDate) : undefined,
+    dateFilter: f.dateFilter as ReportFilters["dateFilter"],
+    lineId: queryString(f.line) ?? queryString(f.lineId),
+    pcbId: queryString(f.pcb) ?? queryString(f.pcbId),
+    operatorId: queryString(f.operator) ?? queryString(f.operatorId),
+    shiftId: queryString(f.shift) ?? queryString(f.shiftId),
+    partNumber: queryString(f.partNumber),
+    lotNumber: queryString(f.lotNumber),
+    severity: queryString(f.severity),
+    alarmType: queryString(f.alarmType),
+    errorType: queryString(f.errorType),
+    status: queryString(f.status),
+    approver: queryString(f.approver),
+    minFailures:
+      typeof f.minFailures === "number" ? f.minFailures : queryNumber(f.minFailures),
+  };
+}
+
+/**
+ * GET /api/reports/filter-options - values for the report filter dropdowns
+ *
+ * Distinct values from the sessions the reports read, not the master rosters: a shift that has
+ * never run should not be offered, and the session rows are what the WHERE clauses match.
+ */
+router.get("/reports/filter-options", async (req, res) => {
+  try {
+    const sessions = executeRows(
+      await db.execute(sql`
+        SELECT DISTINCT line_name, operator_name, shift_name
+        FROM sessions
+        WHERE deleted_at IS NULL
+      `)
+    );
+    const parts = executeRows(
+      await db.execute(sql`
+        SELECT DISTINCT scanned_mpn
+        FROM scan_records
+        WHERE scanned_mpn IS NOT NULL AND scanned_mpn <> ''
+        ORDER BY scanned_mpn
+        LIMIT 500
+      `)
+    );
+
+    const uniqueSorted = (values: unknown[]) =>
+      Array.from(new Set(values.filter((v): v is string => typeof v === "string" && v !== ""))).sort();
+
+    return res.json({
+      lines: uniqueSorted(sessions.map((r) => r.line_name)),
+      operators: uniqueSorted(sessions.map((r) => r.operator_name)),
+      shifts: uniqueSorted(sessions.map((r) => r.shift_name)),
+      partNumbers: uniqueSorted(parts.map((r) => r.scanned_mpn)),
+    });
+  } catch (err) {
+    req.log.error(err);
+    return res.status(500).json({ error: "Failed to load report filter options" });
+  }
+});
+
 /**
  * GET /api/reports/fpy - First Pass Yield Report
  */
 router.get("/reports/fpy", validateDateFilters, async (req, res) => {
   try {
-    const filters: ReportFilters = {
-      startDate: req.query.startDate ? new Date(req.query.startDate as string) : undefined,
-      endDate: req.query.endDate ? new Date(req.query.endDate as string) : undefined,
-      dateFilter: req.query.dateFilter as any,
-      lineId: req.query.line as string,
-      pcbId: req.query.pcb as string,
-      operatorId: req.query.operator as string,
-      shiftId: req.query.shift as string,
-    };
+    const filters: ReportFilters = parseReportFilters(req);
 
     const startTime = Date.now();
     const data = await ReportService.generateFPYReport(filters);
@@ -96,15 +201,7 @@ router.get("/reports/fpy", validateDateFilters, async (req, res) => {
  */
 router.get("/reports/deviations", validateDateFilters, async (req, res) => {
   try {
-    const filters: ReportFilters = {
-      startDate: req.query.startDate ? new Date(req.query.startDate as string) : undefined,
-      endDate: req.query.endDate ? new Date(req.query.endDate as string) : undefined,
-      dateFilter: req.query.dateFilter as any,
-      lineId: req.query.line as string,
-      pcbId: req.query.pcb as string,
-      operatorId: req.query.operator as string,
-      shiftId: req.query.shift as string,
-    };
+    const filters: ReportFilters = parseReportFilters(req);
 
     const startTime = Date.now();
     const data = await ReportService.generateDeviationRegisterReport(filters);
@@ -129,15 +226,7 @@ router.get("/reports/deviations", validateDateFilters, async (req, res) => {
  */
 router.get("/reports/oee", validateDateFilters, async (req, res) => {
   try {
-    const filters: ReportFilters = {
-      startDate: req.query.startDate ? new Date(req.query.startDate as string) : undefined,
-      endDate: req.query.endDate ? new Date(req.query.endDate as string) : undefined,
-      dateFilter: req.query.dateFilter as any,
-      lineId: req.query.line as string,
-      pcbId: req.query.pcb as string,
-      operatorId: req.query.operator as string,
-      shiftId: req.query.shift as string,
-    };
+    const filters: ReportFilters = parseReportFilters(req);
 
     const startTime = Date.now();
     const data = await ReportService.generateOEEReport(filters);
@@ -162,15 +251,7 @@ router.get("/reports/oee", validateDateFilters, async (req, res) => {
  */
 router.get("/reports/operator", validateDateFilters, async (req, res) => {
   try {
-    const filters: ReportFilters = {
-      startDate: req.query.startDate ? new Date(req.query.startDate as string) : undefined,
-      endDate: req.query.endDate ? new Date(req.query.endDate as string) : undefined,
-      dateFilter: req.query.dateFilter as any,
-      lineId: req.query.line as string,
-      pcbId: req.query.pcb as string,
-      operatorId: req.query.operator as string,
-      shiftId: req.query.shift as string,
-    };
+    const filters: ReportFilters = parseReportFilters(req);
 
     const startTime = Date.now();
     const data = await ReportService.generateOperatorReport(filters);
@@ -195,13 +276,7 @@ router.get("/reports/operator", validateDateFilters, async (req, res) => {
  */
 router.get("/reports/operator-comparison", validateDateFilters, async (req, res) => {
   try {
-    const filters: ReportFilters = {
-      startDate: req.query.startDate ? new Date(req.query.startDate as string) : undefined,
-      endDate: req.query.endDate ? new Date(req.query.endDate as string) : undefined,
-      dateFilter: req.query.dateFilter as any,
-      lineId: req.query.line as string,
-      pcbId: req.query.pcb as string,
-    };
+    const filters: ReportFilters = parseReportFilters(req);
 
     const startTime = Date.now();
     const data = await ReportService.generateOperatorComparisonReport(filters);
@@ -226,13 +301,7 @@ router.get("/reports/operator-comparison", validateDateFilters, async (req, res)
  */
 router.get("/reports/feeder", validateDateFilters, async (req, res) => {
   try {
-    const filters: ReportFilters = {
-      startDate: req.query.startDate ? new Date(req.query.startDate as string) : undefined,
-      endDate: req.query.endDate ? new Date(req.query.endDate as string) : undefined,
-      dateFilter: req.query.dateFilter as any,
-      lineId: req.query.line as string,
-      pcbId: req.query.pcb as string,
-    };
+    const filters: ReportFilters = parseReportFilters(req);
 
     const startTime = Date.now();
     const data = await ReportService.generateFeederReport(filters);
@@ -257,11 +326,7 @@ router.get("/reports/feeder", validateDateFilters, async (req, res) => {
  */
 router.get("/reports/feeder-reliability", validateDateFilters, async (req, res) => {
   try {
-    const filters: ReportFilters = {
-      startDate: req.query.startDate ? new Date(req.query.startDate as string) : undefined,
-      endDate: req.query.endDate ? new Date(req.query.endDate as string) : undefined,
-      dateFilter: req.query.dateFilter as any,
-    };
+    const filters: ReportFilters = parseReportFilters(req);
 
     const startTime = Date.now();
     const data = await ReportService.generateFeederReliabilityReport(filters);
@@ -286,11 +351,7 @@ router.get("/reports/feeder-reliability", validateDateFilters, async (req, res) 
  */
 router.get("/reports/alarm", validateDateFilters, async (req, res) => {
   try {
-    const filters: ReportFilters = {
-      startDate: req.query.startDate ? new Date(req.query.startDate as string) : undefined,
-      endDate: req.query.endDate ? new Date(req.query.endDate as string) : undefined,
-      dateFilter: req.query.dateFilter as any,
-    };
+    const filters: ReportFilters = parseReportFilters(req);
 
     const startTime = Date.now();
     const data = await ReportService.generateAlarmReport(filters);
@@ -315,11 +376,7 @@ router.get("/reports/alarm", validateDateFilters, async (req, res) => {
  */
 router.get("/reports/error-analysis", validateDateFilters, async (req, res) => {
   try {
-    const filters: ReportFilters = {
-      startDate: req.query.startDate ? new Date(req.query.startDate as string) : undefined,
-      endDate: req.query.endDate ? new Date(req.query.endDate as string) : undefined,
-      dateFilter: req.query.dateFilter as any,
-    };
+    const filters: ReportFilters = parseReportFilters(req);
 
     const startTime = Date.now();
     const data = await ReportService.generateErrorAnalysisReport(filters);
@@ -344,11 +401,7 @@ router.get("/reports/error-analysis", validateDateFilters, async (req, res) => {
  */
 router.get("/reports/component", validateDateFilters, async (req, res) => {
   try {
-    const filters: ReportFilters = {
-      startDate: req.query.startDate ? new Date(req.query.startDate as string) : undefined,
-      endDate: req.query.endDate ? new Date(req.query.endDate as string) : undefined,
-      dateFilter: req.query.dateFilter as any,
-    };
+    const filters: ReportFilters = parseReportFilters(req);
 
     const startTime = Date.now();
     const data = await ReportService.generateComponentReport(filters);
@@ -373,11 +426,7 @@ router.get("/reports/component", validateDateFilters, async (req, res) => {
  */
 router.get("/reports/lot-traceability", validateDateFilters, async (req, res) => {
   try {
-    const filters: ReportFilters = {
-      startDate: req.query.startDate ? new Date(req.query.startDate as string) : undefined,
-      endDate: req.query.endDate ? new Date(req.query.endDate as string) : undefined,
-      dateFilter: req.query.dateFilter as any,
-    };
+    const filters: ReportFilters = parseReportFilters(req);
 
     const startTime = Date.now();
     const data = await ReportService.generateLotTraceabilityReport(filters);
@@ -402,11 +451,7 @@ router.get("/reports/lot-traceability", validateDateFilters, async (req, res) =>
  */
 router.get("/reports/trend", validateDateFilters, async (req, res) => {
   try {
-    const filters: ReportFilters = {
-      startDate: req.query.startDate ? new Date(req.query.startDate as string) : undefined,
-      endDate: req.query.endDate ? new Date(req.query.endDate as string) : undefined,
-      dateFilter: req.query.dateFilter as any,
-    };
+    const filters: ReportFilters = parseReportFilters(req);
 
     const startTime = Date.now();
     const data = await ReportService.generateTrendReport(filters);
@@ -433,7 +478,8 @@ router.get("/reports/trend", validateDateFilters, async (req, res) => {
 router.post("/reports/export/:reportType", requireRole("qa", "supervisor", "admin"), async (req: AuthRequest, res) => {
   try {
     const { reportType } = req.params;
-    const { format = "pdf", filters, bomId, title } = req.body;
+    const { format = "pdf", filters: rawFilters, bomId, title } = req.body;
+    const filters = normalizeBodyFilters(rawFilters);
 
     // Validate report type
     const validReportTypes = [

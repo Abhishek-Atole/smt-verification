@@ -9205,3 +9205,46 @@ Ethernet fingerprint is unchanged.
 
 
 
+
+## [2026-10-21] Analytics reports — filters that actually filter, one pass/fail vocabulary, charts for all twelve
+
+The twelve report screens already existed end to end (`routes/reports.ts` →
+`services/report-service.ts` → `pages/reports.tsx`). This pass fixed the parts that lied:
+
+- **The line filter read `supervisor_name`** in FPY and Operator Performance. Picking a line
+  filtered by who supervised it, not by `line_name`. Every generator now shares
+  `sessionFilterSql`, and every query joins `sessions` so line / PCB / operator / shift apply to
+  every report, not just the first few.
+- **Custom date ranges were rejected.** The page sent `dateFilter=custom` *plus* start/end, and
+  `validateFilters` refused the combination. Once through, a bare `YYYY-MM-DD` end date parsed as
+  UTC midnight — dropping the last day's scans. "custom" is now the one dateFilter allowed to
+  carry dates, and bare dates resolve to local start-of-day / end-of-day.
+- **Each report had its own pass vocabulary.** FPY counted `manual_pass`; operator and feeder did
+  not, and several denominators included NULL/unvalidated legacy scans. `PASS_RESULT_SQL` /
+  `VALID_RESULT_SQL` / `FAIL_RESULT_SQL` are now the single definition.
+- **Export ignored the selected filters.** The body sends `line` / `shift` / …, the generators
+  read `lineId` / `shiftId` / …; `normalizeBodyFilters` maps them. The CSV header also carried a
+  stray `}` after every column name.
+- **Per-report filters added:** part number (feeder, component, lot, error analysis, deviations),
+  lot number, alarm severity/type, error type, deviation status/approver, feeder-reliability
+  minimum failures, and the trend metric. Dropdown values come from `GET
+  /api/reports/filter-options` — distinct values from `sessions` / `scan_records`, not the master
+  rosters — rendered as native `<datalist>` suggestions.
+- **Charts for the five reports that had none:** alarm (stacked severity by day), feeder
+  reliability, lot traceability, error type, deviations (donut). Trend is now one axis with a
+  7-day trailing average instead of two y-scales. Daily OEE was *not* added to trend; the OEE
+  report owns that formula.
+- **Switching reports crashed the page.** The previous report's rows rendered against the new
+  report's columns for one frame (OEE's `quality.toFixed` on an FPY row). Rows now clear
+  synchronously on the click and a load-id guard drops a stale response.
+- **Architecture kept as-is:** one reports page with a selector rather than twelve Wouter routes.
+  The routes would duplicate the same shell and the selector already drives every report; the
+  URL is not deep-linkable today, and nothing requested that.
+- **Access unchanged:** `PAGE_ACCESS.reports` = supervisor/qa in the UI; the API also admits
+  admin. This app has no `engineer` role — the supervisor account is the engineer role the spec
+  names.
+
+Verified: API typecheck + 504 tests (504 skipped), frontend typecheck + 131 tests, all twelve
+endpoints 200 against the dev DB, filters narrow results, custom range returns rows, CSV export
+applies the line filter with clean headers, and a Playwright pass over all twelve cards shows no
+console errors.

@@ -196,7 +196,7 @@ export class ExportService {
       // Get all keys from first object
       const headers = Object.keys(reportData[0]);
       const csvContent = [
-        headers.map(h => `\"${h.replace(/\"/g, '\"\"')}\"}`).join(","),
+        headers.map(h => `\"${h.replace(/\"/g, '\"\"')}\"`).join(","),
         ...reportData.map((row) =>
           headers
             .map((header) => {

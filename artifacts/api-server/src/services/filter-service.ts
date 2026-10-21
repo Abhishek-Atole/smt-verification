@@ -1,3 +1,5 @@
+import { sql, type SQL } from "drizzle-orm";
+
 export interface ReportFilters {
   startDate?: Date | string;
   endDate?: Date | string;
@@ -6,6 +8,30 @@ export interface ReportFilters {
   operatorId?: string;
   shiftId?: string;
   dateFilter?: "today" | "yesterday" | "last7" | "last30" | "custom";
+  // Report-specific filters. Each generator ignores the ones it has no column for.
+  partNumber?: string;
+  lotNumber?: string;
+  severity?: string; // alarm: critical | warning | info
+  alarmType?: string; // alarm: raw validation_result
+  errorType?: string; // error analysis: raw validation_result
+  status?: string; // deviation register: pending | approved | rejected | all
+  approver?: string; // deviation register: QA approver name
+  minFailures?: number; // feeder reliability
+}
+
+/**
+ * A bare `YYYY-MM-DD` is a calendar day in the operator's timezone, not UTC midnight.
+ * `new Date("2026-10-21")` parses as UTC, which in IST lands at 05:30 — losing the morning
+ * and ending the range five hours early.
+ */
+function parseDateBound(value: Date | string, endOfDay: boolean): Date {
+  if (value instanceof Date) return value;
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value.trim());
+  if (!match) return new Date(value);
+  const [, y, m, d] = match;
+  return endOfDay
+    ? new Date(Number(y), Number(m) - 1, Number(d), 23, 59, 59, 999)
+    : new Date(Number(y), Number(m) - 1, Number(d), 0, 0, 0, 0);
 }
 
 /**
@@ -55,10 +81,12 @@ export class FilterService {
         if (!customDates) {
           throw new Error("Custom date filter requires startDate and endDate");
         }
-        
-        const startDate = new Date(customDates.startDate);
-        const endDate = new Date(customDates.endDate);
-        
+
+        const startDate = parseDateBound(customDates.startDate, false);
+        // Inclusive of the whole end day: a bare date becomes 23:59:59.999 local.
+        // Without this the last day's scans (the shift the supervisor is looking at) vanish.
+        const endDate = parseDateBound(customDates.endDate, true);
+
         // Validate dates are valid
         if (isNaN(startDate.getTime())) {
           throw new Error("Invalid startDate format");
@@ -66,12 +94,12 @@ export class FilterService {
         if (isNaN(endDate.getTime())) {
           throw new Error("Invalid endDate format");
         }
-        
+
         // Validate date range
         if (startDate > endDate) {
           throw new Error("startDate cannot be after endDate");
         }
-        
+
         return {
           startDate,
           endDate,
@@ -88,7 +116,7 @@ export class FilterService {
     const clauses: string[] = [];
 
     if (filters.lineId) {
-      clauses.push(`s.supervisor_name = '${this.escapeSql(filters.lineId)}'`);
+      clauses.push(`s.line_name = '${this.escapeSql(filters.lineId)}'`);
     }
     if (filters.pcbId) {
       clauses.push(`s.panel_name = '${this.escapeSql(filters.pcbId)}'`);
@@ -114,8 +142,13 @@ export class FilterService {
    * Validate filter object
    */
   static validateFilters(filters: ReportFilters): void {
-    // Check for ambiguous combinations
-    if (filters.dateFilter && (filters.startDate || filters.endDate)) {
+    // Check for ambiguous combinations. "custom" is the one dateFilter that MUST carry
+    // explicit start/end dates — the reports page sends all three together.
+    if (
+      filters.dateFilter &&
+      filters.dateFilter !== "custom" &&
+      (filters.startDate || filters.endDate)
+    ) {
       throw new Error("Cannot use dateFilter with startDate/endDate; choose one");
     }
 
@@ -127,11 +160,11 @@ export class FilterService {
 
       const start = new Date(filters.startDate);
       const end = new Date(filters.endDate);
-      
+
       if (isNaN(start.getTime()) || isNaN(end.getTime())) {
         throw new Error("Invalid date format");
       }
-      
+
       if (start > end) {
         throw new Error("startDate cannot be after endDate");
       }
@@ -141,3 +174,27 @@ export class FilterService {
     }
   }
 }
+
+/**
+ * Shared WHERE fragment for filters that live on the `sessions` row. Requires the query to
+ * join sessions as `s`. The line filter reads `line_name` — it used to compare against
+ * `supervisor_name`, so picking a line silently filtered by whoever supervised it.
+ */
+export function sessionFilterSql(filters: ReportFilters): SQL {
+  return sql`
+    ${filters.lineId ? sql`AND s.line_name = ${filters.lineId}` : sql``}
+    ${filters.pcbId ? sql`AND s.panel_name = ${filters.pcbId}` : sql``}
+    ${filters.operatorId ? sql`AND s.operator_name = ${filters.operatorId}` : sql``}
+    ${filters.shiftId ? sql`AND s.shift_name = ${filters.shiftId}` : sql``}
+  `;
+}
+
+/**
+ * What counts as a pass / a failure. Mirrors the FPY formula everywhere so the reports agree:
+ * unvalidated (free) scans and legacy NULL results are excluded from the denominator, and
+ * `manual_pass` counts as a pass in every report — it counted in FPY but not in the operator
+ * and feeder reports.
+ */
+export const PASS_RESULT_SQL = sql`sr.validation_result IN ('pass', 'alternate_pass', 'manual_pass')`;
+export const VALID_RESULT_SQL = sql`sr.validation_result IS NOT NULL AND sr.validation_result != 'unvalidated'`;
+export const FAIL_RESULT_SQL = sql`${VALID_RESULT_SQL} AND NOT (${PASS_RESULT_SQL})`;

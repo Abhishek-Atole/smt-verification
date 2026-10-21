@@ -1,5 +1,5 @@
 
-import React, { useState, useCallback } from "react";
+import React, { useState, useCallback, useRef } from "react";
 import { ReportApi, type ReportFilters } from "@/services/reportApi";
 import { ReportFiltersComponent } from "@/components/reporting/ReportFilters";
 import { ExportControls } from "@/components/reporting/ExportControls";
@@ -92,6 +92,9 @@ export default function Reports() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>("");
   const [queryTime, setQueryTime] = useState<number>(0);
+  // Guards against a slower earlier request landing after a newer one and writing rows that
+  // belong to a different report's columns.
+  const loadIdRef = useRef(0);
 
   const currentReport = REPORT_TYPES.find((r) => r.id === selectedReport);
 
@@ -169,6 +172,8 @@ export default function Reports() {
       case "feeder":
         return [
           { key: "feederNumber", label: "Feeder #" },
+          { key: "slot", label: "Slot" },
+          { key: "partNumber", label: "Part Number" },
           { key: "usageCount", label: "Usage Count" },
           { key: "failCount", label: "Fail Count" },
           {
@@ -192,38 +197,83 @@ export default function Reports() {
             label: "Last Failed",
             format: (v: string) => new Date(v).toLocaleDateString(),
           },
+          {
+            key: "repeatFailures",
+            label: "Flag",
+            format: (v: number) =>
+              v >= 3 ? (
+                <span className="text-red-600 font-semibold">🔴 Repeat failure — check feeder</span>
+              ) : (
+                "—"
+              ),
+          },
         ];
       case "alarm":
         return [
-          { key: "alarmType", label: "Severity" },
+          {
+            key: "day",
+            label: "Date",
+            format: (v: string) => (v ? new Date(v).toLocaleDateString() : "—"),
+          },
+          { key: "alarmType", label: "Type" },
+          {
+            key: "severity",
+            label: "Severity",
+            format: (v: string) => {
+              const cls =
+                v === "critical"
+                  ? "bg-red-100 text-red-800"
+                  : v === "warning"
+                    ? "bg-amber-100 text-amber-800"
+                    : "bg-blue-100 text-blue-800";
+              return (
+                <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${cls}`}>{v}</span>
+              );
+            },
+          },
           { key: "feederNumber", label: "Feeder #" },
-          { key: "mismatchCount", label: "Mismatch Count" },
-          { key: "severity", label: "Severity (1-10)" },
+          { key: "mismatchCount", label: "Occurrences" },
           {
             key: "lastOccurredAt",
             label: "Last Occurred",
-            format: (v: string) => new Date(v).toLocaleDateString(),
+            format: (v: string) => new Date(v).toLocaleString(),
           },
         ];
       case "error-analysis":
         return [
-          { key: "identifier", label: "Identifier" },
-          { key: "failCount", label: "Fail Count" },
+          { key: "errorType", label: "Error Type" },
+          { key: "partNumber", label: "Part Number" },
+          { key: "feederNumber", label: "Feeder" },
+          { key: "failCount", label: "Count" },
           {
-            key: "errorRate",
-            label: "Error Rate %",
-            format: (v: number) => `${v.toFixed(2)}%`,
+            key: "pct",
+            label: "% of Total",
+            format: (v: number) => `${Number(v).toFixed(2)}%`,
+          },
+          {
+            key: "cumulativePct",
+            label: "Cumulative %",
+            format: (v: number) => `${Number(v).toFixed(2)}%`,
           },
         ];
       case "component":
         return [
           { key: "mpn", label: "MPN" },
+          { key: "description", label: "Description" },
           { key: "usageCount", label: "Usage" },
           { key: "failCount", label: "Failures" },
+          {
+            key: "failureRate",
+            label: "Failure Rate %",
+            format: (v: number) => `${Number(v).toFixed(1)}%`,
+          },
+          { key: "uniqueLots", label: "Unique Lots" },
+          { key: "uniqueFeeders", label: "Unique Feeders" },
         ];
       case "lot-traceability":
         return [
           { key: "lotNumber", label: "Lot #" },
+          { key: "partNumber", label: "Part Number" },
           { key: "dateCode", label: "Date Code" },
           { key: "usageCount", label: "Usage" },
           { key: "failCount", label: "Failures" },
@@ -231,6 +281,16 @@ export default function Reports() {
             key: "failRate",
             label: "Fail Rate %",
             format: (v: number) => `${v.toFixed(2)}%`,
+          },
+          {
+            key: "firstUsed",
+            label: "First Used",
+            format: (v: string) => (v ? new Date(v).toLocaleDateString() : "—"),
+          },
+          {
+            key: "lastUsed",
+            label: "Last Used",
+            format: (v: string) => (v ? new Date(v).toLocaleDateString() : "—"),
           },
         ];
       case "trend":
@@ -244,6 +304,11 @@ export default function Reports() {
             key: "passRate",
             label: "Pass Rate %",
             format: (v: number) => `${v.toFixed(2)}%`,
+          },
+          {
+            key: "rolling7PassRate",
+            label: "7-Day Avg Pass Rate",
+            format: (v: number) => `${Number(v).toFixed(2)}%`,
           },
         ];
       case "deviations":
@@ -269,9 +334,14 @@ export default function Reports() {
   };
 
   const handleLoadReport = useCallback(async () => {
+    const loadId = ++loadIdRef.current;
     try {
       setLoading(true);
       setError("");
+      // Clear the previous report's rows before loading the next one. Otherwise React renders
+      // the old rows against the new report's columns for one frame — OEE's `quality.toFixed`
+      // against an FPY row (no `quality`) crashed the whole page.
+      setReportData([]);
 
       let reportFn: any;
       switch (selectedReport) {
@@ -316,6 +386,7 @@ export default function Reports() {
       if (!reportFn) throw new Error("Invalid report type");
 
       const response = await reportFn(filters);
+      if (loadId !== loadIdRef.current) return;
       let data = response.report;
 
       // Handle operator-comparison which returns an object with operators array
@@ -326,10 +397,11 @@ export default function Reports() {
       setReportData(Array.isArray(data) ? data : []);
       setQueryTime(response.metadata.queryTimeMs);
     } catch (err) {
+      if (loadId !== loadIdRef.current) return;
       setError(err instanceof Error ? err.message : "Failed to load report");
       setReportData([]);
     } finally {
-      setLoading(false);
+      if (loadId === loadIdRef.current) setLoading(false);
     }
   }, [selectedReport, filters]);
 
@@ -367,7 +439,13 @@ export default function Reports() {
             {REPORT_TYPES.map((report) => (
               <button
                 key={report.id}
-                onClick={() => setSelectedReport(report.id)}
+                onClick={() => {
+                  setSelectedReport(report.id);
+                  // Clear synchronously with the switch: the effect that refetches runs after
+                  // the next paint, so without this the previous report's rows are formatted
+                  // against the new report's columns for one frame.
+                  setReportData([]);
+                }}
                 className={`p-4 rounded-lg border-2 transition text-left ${
                   selectedReport === report.id
                     ? "border-blue-500 bg-blue-50"
@@ -391,7 +469,7 @@ export default function Reports() {
         )}
 
         {/* Filters */}
-        <ReportFiltersComponent onFiltersChange={setFilters} loading={loading} />
+        <ReportFiltersComponent reportType={selectedReport} onFiltersChange={setFilters} loading={loading} />
 
         {/* Export Controls */}
         <ExportControls
@@ -407,6 +485,7 @@ export default function Reports() {
           <ReportChart
             data={reportData}
             reportType={selectedReport}
+            metric={filters.metric ?? "fpy"}
             title={currentReport?.name || "Report"}
           />
         )}
