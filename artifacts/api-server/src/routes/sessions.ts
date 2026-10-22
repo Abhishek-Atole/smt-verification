@@ -3400,71 +3400,92 @@ router.get("/sessions/:sessionId/report/pdf", requireRole("qa", "supervisor", "a
       return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
     };
 
-    const rows = reportRows.map((row: any, rowIndex: number) => {
+    // ── print hygiene ───────────────────────────────────────────────────────
+    // An empty value prints as an em dash rather than a blank cell, and a name
+    // recorded in shouty capitals is re-cased so the record reads like a record.
+    const dash = (value: unknown): string => {
+      const text = String(value ?? "").trim();
+      return text === "" ? "—" : text;
+    };
+    // Only an ALL-CAPS name is re-cased ("SURAJ GURAV" -> "Suraj Gurav"); a name that
+    // already carries a lower-case letter keeps the form it was recorded in.
+    const titleCase = (value: unknown): string => {
+      const text = String(value ?? "").trim();
+      if (!text) return "—";
+      if (text !== text.toUpperCase()) return text;
+      return text.toLowerCase().replace(/(^|\s)([a-z])/g, (_match, lead, ch) => lead + ch.toUpperCase());
+    };
+    const fmtTime = (value: unknown): string => {
+      if (!value) return "—";
+      const date = new Date(value as string);
+      if (Number.isNaN(date.getTime())) return "—";
+      return date.toLocaleTimeString("en-US", { hour12: true });
+    };
+    const fmtDate = (value: unknown): string => {
+      if (!value) return "—";
+      const date = new Date(value as string);
+      if (Number.isNaN(date.getTime())) return "—";
+      const pad = (n: number) => String(n).padStart(2, "0");
+      return `${pad(date.getDate())}/${pad(date.getMonth() + 1)}/${date.getFullYear()}`;
+    };
+    const fmtStamp = (value: unknown): string => {
+      if (!value) return "—";
+      const date = new Date(value as string);
+      if (Number.isNaN(date.getTime())) return "—";
+      return date.toLocaleString("en-US", { hour12: true });
+    };
+    // The printed row is built from the same BOM + scan data as before; only the shape
+    // changes, so the Expected MPN cell can carry exactly ONE option on a verified
+    // feeder and the FULL option list on a missed one.
+    const verifRows = reportRows.map((row: any, rowIndex: number) => {
       const scanStatus = String(row.scanStatus ?? row.status ?? "").toLowerCase();
-      const status = scanStatus === "verified" || scanStatus === "pass" || scanStatus === "ok"
-        ? "verified"
-        : scanStatus === "failed" || scanStatus === "reject"
-          ? "failed"
-          : scanStatus === "duplicate"
-            ? "duplicate"
-            : "missing";
-
+      const verified = scanStatus === "verified" || scanStatus === "pass" || scanStatus === "ok";
+      const failed = scanStatus === "failed" || scanStatus === "reject";
       const matchedField = String(row.matchedField ?? "").toLowerCase();
-      const matchedLabel = matchedField === "mpn1"
-        ? `MPN 1 (${row.make1 ?? ""})`
-        : matchedField === "mpn2"
-          ? `MPN 2 (${row.make2 ?? ""})`
-          : matchedField === "mpn3"
-            ? `MPN 3 (${row.make3 ?? ""})`
-            : matchedField === "mpn4"
-              ? `MPN 4 (${row.make4 ?? ""})`
-              : matchedField === "mpn5"
-                ? `MPN 5 (${row.make5 ?? ""})`
-                : matchedField === "mpn6"
-                  ? `MPN 6 (${row.make6 ?? ""})`
-                  : matchedField === "mpn7"
-                    ? `MPN 7 (${row.make7 ?? ""})`
-                    : matchedField === "mpn8"
-                      ? `MPN 8 (${row.make8 ?? ""})`
-                      : matchedField === "internalpartnumber"
-                        ? "Internal P/N"
-                        : "—";
 
-      // Final report canonicalises verification data to UPPERCASE. Matching is
-      // case-insensitive, so case carries no meaning — the report shows one form.
-      const expectedParts = [row.mpn1, row.mpn2, row.mpn3, row.mpn4, row.mpn5, row.mpn6, row.mpn7, row.mpn8]
-        .filter((val: any) => val && String(val).trim())
-        .map((val: any) => String(val).trim().toUpperCase());
-      const expectedMpns = expectedParts.length > 0 ? expectedParts.join("\n") : "—";
+      // Every BOM option, in BOM order.
+      const mpnByColumn = new Map<string, string>();
+      for (const column of MPN_COLUMNS) {
+        const value = row[column.field];
+        if (value && String(value).trim()) mpnByColumn.set(column.field, String(value).trim().toUpperCase());
+      }
+      const allOptions = MPN_COLUMNS
+        .map((column) => mpnByColumn.get(column.field))
+        .filter((value): value is string => Boolean(value));
 
-      const scannedValue = safeText(row.scannedValue).toUpperCase();
-      const isAlternate = matchedField === "mpn2" || matchedField === "mpn3" || matchedField === "mpn4" || matchedField === "mpn5" || matchedField === "mpn6" || matchedField === "mpn7" || matchedField === "mpn8";
-      const isFailed = status === "failed";
+      // The one option the scan actually matched. An internal P/N match is not a BOM
+      // MPN, so it falls back to the primary MPN.
+      const matchedOption = mpnByColumn.get(matchedField) ?? mpnByColumn.get("mpn1") ?? null;
+      const isAlternate = /^mpn[2-8]$/.test(matchedField);
+      const status = verified ? (isAlternate ? "ALT" : "PASS") : "MISS";
 
-      const scannedText = isFailed
-        ? `${scannedValue} ✗`
-        : isAlternate
-          ? `${scannedValue} ▲`
-          : scannedValue;
+      const scannedValue = String(row.scannedValue ?? "").trim().toUpperCase();
+      const matchedAs = matchedField === "internalpartnumber"
+        ? "INTERNAL P/N"
+        : matchedField === "expectedmpn"
+          ? "EXPECTED MPN"
+          : /^mpn[1-8]$/.test(matchedField)
+            ? `MPN${matchedField.slice(3)}`
+            : "—";
 
       return {
         rowIndex,
-        feederNumber: safeText(row.feederNumber).toUpperCase(),
-        refDes: safeText(row.referenceLocation).toUpperCase(),
-        component: safeText(row.description),
-        value: safeText(row.value),
-        pkgSize: safeText(row.packageDescription ?? row.packageType),
-        internalPartNo: safeText(row.internalPartNumber).toUpperCase(),
-        expectedMpns,
-        scannedText,
-        matchedLabel: matchedLabel.toUpperCase(),
-        lotCode: safeText(row.lotCode).toUpperCase(),
-        modeText: String(row.verificationMode ?? reportSession.verificationMode ?? "AUTO").toUpperCase() === "MANUAL" ? "MAN" : "AUTO",
-        status: status === "verified" ? "PASS" : status === "failed" ? "FAIL" : status === "duplicate" ? "DUP" : "MISS",
-        scannedAt: row.scannedAt ? new Date(row.scannedAt).toLocaleTimeString("en-US", { hour12: true }) : "—",
-        isAlternate,
-        isFailed,
+        feederNumber: dash(row.feederNumber).toUpperCase(),
+        refDes: dash(row.referenceLocation).toUpperCase(),
+        description: dash(row.description),
+        value: dash(row.value),
+        pkgSize: dash(row.packageDescription ?? row.packageType),
+        internalPartNo: dash(row.internalPartNumber).toUpperCase(),
+        // A verified feeder prints the option that matched; a missed one prints every
+        // option the BOM allowed, so the reader can see what was on offer.
+        expectedMpns: verified ? (matchedOption ? [matchedOption] : []) : allOptions,
+        scannedSpool: scannedValue === "" ? "—" : scannedValue,
+        hasScan: scannedValue !== "",
+        matchedAs,
+        status,
+        isMiss: status === "MISS",
+        isFailed: failed,
+        scannedAt: fmtTime(row.scannedAt),
       };
     });
 
@@ -3487,85 +3508,36 @@ router.get("/sessions/:sessionId/report/pdf", requireRole("qa", "supervisor", "a
     );
 
     const CO_NAME = process.env.COMPANY_NAME ?? process.env.VITE_COMPANY_NAME ?? baseSession?.companyName ?? "Your Company";
-    const CO_SHORT = process.env.COMPANY_SHORT ?? process.env.VITE_COMPANY_SHORT ?? "CO";
-    const CO_LOGO = process.env.COMPANY_LOGO_PATH ?? process.env.VITE_LOGO_URL ?? null;
-
-    const getLogoPath = () => {
-      const candidates = [
-        CO_LOGO,
-        CO_LOGO ? path.resolve(process.cwd(), CO_LOGO) : null,
-        // Bundled defaults resolved from this module (dist/index.mjs), not
-        // process.cwd(): the server runs from artifacts/api-server, so the old
-        // cwd-relative repo paths never resolved and the logo silently vanished.
-        path.resolve(__dirname, "../assets/ucal-logo.png"),
-        path.resolve(__dirname, "../../feeder-scanner/public/assets/ucal-logo.png"),
-      ].filter((candidate): candidate is string => Boolean(candidate));
-
-      for (const candidate of candidates) {
-        if (fs.existsSync(candidate)) {
-          return candidate;
-        }
-      }
-
-      return null;
-    };
-
+    // ─────────────────────────────────────────────────────────────────────────
+    // PDF rendering — the classic landscape report, rebuilt for a clean read.
+    //
+    // A typical changeover fits on ONE page: the grid carries the facts, the table
+    // carries the verification, and every fact is printed exactly once — the
+    // changeover ID lives in the header box, the names in the sign-off.
+    // ─────────────────────────────────────────────────────────────────────────
     const C = {
-      // Industrial professional palette - slate / steel tones with muted accents
-      SLATE_900: "#0F172A",
-      SLATE_800: "#1E293B",
-      SLATE_700: "#334155",
-      SLATE_600: "#475569",
-      SLATE_500: "#64748B",
-      SLATE_400: "#94A3B8",
-      SLATE_300: "#CBD5E1",
-      SLATE_200: "#E2E8F0",
-      SLATE_100: "#F1F5F9",
-      SLATE_50:  "#F8FAFC",
-      WHITE: "#FFFFFF",
-      // Muted semantic accents
-      STEEL: "#475569",
-      STEEL_DARK: "#1E293B",
-      EMERALD_700: "#047857",
-      EMERALD_800: "#065F46",
-      EMERALD_50:  "#ECFDF5",
-      RUBY_700:    "#B91C1C",
-      RUBY_800:    "#991B1B",
-      RUBY_50:     "#FEF2F2",
-      AMBER_700:   "#B45309",
-      AMBER_800:   "#92400E",
-      AMBER_50:    "#FFFBEB",
-      INDIGO_700:  "#4338CA",
-      INDIGO_50:   "#EEF2FF",
-      // Legacy aliases (used by other code paths)
-      NAVY: "#1E293B",
-      BLUE: "#4338CA",
-      BLUE_DARK: "#3730A3",
-      BLUE_LIGHT: "#EEF2FF",
-      BLACK: "#0F172A",
-      GREY_DARK: "#334155",
-      GREY_MID: "#64748B",
-      GREY_MUTED: "#94A3B8",
-      GREY_LIGHT: "#F1F5F9",
-      CARD_LIGHT: "#F8FAFC",
-      GREY_BORDER: "#CBD5E1",
-      GREEN: "#047857",
-      GREEN_BG: "#ECFDF5",
-      RED: "#B91C1C",
-      RED_BG: "#FEF2F2",
-      AMBER: "#B45309",
-      AMBER_BG: "#FFFBEB",
-      BLUE_ACCENT: "#4338CA",
+      navy: "#0F1B2D",
+      navy2: "#1B2A41",
+      ink: "#0F1B2D",
+      muted: "#5B6B82",
+      line: "#D5DCE6",
+      line2: "#E8ECF2",
+      rowAlt: "#F4F6F9",
+      blue: "#2B4A9E",
+      blueSoft: "#EEF2FB",
+      orange: "#C2540A",
+      orangeLight: "#FFB27A",
+      pass: "#16794C",
+      passSoft: "#E6F4EC",
+      alt: "#9A5B00",
+      miss: "#B42318",
+      missSoft: "#FDF1F0",
+      headerSub: "#C5D0E0",
+      headerSub2: "#9FB0C8",
+      boxBorder: "#3A4C68",
+      headerSep: "#2A3B57",
+      white: "#FFFFFF",
     } as const;
-
-    const toRgb = (hex: string): [number, number, number] => {
-      const value = hex.replace("#", "");
-      return [
-        Number.parseInt(value.slice(0, 2), 16),
-        Number.parseInt(value.slice(2, 4), 16),
-        Number.parseInt(value.slice(4, 6), 16),
-      ];
-    };
 
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader("Content-Disposition", `attachment; filename="SMT_Report_${reportSessionId}.pdf"`);
@@ -3573,7 +3545,8 @@ router.get("/sessions/:sessionId/report/pdf", requireRole("qa", "supervisor", "a
     const doc = new PDFDocument({
       size: "A4",
       layout: "landscape",
-      margins: { top: 20, bottom: 20, left: 20, right: 20 },
+      margins: { top: 20, bottom: 32, left: 28, right: 28 },
+      bufferPages: true,
     });
     doc.pipe(res);
     // Module 15 — tee the exact PDF to the fixed archive (best-effort; null when
@@ -3581,678 +3554,659 @@ router.get("/sessions/:sessionId/report/pdf", requireRole("qa", "supervisor", "a
     const archive = await beginReportArchive("session", String(sessionId));
     if (archive) doc.pipe(archive.stream);
 
-    const pageW = doc.page.width;
-    const pageH = doc.page.height;
-    const left = 20;
-    const right = pageW - 20;
-    const usable = right - left;
-    let y = 20;
+    const PAGE_W = doc.page.width;
+    const PAGE_H = doc.page.height;
+    const LEFT = 28;
+    const RIGHT = PAGE_W - 28;
+    const CONTENT_W = RIGHT - LEFT;      // 785 pt of content on A4 landscape
+    const CONTENT_BOTTOM = PAGE_H - 32;  // the footer sits below this line
+    const TOP = 20;
+    let y = TOP;
 
-    // Subtle page frame — thin slate border around the content area
-    const drawPageFrame = () => {
-      doc.strokeColor(C.SLATE_300).lineWidth(0.5)
-        .moveTo(left, 20).lineTo(right, 20).stroke();
-      doc.strokeColor(C.SLATE_300).lineWidth(0.5)
-        .moveTo(left, pageH - 20).lineTo(right, pageH - 20).stroke();
-      // Amber corner ticks (4 corners) — industrial accent
-      const tickLen = 12;
-      const tickW = 1.4;
-      // Top-left
-      doc.fillColor(C.AMBER_700).rect(left, 20, tickLen, tickW).fill();
-      doc.fillColor(C.AMBER_700).rect(left, 20, tickW, tickLen).fill();
-      // Top-right
-      doc.fillColor(C.AMBER_700).rect(right - tickLen, 20, tickLen, tickW).fill();
-      doc.fillColor(C.AMBER_700).rect(right - tickW, 20, tickW, tickLen).fill();
-      // Bottom-left
-      doc.fillColor(C.AMBER_700).rect(left, pageH - 20 - tickW, tickLen, tickW).fill();
-      doc.fillColor(C.AMBER_700).rect(left, pageH - 20 - tickLen, tickW, tickLen).fill();
-      // Bottom-right
-      doc.fillColor(C.AMBER_700).rect(right - tickLen, pageH - 20 - tickW, tickLen, tickW).fill();
-      doc.fillColor(C.AMBER_700).rect(right - tickW, pageH - 20 - tickLen, tickW, tickLen).fill();
+    const getModeLabel = () =>
+      `Mode: ${String(reportSession.verificationMode ?? baseSession?.verificationMode ?? "AUTO").toUpperCase()} — STRICT`;
+
+    // ── page furniture ──────────────────────────────────────────────────────
+    const newPage = () => {
+      doc.addPage({ size: "A4", layout: "landscape", margins: { top: 20, bottom: 32, left: 28, right: 28 } });
+      y = TOP;
+      // Slim running header, so a continuation page is identifiable at a glance.
+      const h = 22;
+      doc.fillColor(C.navy).rect(LEFT, y, CONTENT_W, h).fill();
+      doc.fillColor(C.orange).rect(LEFT, y, 4, h).fill();
+      doc.fillColor(C.white).font("Helvetica-Bold").fontSize(9)
+        .text("SMT CHANGEOVER VERIFICATION REPORT", LEFT + 12, y + 7, { width: CONTENT_W * 0.6 });
+      doc.fillColor(C.headerSub).font("Courier-Bold").fontSize(9)
+        .text(reportSessionId, RIGHT - CONTENT_W * 0.4, y + 7, { width: CONTENT_W * 0.4 - 12, align: "right" });
+      y += h + 6;
     };
 
-    const getModeLabel = () => `Mode: ${String(reportSession.verificationMode ?? baseSession?.verificationMode ?? "AUTO").toUpperCase()} — STRICT`;
-
-    let _pageNum = 1;
-    const drawHeader = () => {
-      _pageNum = 1;
-      const bandH = 64;
-      const logoPath = getLogoPath();
-      drawPageFrame();
-
-      // Subtle slate header — professional, not loud
-      doc.fillColor(C.SLATE_800).rect(left, y, right - left, bandH).fill();
-      // 1px hairline top accent (steel)
-      doc.fillColor(C.SLATE_600).rect(left, y, right - left, 0.6).fill();
-      // Bottom thin accent bar
-      doc.fillColor(C.SLATE_600).rect(left, y + bandH, right - left, 1.5).fill();
-      // Brand accent on the left
-      doc.fillColor(C.AMBER_700).rect(left, y, 4, bandH).fill();
-
-      if (logoPath) {
-        // White backing for logo
-        doc.fillColor(C.WHITE).rect(left + 12, y + 10, 48, 44).fill();
-        doc.strokeColor(C.SLATE_300).lineWidth(0.4).rect(left + 12, y + 10, 48, 44).stroke();
-        doc.image(logoPath, left + 14, y + 12, { fit: [44, 40] });
-      } else {
-        doc.fillColor(C.WHITE).font("Helvetica-Bold").fontSize(18).text(CO_SHORT, left + 14, y + 12, { width: 60 });
-        doc.fillColor(C.SLATE_300).font("Helvetica").fontSize(6).text(CO_NAME, left + 14, y + 33, { width: 60 });
-      }
-
-      const logoRight = left + 70;
-      const titleX = logoRight;
-      const titleW = usable - (logoRight - left) - 175;
-
-      doc.fillColor(C.WHITE).font("Helvetica-Bold").fontSize(13).text("SMT CHANGEOVER VERIFICATION REPORT", titleX, y + 10, {
-        width: titleW, align: "left",
-      });
-      doc.fillColor(C.SLATE_300).font("Helvetica").fontSize(7.5).text(`${CO_NAME}  •  SMT Manufacturing Quality System`, titleX, y + 26, {
-        width: titleW, align: "left",
-      });
-
-      const panelStr = String(reportSession.panelId ?? baseSession?.panelName ?? "—");
-      const custStr = String(reportSession.customer ?? baseSession?.customerName ?? "—");
-      const bomStr = safeText(reportSession.bomVersion ?? bom?.name);
-      doc.fillColor(C.SLATE_400).font("Helvetica").fontSize(6.5).text(
-        `Panel  ${panelStr}    |    Customer  ${custStr}    |    BOM  ${bomStr}`,
-        titleX, y + 38, { width: titleW, align: "left" }
-      );
-
-      const nowLabel = new Date().toLocaleDateString("en-GB");
-      doc.fillColor(C.SLATE_400).font("Helvetica").fontSize(6).text(
-        `Generated  ${nowLabel}`,
-        titleX, y + 49, { width: titleW, align: "left" }
-      );
-
-      // Phase 1.4 — on paper, above the fold, in amber so it is not skimmed past. The wording is
-      // the server's own `summary.autoSubmitNote`, the same string the xlsx header and the on-screen
-      // badge use, so the three cannot drift apart. Absent entirely for a human submission.
-      if (summary.autoSubmitNote) {
-        doc.fillColor(C.AMBER_700).font("Helvetica-Bold").fontSize(6.5).text(
-          summary.autoSubmitNote.toUpperCase(),
-          titleX, y + 59, { width: titleW, align: "left" }
-        );
-      }
-
-      // ─── Changeover ID box (top-right) — industrial, monospace, steel/amber accent
-      const idBoxX = right - 168;
-      const idBoxW = 162;
-      const idBoxH = 50;
-      const idBoxY = y + 7;
-      doc.fillColor(C.SLATE_900).rect(idBoxX, idBoxY, idBoxW, idBoxH).fill();
-      doc.strokeColor(C.SLATE_600).lineWidth(0.6).rect(idBoxX, idBoxY, idBoxW, idBoxH).stroke();
-      // Left amber stripe inside the ID box
-      doc.fillColor(C.AMBER_700).rect(idBoxX, idBoxY, 3, idBoxH).fill();
-
-      doc.fillColor(C.SLATE_400).font("Helvetica-Bold").fontSize(6).text("CHANGEOVER ID", idBoxX + 9, idBoxY + 6, {
-        width: idBoxW - 14,
-      });
-      const idSz = doc.font("Courier-Bold").fontSize(11).widthOfString(reportSessionId) > idBoxW - 18 ? 9 : 11;
-      doc.fillColor(C.WHITE).font("Courier-Bold").fontSize(idSz).text(reportSessionId, idBoxX + 9, idBoxY + 16, {
-        width: idBoxW - 18,
-      });
-      doc.fillColor(C.SLATE_300).font("Helvetica").fontSize(6).text(getModeLabel(), idBoxX + 9, idBoxY + 33, {
-        width: idBoxW - 14,
-      });
-      doc.fillColor(C.AMBER_700).font("Helvetica-Bold").fontSize(5.5).text(`PAGE ${_pageNum}`, idBoxX + 9, idBoxY + 42, {
-        width: idBoxW - 14,
-      });
-
-      y += bandH + 10;
-    };
-
-    const drawSimpleHeader = () => {
-      const sh = 18;
-      drawPageFrame();
-      doc.fillColor(C.SLATE_800).rect(left, y, right - left, sh).fill();
-      doc.fillColor(C.AMBER_700).rect(left, y, 3, sh).fill();
-      doc.fillColor(C.WHITE).font("Helvetica-Bold").fontSize(8).text("SMT CHANGEOVER VERIFICATION REPORT", left + 10, y + 5, {
-        width: usable * 0.5, align: "left",
-      });
-      doc.fillColor(C.SLATE_300).font("Helvetica").fontSize(7).text(
-        `${reportSessionId}    |    Page ${_pageNum}`,
-        left, y + 5, { width: usable - 10, align: "right" }
-      );
-      y += sh + 6;
-    };
-
-    const drawInfoGrid = () => {
-      const formatTime = (t: any) => t ? new Date(t).toLocaleTimeString("en-US", { hour12: true }) : "—";
-      const infoCards = [
-        { label: "Changeover ID", value: reportSessionId, category: "id" },
-        { label: "Panel ID", value: String(reportSession.panelId ?? baseSession?.panelName ?? "—"), category: "id" },
-        { label: "PCB / Part No.", value: String(reportSession.pcbPartNumber ?? reportSession.panelId ?? baseSession?.panelName ?? "—"), category: "id" },
-        { label: "Customer", value: String(reportSession.customer ?? baseSession?.customerName ?? "—"), category: "id" },
-        { label: "BOM Version", value: String(reportSession.bomVersion ?? bom?.name ?? "—"), category: "id" },
-        { label: "Shift", value: String(reportSession.shift ?? baseSession?.shiftName ?? "—"), category: "schedule" },
-        { label: "Shift Date", value: String(baseSession?.shiftDate ?? "—"), category: "schedule" },
-        { label: "Start Time", value: formatTime(reportSession.startedAt ?? baseSession?.startTime), category: "schedule" },
-        { label: "End Time", value: formatTime(reportSession.completedAt ?? baseSession?.endTime), category: "schedule" },
-        { label: "Duration", value: formatPDFDuration(reportSession.startedAt ?? baseSession?.startTime, reportSession.completedAt ?? baseSession?.endTime), category: "schedule" },
-        { label: "Operator", value: String(reportSession.operatorName ?? baseSession?.operatorName ?? "—"), category: "people" },
-        { label: "Supervisor", value: String(reportSession.supervisorName ?? baseSession?.supervisorName ?? "—"), category: "people" },
-        { label: "QA Engineer", value: String(reportSession.qaName ?? baseSession?.qaName ?? "—"), category: "people" },
-        { label: "Engineer", value: String(baseSession?.engineerName ?? "—"), category: "people" },
-        { label: "QA Method", value: String(reportSession.qaVerificationMethod ?? "—").replace(/_/g, " "), category: "people" },
-        { label: "Machine", value: String(reportSession.machine ?? "—"), category: "equip" },
-        { label: "Line", value: String(reportSession.line ?? "—"), category: "equip" },
-        { label: "Mode", value: `${String(reportSession.verificationMode ?? baseSession?.verificationMode ?? "AUTO").toUpperCase()} — STRICT`, category: "equip" },
-        { label: "Feeders", value: `${reportRows.length} total`, category: "equip" },
-        ...(rawSplices.length > 0
-          ? [{ label: "Splices", value: `${rawSplices.length} recorded`, category: "equip" }]
-          : []),
-      ]
-        // Drop cards with no real value ("—"/"N/A") so the grid isn't padded out
-        // with empty placeholders — it reflows to only the fields carrying data.
-        .filter((card) => {
-          const v = String(card.value ?? "").trim();
-          return v !== "" && v !== "—" && v.toUpperCase() !== "N/A";
-        });
-
-      const cols = 6;
-      const rows = Math.max(1, Math.ceil(infoCards.length / cols));
-      const gap = 4;
-      const cardW = (usable - gap * (cols - 1)) / cols;
-      const cardH = 26;
-
-      const catAccents: Record<string, string> = {
-        id: C.SLATE_700,
-        schedule: C.INDIGO_700,
-        people: C.EMERALD_700,
-        equip: C.AMBER_700,
-      };
-
-      for (let index = 0; index < infoCards.length; index += 1) {
-        const card = infoCards[index];
-        const col = index % cols;
-        const row = Math.floor(index / cols);
-        const x = left + col * (cardW + gap);
-        const yy = y + row * (cardH + gap);
-
-        // Slate-50 card with border
-        doc.fillColor(C.SLATE_50).rect(x, yy, cardW, cardH).fill();
-        doc.strokeColor(C.SLATE_300).lineWidth(0.4).rect(x, yy, cardW, cardH).stroke();
-
-        // Left accent stripe (3px)
-        const accent = catAccents[card.category] ?? C.SLATE_500;
-        doc.fillColor(accent).rect(x, yy, 2.4, cardH).fill();
-
-        doc.fillColor(C.SLATE_500).font("Helvetica-Bold").fontSize(5.8).text(card.label.toUpperCase(), x + 6, yy + 4, { width: cardW - 10 });
-        const valueText = safeText(card.value);
-        const valueFontSize = doc.font("Helvetica-Bold").fontSize(8.5).widthOfString(valueText) > cardW - 10 ? 7 : 8.5;
-        doc.fillColor(C.SLATE_900).font("Helvetica-Bold").fontSize(valueFontSize).text(valueText, x + 6, yy + 13, {
-          width: cardW - 10,
-          align: "left",
-        });
-      }
-
-      y += rows * cardH + (rows - 1) * gap + 8;
-    };
-
-    const colWeights = [5.5, 4.5, 9.5, 8.0, 4.0, 9.0, 14.0, 13.0, 9.0, 7.5, 3.5, 4.5, 7.5];
-    const getColWidths = (usableWidth: number) => {
-      const sum = colWeights.reduce((a, b) => a + b, 0);
-      return colWeights.map((p) => usableWidth * (p / sum));
-    };
-
-    const widths = getColWidths(usable);
-    const drawTableHeaderRow = () => {
-      const headers = [
-        "Feeder No.",
-        "Ref/Des",
-        "Description",
-        "Value",
-        "Pkg",
-        "Internal P/N",
-        "Expected MPN",
-        "Scanned Spool",
-        "Matched As",
-        "Lot Code",
-        "Mode",
-        "Status",
-        "Time",
-      ];
-      const headerHeight = 22;
-      let x = left;
-
-      headers.forEach((header, index) => {
-        const bg = index === 6 ? C.SLATE_500 : index === 7 ? C.SLATE_700 : C.SLATE_800;
-        doc.fillColor(bg).rect(x, y, widths[index], headerHeight).fill();
-        doc.strokeColor(C.SLATE_800).lineWidth(0.45).rect(x, y, widths[index], headerHeight).stroke();
-        doc.fillColor(C.WHITE).font("Helvetica-Bold").fontSize(6.5).text(header.toUpperCase(), x + 2, y + 3, {
-          width: widths[index] - 4,
-          align: "center",
-        });
-        x += widths[index];
-      });
-
-      y += headerHeight;
-    };
-
-    const drawTableSectionHeader = () => {
-      doc.fillColor(C.AMBER_700).rect(left, y + 2, 10, 1.4).fill();
-      doc.fillColor(C.SLATE_900).font("Helvetica-Bold").fontSize(10.5).text("Component Verification Details", left + 14, y, { width: usable - 14, align: "left" });
-      y += 14;
-      doc.strokeColor(C.SLATE_200).lineWidth(0.5).moveTo(left, y).lineTo(right, y).stroke();
-      y += 6;
-      drawTableHeaderRow();
-    };
-
-    const measureCellHeight = (text: string, width: number, fontSize: number, bold = false) => {
-      doc.font(bold ? "Helvetica-Bold" : "Helvetica").fontSize(fontSize);
-      return doc.heightOfString(text, { width: width - 4 });
-    };
-
-    const drawTable = () => {
-      drawTableSectionHeader();
-
-      rows.forEach((row) => {
-        const values = [
-          row.feederNumber,
-          row.refDes,
-          row.component,
-          row.value,
-          row.pkgSize,
-          row.internalPartNo,
-          row.expectedMpns,
-          row.scannedText,
-          row.matchedLabel,
-          row.lotCode,
-          row.modeText,
-          row.status,
-          row.scannedAt,
-        ];
-
-        const rowHeights = values.map((value, index) => {
-          const text = String(value ?? "—");
-          if (index === 6) return measureCellHeight(text, widths[index], 6, false);
-          if (index === 7) return measureCellHeight(text, widths[index], 6.5, true);
-          return measureCellHeight(text, widths[index], 7, index === 10 || index === 11);
-        });
-        const rowH = Math.max(16, Math.ceil(Math.max(...rowHeights) + 6));
-
-        if (y + rowH > pageH - 80) {
-          doc.addPage({ size: "A4", layout: "landscape", margins: { top: 20, bottom: 20, left: 20, right: 20 } });
-          y = 20;
-          _pageNum += 1;
-          drawSimpleHeader();
-          drawTableSectionHeader();
-        }
-
-        const rowBg = row.isFailed ? C.RUBY_50 : row.isAlternate ? C.AMBER_50 : row.rowIndex % 2 === 0 ? C.WHITE : C.SLATE_50;
-        let x = left;
-
-        values.forEach((value, idx) => {
-          const cellBg = idx === 6 ? C.INDIGO_50 : rowBg;
-          doc.fillColor(cellBg).rect(x, y, widths[idx], rowH).fill();
-
-          const textColor = idx === 7
-            ? row.isFailed ? C.RUBY_700 : row.isAlternate ? C.AMBER_800 : C.EMERALD_800
-            : idx === 6 ? C.INDIGO_700
-              : idx === 11 ? (row.status === "PASS" ? C.EMERALD_700 : row.status === "FAIL" ? C.RUBY_700 : C.AMBER_700)
-                : idx === 10 ? (row.modeText === "MAN" ? C.AMBER_700 : C.SLATE_700)
-                  : C.SLATE_900;
-
-          const cellFontSize = idx === 6 ? 6 : idx === 7 ? 6.5 : 7;
-          doc.fillColor(textColor).font(idx === 7 || idx === 10 || idx === 11 ? "Helvetica-Bold" : "Helvetica").fontSize(cellFontSize).text(String(value ?? "—"), x + 2, y + 3, {
-            width: widths[idx] - 4,
-            align: idx >= 10 ? "center" : "left",
-          });
-
-          doc.strokeColor(C.SLATE_200).lineWidth(0.35).rect(x, y, widths[idx], rowH).stroke();
-          x += widths[idx];
-        });
-
-        y += rowH;
-      });
-
-      y += 8;
-      // ─── Color-coded legend chips — professional, scannable ───
-      const drawLegendChip = (xPos: number, yPos: number, color: string, label: string, width: number) => {
-        doc.fillColor(color).rect(xPos, yPos + 3, 8, 4).fill();
-        doc.fillColor(C.SLATE_700).font("Helvetica").fontSize(6).text(label, xPos + 11, yPos, { width: width - 12 });
-      };
-      const chipY = y;
-      const chipW = usable / 5;
-      const chipGap = 0;
-      drawLegendChip(left + 0 * chipW,        chipY, C.EMERALD_700, "Verified — Primary MPN matched",  chipW);
-      drawLegendChip(left + 1 * chipW,        chipY, C.AMBER_700,   "Alternate — BOM-approved MPN2/MPN3", chipW);
-      drawLegendChip(left + 2 * chipW,        chipY, C.RUBY_700,    "Mismatch — rejected (no BOM match)",  chipW);
-      drawLegendChip(left + 3 * chipW,        chipY, C.INDIGO_700,  "Expected BOM options (reference)",   chipW);
-      doc.fillColor(C.SLATE_700).font("Helvetica-Bold").fontSize(6).text(getModeLabel(), left + 4 * chipW, chipY, { width: chipW - 4 });
-      y += 11;
-    };
-
-    const drawSectionHeader = (title: string, subtitle?: string) => {
-      const bandH = subtitle ? 30 : 22;
-      doc.fillColor(C.SLATE_800).rect(left, y, usable, bandH).fill();
-      doc.fillColor(C.AMBER_700).rect(left, y, 4, bandH).fill();
-      doc.fillColor(C.WHITE).font("Helvetica-Bold").fontSize(10).text(title, left + 12, y + 4, { width: usable - 20, align: "left" });
-      if (subtitle) {
-        doc.fillColor(C.SLATE_300).font("Helvetica").fontSize(6.5).text(subtitle, left + 12, y + 17, { width: usable - 20, align: "left" });
-        y += bandH + 4;
-      } else {
-        y += bandH + 4;
-      }
-      doc.strokeColor(C.SLATE_300).lineWidth(0.5).moveTo(left, y).lineTo(right, y).stroke();
-      y += 5;
-    };
-
-    const drawSpliceTable = () => {
-      if (spliceRows.length === 0) return;
-
-      drawSectionHeader("Splicing Records", `${spliceRows.length} material continuity event(s) recorded during this changeover`);
-
-      const sCols = [
-        { label: "Time", width: usable * 0.09 },
-        { label: "Feeder", width: usable * 0.09 },
-        { label: "Old Spool", width: usable * 0.20 },
-        { label: "New Spool", width: usable * 0.20 },
-        { label: "Lot Code", width: usable * 0.15 },
-        { label: "Match Field", width: usable * 0.14 },
-        { label: "Duration", width: usable * 0.13 },
-      ];
-
-      const sHeaderH = 18;
-      const drawSpliceHeader = () => {
-        let xh = left;
-        sCols.forEach((col) => {
-          doc.fillColor(C.SLATE_800).rect(xh, y, col.width, sHeaderH).fill();
-          doc.strokeColor(C.SLATE_800).lineWidth(0.4).rect(xh, y, col.width, sHeaderH).stroke();
-          doc.fillColor(C.WHITE).font("Helvetica-Bold").fontSize(7).text(col.label.toUpperCase(), xh + 2, y + 5, {
-            width: col.width - 4, align: "center",
-          });
-          xh += col.width;
-        });
-        doc.fillColor(C.AMBER_700).rect(left, y + sHeaderH, usable, 1).fill();
-        y += sHeaderH + 1;
-      };
-
-      drawSpliceHeader();
-
-      spliceRows.forEach((row, idx) => {
-        const rowH = 20;
-        // Need room for the row + footer (~30pt). If not, start a new page and redraw the table header.
-        if (y + rowH > pageH - 30) {
-          doc.addPage({ size: "A4", layout: "landscape", margins: { top: 20, bottom: 20, left: 20, right: 20 } });
-          y = 20;
-          _pageNum += 1;
-          drawSimpleHeader();
-          drawSpliceHeader();
-        }
-
-        // Zebra striping
-        const bg = idx % 2 === 0 ? C.WHITE : C.SLATE_50;
-        doc.fillColor(bg).rect(left, y, usable, rowH).fill();
-
-        const values = [row.splicedAt, row.feederNumber, row.oldSpoolBarcode, row.newSpoolBarcode, row.newSpoolLot, row.matchedField, row.durationText];
-        let xc = left;
-        values.forEach((value, colIdx) => {
-          doc.strokeColor(C.SLATE_200).lineWidth(0.3).rect(xc, y, sCols[colIdx].width, rowH).stroke();
-          // Duration column gets amber accent; bold for Feeder
-          const isDur = colIdx === 6;
-          const isFeeder = colIdx === 1;
-          doc.fillColor(isDur ? C.AMBER_800 : C.SLATE_900)
-            .font(isDur || isFeeder ? "Helvetica-Bold" : "Helvetica")
-            .fontSize(7.5)
-            .text(String(value ?? "—"), xc + 3, y + 6, {
-              width: sCols[colIdx].width - 6,
-              align: colIdx === 6 ? "center" : "left",
-            });
-          xc += sCols[colIdx].width;
-        });
-        y += rowH;
-      });
-
-      y += 10;
-    };
-
-    // Non-BOM components used under a deviation. Omitted entirely when there are none, and when
-    // QA has ticked every one out of the report — a clean changeover looks exactly as it did
-    // before this section existed.
-    // A section header drawn too close to the bottom makes PDFKit flow its own text onto a fresh
-    // page by itself, while the caller keeps drawing at the old `y` — the result was a run of
-    // near-empty pages carrying nothing but the subtitle. Break BEFORE the header, not during it.
-    const ensureRoom = (needed: number) => {
-      if (y + needed > pageH - 30) {
-        doc.addPage({ size: "A4", layout: "landscape", margins: { top: 20, bottom: 20, left: 20, right: 20 } });
-        y = 20;
-        _pageNum += 1;
-        drawSimpleHeader();
+    // A section title bar must never be stranded at the foot of a page: the bar, its
+    // header row and at least one data row have to fit together.
+    const ensureSpace = (needed: number) => {
+      if (y + needed > CONTENT_BOTTOM) {
+        newPage();
         return true;
       }
       return false;
     };
 
+    // ── header band (page 1 only) ───────────────────────────────────────────
+    const drawHeaderBand = () => {
+      const bandH = 58;
+      doc.roundedRect(LEFT, y, CONTENT_W, bandH, 3).fill(C.navy);
+      doc.fillColor(C.orange).rect(LEFT, y, 4, bandH).fill();
+
+      // Logo: a drawn mark, not a file — the report must render on a client PC
+      // where no image asset is installed.
+      const logoSize = 36;
+      const logoX = LEFT + 14;
+      const logoY = y + (bandH - logoSize) / 2;
+      doc.roundedRect(logoX, logoY, logoSize, logoSize, 3).fill(C.white);
+      doc.fillColor(C.navy).font("Helvetica-Bold").fontSize(9)
+        .text("UCAL", logoX, logoY + 12, { width: logoSize, align: "center" });
+
+      const textX = logoX + logoSize + 12;
+      const idBoxW = 190;
+      const textW = CONTENT_W - (textX - LEFT) - idBoxW - 24;
+
+      doc.fillColor(C.white).font("Helvetica-Bold").fontSize(15)
+        .text("SMT CHANGEOVER VERIFICATION REPORT", textX, y + 9, { width: textW });
+      doc.fillColor(C.headerSub).font("Helvetica").fontSize(8.5)
+        .text(`${CO_NAME}  •  SMT Manufacturing Quality System`, textX, y + 30, { width: textW });
+      doc.fillColor(C.headerSub2).font("Helvetica").fontSize(7.5)
+        .text(`Generated  ${fmtDate(new Date())}`, textX, y + 43, { width: textW });
+
+      // The changeover ID is printed HERE and nowhere else.
+      const boxH = 46;
+      const boxX = RIGHT - idBoxW;
+      const boxY = y + 6;
+      doc.roundedRect(boxX, boxY, idBoxW, boxH, 3).fill(C.navy2);
+      doc.strokeColor(C.boxBorder).lineWidth(1).roundedRect(boxX, boxY, idBoxW, boxH, 3).stroke();
+      doc.fillColor(C.headerSub2).font("Helvetica-Bold").fontSize(7)
+        .text("CHANGEOVER ID", boxX + 12, boxY + 7, { width: idBoxW - 24, characterSpacing: 0.6 });
+      doc.fillColor(C.white).font("Courier-Bold").fontSize(11.5)
+        .text(reportSessionId, boxX + 12, boxY + 18, { width: idBoxW - 24 });
+      doc.fillColor(C.headerSub).font("Helvetica").fontSize(7.5)
+        .text(getModeLabel(), boxX + 12, boxY + 33, { width: idBoxW - 74 });
+      doc.fillColor(C.orangeLight).font("Helvetica-Bold").fontSize(7.5)
+        .text("PAGE 1", boxX + idBoxW - 62, boxY + 33, { width: 50, align: "right" });
+
+      y += bandH + 6;
+    };
+
+    // A changeover the machine submitted on its own, with feeders still missing, is not the
+    // same record as one a person closed. The sentence is the server's own
+    // `summary.autoSubmitNote` — the same string the xlsx header and the on-screen badge use,
+    // so the three cannot drift apart. Absent entirely for a human submission.
+    const drawAutoSubmitNotice = () => {
+      if (!summary.autoSubmitNote) return;
+      const noticeH = 13;
+      doc.fillColor("#FDF3E7").rect(LEFT, y, CONTENT_W, noticeH).fill();
+      doc.fillColor(C.orange).rect(LEFT, y, 3, noticeH).fill();
+      doc.fillColor(C.orange).font("Helvetica-Bold").fontSize(6.8)
+        .text(summary.autoSubmitNote.toUpperCase(), LEFT + 8, y + 3, { width: CONTENT_W - 16 });
+      y += noticeH + 6;
+    };
+
+    // ── info grid (6 x 2) ───────────────────────────────────────────────────
+    const drawInfoGrid = () => {
+      const duration = formatPDFDuration(
+        reportSession.startedAt ?? baseSession?.startTime,
+        reportSession.completedAt ?? baseSession?.endTime,
+      );
+      const cells = [
+        { label: "Panel ID", value: dash(reportSession.panelId ?? baseSession?.panelName), accent: C.pass },
+        { label: "PCB / Part No.", value: dash(reportSession.pcbPartNumber ?? reportSession.panelId ?? baseSession?.panelName), accent: C.pass },
+        { label: "Customer", value: dash(reportSession.customer ?? baseSession?.customerName), accent: C.pass },
+        { label: "BOM Version", value: dash(reportSession.bomVersion ?? bom?.name), accent: C.blue },
+        { label: "Shift", value: dash(reportSession.shift ?? baseSession?.shiftName), accent: C.blue },
+        { label: "Shift Date", value: dash(baseSession?.shiftDate), accent: C.blue },
+        { label: "Start Time", value: fmtTime(reportSession.startedAt ?? baseSession?.startTime), accent: C.blue },
+        { label: "End Time", value: fmtTime(reportSession.completedAt ?? baseSession?.endTime), accent: C.blue },
+        { label: "Duration", value: duration === "N/A" ? "—" : duration, accent: C.blue },
+        { label: "Machine", value: dash(reportSession.machine), accent: C.orange },
+        { label: "Line", value: dash(reportSession.line), accent: C.orange },
+        { label: "Feeders", value: `${reportRows.length} total`, accent: C.orange },
+      ];
+
+      const cols = 6;
+      const gap = 4;
+      const cellW = (CONTENT_W - gap * (cols - 1)) / cols;
+      const cellH = 25;
+
+      cells.forEach((cell, index) => {
+        const cx = LEFT + (index % cols) * (cellW + gap);
+        const cy = y + Math.floor(index / cols) * (cellH + gap);
+        doc.roundedRect(cx, cy, cellW, cellH, 3).fill(C.white);
+        doc.strokeColor(C.line).lineWidth(1).roundedRect(cx, cy, cellW, cellH, 3).stroke();
+        doc.fillColor(cell.accent).rect(cx, cy, 3, cellH).fill();
+        doc.fillColor(C.muted).font("Helvetica-Bold").fontSize(6.8)
+          .text(cell.label.toUpperCase(), cx + 8, cy + 4, { width: cellW - 13, characterSpacing: 0.3 });
+        doc.fillColor(C.ink).font("Helvetica-Bold").fontSize(8.8)
+          .text(cell.value, cx + 8, cy + 13, { width: cellW - 13 });
+      });
+
+      y += 2 * cellH + gap + 6;
+    };
+
+    // ── shared table pieces ─────────────────────────────────────────────────
+    const drawColumnHeader = (
+      columns: ReadonlyArray<{ label: string; w: number; blue?: boolean }>,
+      height: number,
+    ) => {
+      let x = LEFT;
+      for (const column of columns) {
+        const w = (column.w / 100) * CONTENT_W;
+        doc.fillColor(column.blue ? C.blue : C.navy).rect(x, y, w, height).fill();
+        doc.strokeColor(C.headerSep).lineWidth(0.5).moveTo(x, y).lineTo(x, y + height).stroke();
+        doc.fillColor(C.white).font("Helvetica-Bold").fontSize(6.8)
+          .text(column.label.toUpperCase(), x + 4, y + (height - 8) / 2, { width: w - 8 });
+        x += w;
+      }
+      doc.strokeColor(C.headerSep).lineWidth(0.5).moveTo(x, y).lineTo(x, y + height).stroke();
+      y += height;
+    };
+
+    // A navy bar with rounded top corners and a square foot, so it sits flush on
+    // the table header that follows it.
+    const drawTitleBar = (title: string, subtitle: string) => {
+      const h = 22;
+      doc.roundedRect(LEFT, y, CONTENT_W, h, 3).fill(C.navy);
+      doc.rect(LEFT, y + h - 4, CONTENT_W, 4).fill(C.navy);
+      doc.fillColor(C.orange).rect(LEFT, y, 4, h).fill();
+      doc.fillColor(C.white).font("Helvetica-Bold").fontSize(10.5)
+        .text(title, LEFT + 12, y + 5, { width: CONTENT_W - 24 });
+      const titleWidth = doc.widthOfString(title);
+      doc.fillColor(C.headerSub2).font("Helvetica").fontSize(7.8)
+        .text(subtitle, LEFT + 22 + titleWidth, y + 9, { width: CONTENT_W - titleWidth - 40 });
+      y += h;
+    };
+
+    // A small rounded status chip ("APPROVED", "ACCEPTED").
+    const drawPill = (
+      text: string,
+      px: number,
+      py: number,
+      maxWidth: number,
+      tone: { fg: string; bg: string },
+    ) => {
+      const size = 6.5;
+      const textWidth = doc.font("Helvetica-Bold").fontSize(size).widthOfString(text);
+      const pillW = Math.min(maxWidth, textWidth + 14);
+      const pillH = 11;
+      doc.roundedRect(px, py, pillW, pillH, 9).fill(tone.bg);
+      doc.fillColor(tone.fg).font("Helvetica-Bold").fontSize(size)
+        .text(text, px, py + 2.5, { width: pillW, align: "center", lineBreak: false });
+      return pillH;
+    };
+
+    // ── component verification table ─────────────────────────────────────────
+    const VERIF_COLUMNS = [
+      {
+        label: "Feeder", w: 5, font: "Helvetica-Bold", size: 7.5, align: "left" as const,
+        get: (r: (typeof verifRows)[number]) => r.feederNumber,
+        color: () => C.ink,
+      },
+      {
+        label: "Ref / Des", w: 12, font: "Helvetica", size: 7.5, align: "left" as const,
+        get: (r: (typeof verifRows)[number]) => r.refDes,
+        color: () => C.ink,
+      },
+      {
+        label: "Description", w: 10.5, font: "Helvetica", size: 7.5, align: "left" as const,
+        get: (r: (typeof verifRows)[number]) => r.description,
+        color: () => C.ink,
+      },
+      {
+        label: "Value", w: 8, font: "Helvetica", size: 7.5, align: "left" as const,
+        get: (r: (typeof verifRows)[number]) => r.value,
+        color: () => C.ink,
+      },
+      {
+        label: "Pkg", w: 7, font: "Helvetica", size: 7.5, align: "left" as const,
+        get: (r: (typeof verifRows)[number]) => r.pkgSize,
+        color: () => C.ink,
+      },
+      {
+        label: "Internal P/N", w: 9.5, font: "Helvetica", size: 7.5, align: "left" as const,
+        get: (r: (typeof verifRows)[number]) => r.internalPartNo,
+        color: () => C.ink,
+      },
+      {
+        label: "Expected MPN", w: 15.5, font: "Courier", size: 7, align: "left" as const, blue: true,
+        get: (r: (typeof verifRows)[number]) => (r.expectedMpns.length ? r.expectedMpns.join("\n") : "—"),
+        color: (r: (typeof verifRows)[number]) => (r.expectedMpns.length ? C.blue : C.muted),
+      },
+      {
+        label: "Scanned Spool", w: 12, font: "Courier-Bold", size: 7.5, align: "left" as const,
+        get: (r: (typeof verifRows)[number]) => r.scannedSpool,
+        color: (r: (typeof verifRows)[number]) =>
+          !r.hasScan ? C.muted : r.status === "MISS" ? C.miss : C.pass,
+      },
+      {
+        label: "Matched As", w: 8, font: "Helvetica", size: 7.5, align: "left" as const,
+        get: (r: (typeof verifRows)[number]) => r.matchedAs,
+        color: (r: (typeof verifRows)[number]) => (r.matchedAs === "—" ? C.muted : C.ink),
+      },
+      {
+        label: "Status", w: 5, font: "Helvetica-Bold", size: 7.5, align: "center" as const,
+        get: (r: (typeof verifRows)[number]) => r.status,
+        color: (r: (typeof verifRows)[number]) =>
+          r.status === "PASS" ? C.pass : r.status === "ALT" ? C.alt : C.miss,
+      },
+      {
+        label: "Time", w: 7.5, font: "Courier", size: 7.5, align: "left" as const,
+        get: (r: (typeof verifRows)[number]) => r.scannedAt,
+        color: () => C.ink,
+      },
+    ];
+    const verifWidths = VERIF_COLUMNS.map((column) => (column.w / 100) * CONTENT_W);
+
+    // The feeder id gets its own size. The column is narrow, and a feeder number
+    // broken across two lines ("YSMF02" / "1") reads as two different feeders.
+    const verifCells = (row: (typeof verifRows)[number]) => {
+      const feederWidth = verifWidths[0] - 8;
+      let feederSize = 7.5;
+      while (
+        feederSize > 5.5 &&
+        doc.font("Helvetica-Bold").fontSize(feederSize).widthOfString(row.feederNumber) > feederWidth
+      ) {
+        feederSize -= 0.5;
+      }
+      return VERIF_COLUMNS.map((column, index) => ({
+        text: column.get(row),
+        font: column.font,
+        size: index === 0 ? feederSize : column.size,
+        color: column.color(row),
+        align: column.align,
+      }));
+    };
+
+    const drawVerifHeader = () => drawColumnHeader(VERIF_COLUMNS, 13);
+
+    const drawVerifRow = (row: (typeof verifRows)[number]) => {
+      const cells = verifCells(row).map((cell, index) => ({
+        ...cell,
+        height: doc
+          .font(cell.font)
+          .fontSize(cell.size)
+          .heightOfString(cell.text, { width: verifWidths[index] - 8 }),
+      }));
+      const rowH = Math.max(14, Math.ceil(Math.max(...cells.map((cell) => cell.height)) + 4));
+
+      const background = row.isMiss ? C.missSoft : row.rowIndex % 2 === 0 ? C.white : C.rowAlt;
+      doc.fillColor(background).rect(LEFT, y, CONTENT_W, rowH).fill();
+
+      let x = LEFT;
+      cells.forEach((cell, index) => {
+        const w = verifWidths[index];
+        // The Expected MPN column keeps its own tint even on a missed row.
+        if (index === 6) doc.fillColor(C.blueSoft).rect(x, y, w, rowH).fill();
+        doc.fillColor(cell.color).font(cell.font).fontSize(cell.size).text(cell.text, x + 4, y + 2, {
+          width: w - 8,
+          align: cell.align,
+          lineBreak: true,
+          characterSpacing: index === 9 ? 0.4 : 0,
+        });
+        x += w;
+      });
+
+      doc.strokeColor(C.line2).lineWidth(0.5).moveTo(LEFT, y + rowH).lineTo(RIGHT, y + rowH).stroke();
+      y += rowH;
+    };
+
+    const drawVerificationTable = () => {
+      // Section title: a short orange dash, then the name.
+      doc.fillColor(C.orange).rect(LEFT, y + 3, 14, 3).fill();
+      doc.fillColor(C.ink).font("Helvetica-Bold").fontSize(10.5)
+        .text("Component Verification Details", LEFT + 20, y, { width: CONTENT_W - 20 });
+      y += 16;
+
+      drawVerifHeader();
+      for (const row of verifRows) {
+        const probe = verifCells(row).map((cell, index) =>
+          doc.font(cell.font).fontSize(cell.size).heightOfString(cell.text, {
+            width: verifWidths[index] - 8,
+          }),
+        );
+        const rowH = Math.max(14, Math.ceil(Math.max(...probe) + 4));
+        // A row is never split across pages: it moves whole to the next one.
+        if (y + rowH > CONTENT_BOTTOM) {
+          newPage();
+          drawVerifHeader();
+        }
+        drawVerifRow(row);
+      }
+    };
+
+    // ── legend ──────────────────────────────────────────────────────────────
+    const drawLegend = () => {
+      const items = [
+        { color: C.pass, label: "Verified — Primary MPN matched" },
+        { color: C.alt, label: "Alternate — BOM-approved MPN2/MPN3" },
+        { color: C.miss, label: "Mismatch — rejected (no BOM match)" },
+        { color: C.blue, label: "Expected MPN — matched option only; all BOM options are listed for missed feeders" },
+      ];
+      const swatch = 9;
+      const pad = 5;
+      const size = 7.5;
+      const widths = items.map((item) => doc.font("Helvetica").fontSize(size).widthOfString(item.label));
+      const used = widths.reduce((sum, width) => sum + width + swatch + pad, 0);
+      const gap = Math.max(10, (CONTENT_W - used) / (items.length - 1));
+
+      let x = LEFT;
+      items.forEach((item, index) => {
+        doc.roundedRect(x, y + 1, swatch, swatch, 2).fill(item.color);
+        doc.fillColor(C.muted).font("Helvetica").fontSize(size)
+          .text(item.label, x + swatch + pad, y, { width: widths[index] + 1, lineBreak: false });
+        x += swatch + pad + widths[index] + gap;
+      });
+      y += 14;
+    };
+
+    // ── splicing records ────────────────────────────────────────────────────
+    const drawSpliceTable = () => {
+      if (spliceRows.length === 0) return;
+
+      ensureSpace(22 + 13 + 20);
+      drawTitleBar(
+        "Splicing Records",
+        `${spliceRows.length} material continuity event(s) recorded during this changeover`,
+      );
+
+      const columns = [
+        { label: "Time", w: 9 },
+        { label: "Feeder", w: 9 },
+        { label: "Old Spool", w: 20 },
+        { label: "New Spool", w: 20 },
+        { label: "Lot Code", w: 15 },
+        { label: "Match Field", w: 14 },
+        { label: "Duration", w: 13 },
+      ];
+      const widths = columns.map((column) => (column.w / 100) * CONTENT_W);
+      const drawSpliceHeader = () => drawColumnHeader(columns, 13);
+
+      drawSpliceHeader();
+      spliceRows.forEach((row, index) => {
+        const values = [
+          dash(row.splicedAt),
+          dash(row.feederNumber),
+          dash(row.oldSpoolBarcode),
+          dash(row.newSpoolBarcode),
+          dash(row.newSpoolLot),
+          dash(row.matchedField),
+          dash(row.durationText),
+        ];
+        const rowH = Math.max(16, Math.ceil(Math.max(...values.map((value, i) =>
+          doc.font("Helvetica").fontSize(7.5).heightOfString(value, { width: widths[i] - 12 }),
+        )) + 4));
+
+        if (y + rowH > CONTENT_BOTTOM) {
+          newPage();
+          drawSpliceHeader();
+        }
+
+        doc.fillColor(index % 2 === 0 ? C.white : C.rowAlt).rect(LEFT, y, CONTENT_W, rowH).fill();
+        let x = LEFT;
+        values.forEach((value, i) => {
+          doc.fillColor(C.ink).font(i === 1 ? "Helvetica-Bold" : "Helvetica").fontSize(7.5)
+            .text(value, x + 6, y + 2, { width: widths[i] - 12, align: i === 6 ? "center" : "left" });
+          x += widths[i];
+        });
+        doc.strokeColor(C.line2).lineWidth(0.5).moveTo(LEFT, y + rowH).lineTo(RIGHT, y + rowH).stroke();
+        y += rowH;
+      });
+      y += 6;
+    };
+
+    // ── component deviations ────────────────────────────────────────────────
     const drawDeviationTable = () => {
       if (deviations.length === 0) return;
 
-      ensureRoom(70);
-      drawSectionHeader("Component Deviations", `${deviations.length} substituted component(s) recorded against this changeover`);
+      ensureSpace(22 + 13 + 34);
+      drawTitleBar(
+        "Component Deviations",
+        `${deviations.length} substituted component(s) recorded against this changeover`,
+      );
 
-      const dCols = [
-        { label: "Feeder", width: usable * 0.07 },
-        { label: "BOM Requires", width: usable * 0.14 },
-        { label: "Using Instead", width: usable * 0.14 },
-        { label: "Reason", width: usable * 0.14 },
-        { label: "Remarks", width: usable * 0.15 },
-        { label: "Reference", width: usable * 0.08 },
-        { label: "Raised By", width: usable * 0.08 },
-        { label: "QA", width: usable * 0.07 },
-        { label: "QA Detail", width: usable * 0.14 },
+      const columns = [
+        { label: "Feeder", w: 5 },
+        { label: "BOM Requires", w: 17 },
+        { label: "Using Instead", w: 12 },
+        { label: "Reason", w: 9 },
+        { label: "Remarks", w: 17 },
+        { label: "Reference", w: 9 },
+        { label: "Raised By", w: 7 },
+        { label: "QA", w: 9 },
+        { label: "QA Detail", w: 15 },
       ];
-
-      const dHeaderH = 18;
-      const drawDeviationHeader = () => {
-        let xh = left;
-        dCols.forEach((col) => {
-          doc.fillColor(C.SLATE_800).rect(xh, y, col.width, dHeaderH).fill();
-          doc.strokeColor(C.SLATE_800).lineWidth(0.4).rect(xh, y, col.width, dHeaderH).stroke();
-          doc.fillColor(C.WHITE).font("Helvetica-Bold").fontSize(6.5).text(col.label.toUpperCase(), xh + 2, y + 5, {
-            width: col.width - 4, align: "center",
-          });
-          xh += col.width;
-        });
-        doc.fillColor(C.AMBER_700).rect(left, y + dHeaderH, usable, 1).fill();
-        y += dHeaderH + 1;
-      };
+      const widths = columns.map((column) => (column.w / 100) * CONTENT_W);
+      const drawDeviationHeader = () => drawColumnHeader(columns, 13);
 
       drawDeviationHeader();
-
-      deviations.forEach((d) => {
-        // QA's decision note rides with the operator's remark: the printed record should carry
-        // what was written about the substitution, not only why it was raised.
-        const remarksText = [d.remarks, d.qaRemarks ? `QA: ${d.qaRemarks}` : null]
-          .filter(Boolean)
-          .join("\n") || "—";
-
+      const tableTop = y;
+      for (const deviation of deviations) {
+        const remark = dash(deviation.remarks);
+        const qaRemark = deviation.qaRemarks ? `QA: ${deviation.qaRemarks}` : "";
         const values = [
-          d.feederNumber,
-          d.standardComponent ?? "—",
-          d.deviationComponent,
-          d.reason,
-          remarksText,
-          d.referenceNumber ?? "—",
-          d.raisedByName ?? "—",
-          d.qaStatus,
-          d.qaDetail ?? "—",
+          dash(deviation.feederNumber),
+          dash(deviation.standardComponent),
+          dash(deviation.deviationComponent),
+          dash(deviation.reason),
+          remark,
+          dash(deviation.referenceNumber),
+          dash(deviation.raisedByName),
+          deviation.qaStatus,
+          dash(deviation.qaDetail),
         ];
-
-        const rowHeights = values.map((value, index) =>
-          measureCellHeight(String(value ?? "—"), dCols[index].width, 6.5, index === 2),
+        const fonts = ["Helvetica-Bold", "Helvetica", "Courier-Bold", "Helvetica", "Helvetica", "Courier", "Helvetica", "Helvetica", "Helvetica"];
+        const heights = values.map((value, index) =>
+          doc.font(fonts[index]).fontSize(7).heightOfString(value, { width: widths[index] - 8 }),
         );
-        const rowH = Math.max(16, Math.ceil(Math.max(...rowHeights) + 6));
+        const qaRemarkHeight = qaRemark
+          ? doc.font("Helvetica").fontSize(7).heightOfString(qaRemark, { width: widths[4] - 8 })
+          : 0;
+        const rowH = Math.max(16, Math.ceil(Math.max(...heights) + qaRemarkHeight + 4));
 
-        if (y + rowH > pageH - 30) {
-          doc.addPage({ size: "A4", layout: "landscape", margins: { top: 20, bottom: 20, left: 20, right: 20 } });
-          y = 20;
-          _pageNum += 1;
-          drawSimpleHeader();
+        if (y + rowH > CONTENT_BOTTOM) {
+          newPage();
           drawDeviationHeader();
         }
 
-        let xc = left;
-        values.forEach((value, colIdx) => {
-          const text = String(value ?? "—");
-          if (colIdx === 7) {
-            // The QA verdict is the one cell worth colour: a rejected substitution on the
-            // printed record is what a reviewer is looking for.
-            const rejected = text.toLowerCase() === "rejected";
-            doc.fillColor(rejected ? C.RED_BG : C.GREEN_BG).rect(xc, y, dCols[colIdx].width, rowH).fill();
-            doc.fillColor(rejected ? C.RED : C.GREEN).font("Helvetica-Bold").fontSize(6.5)
-              .text(text.toUpperCase(), xc + 2, y + 4, { width: dCols[colIdx].width - 4, align: "center" });
+        doc.fillColor(C.white).rect(LEFT, y, CONTENT_W, rowH).fill();
+        let x = LEFT;
+        values.forEach((value, index) => {
+          const w = widths[index];
+          if (index === 7) {
+            const status = value.toLowerCase();
+            const tone = status === "approved"
+              ? { fg: C.pass, bg: C.passSoft }
+              : status === "rejected"
+                ? { fg: C.miss, bg: C.missSoft }
+                : { fg: C.alt, bg: "#FDF3E7" };
+            drawPill(value.toUpperCase(), x + 3, y + 2, w - 6, tone);
           } else {
-            doc.fillColor(C.WHITE).rect(xc, y, dCols[colIdx].width, rowH).fill();
-            doc.fillColor(C.SLATE_900).font(colIdx === 2 ? "Helvetica-Bold" : "Helvetica").fontSize(6.5)
-              .text(text, xc + 2, y + 4, { width: dCols[colIdx].width - 4 });
+            doc.fillColor(C.ink).font(fonts[index]).fontSize(7)
+              .text(value, x + 4, y + 2, { width: w - 8 });
+            // QA's decision note rides with the operator's remark.
+            if (index === 4 && qaRemark) {
+              const remarkHeight = doc.font("Helvetica").fontSize(7).heightOfString(value, { width: w - 8 });
+              doc.fillColor(C.muted).font("Helvetica").fontSize(7)
+                .text(qaRemark, x + 4, y + 2 + remarkHeight, { width: w - 8 });
+            }
           }
-          doc.strokeColor(C.SLATE_300).lineWidth(0.4).rect(xc, y, dCols[colIdx].width, rowH).stroke();
-          xc += dCols[colIdx].width;
+          x += w;
         });
-
+        let separator = LEFT;
+        widths.forEach((w, index) => {
+          if (index > 0) {
+            doc.strokeColor(C.line).lineWidth(0.5).moveTo(separator, y).lineTo(separator, y + rowH).stroke();
+          }
+          separator += w;
+        });
+        doc.strokeColor(C.line).lineWidth(0.5).moveTo(LEFT, y + rowH).lineTo(RIGHT, y + rowH).stroke();
         y += rowH;
-      });
-
-      y += 10;
+      }
+      // The table is framed, but the title bar above it already draws the top edge.
+      doc.strokeColor(C.line).lineWidth(1)
+        .moveTo(LEFT, tableTop).lineTo(LEFT, y).lineTo(RIGHT, y).lineTo(RIGHT, tableTop).stroke();
+      y += 6;
     };
 
-    // Every operator, supervisor and QA who touched this changeover — not just the ones the
-    // session row happens to name at the end. `sessions.operator_name` is rewritten on each
-    // handover accept, so the Approvals block below shows the LAST pair; without this section a
-    // changeover that ran across three shifts printed one operator and lost the other two.
+    // ── shift handovers ─────────────────────────────────────────────────────
     const drawHandoverTable = () => {
       if (handovers.length === 0) return;
 
-      ensureRoom(70);
-      drawSectionHeader("Shift Handovers", `${handovers.length} handover(s) recorded during this changeover`);
+      ensureSpace(22 + 13 + 30);
+      drawTitleBar(
+        "Shift Handovers",
+        `${handovers.length} handover(s) recorded during this changeover`,
+      );
 
-      const hCols = [
-        { label: "Initiated", width: usable * 0.10 },
-        { label: "From Operator", width: usable * 0.16 },
-        { label: "To Operator", width: usable * 0.16 },
-        { label: "Shift Output", width: usable * 0.09 },
-        { label: "Remark", width: usable * 0.19 },
-        { label: "Supervisor", width: usable * 0.13 },
-        { label: "QA", width: usable * 0.13 },
-        { label: "Status", width: usable * 0.04 },
+      const columns = [
+        { label: "Initiated", w: 15 },
+        { label: "From Operator", w: 10 },
+        { label: "To Operator", w: 11 },
+        { label: "Shift Output", w: 8 },
+        { label: "Remark", w: 20 },
+        { label: "Supervisor", w: 12 },
+        { label: "QA", w: 12 },
+        { label: "Status", w: 12 },
       ];
-
-      const hHeaderH = 18;
-      const drawHandoverHeader = () => {
-        let xh = left;
-        hCols.forEach((col) => {
-          doc.fillColor(C.SLATE_800).rect(xh, y, col.width, hHeaderH).fill();
-          doc.strokeColor(C.SLATE_800).lineWidth(0.4).rect(xh, y, col.width, hHeaderH).stroke();
-          doc.fillColor(C.WHITE).font("Helvetica-Bold").fontSize(6.5).text(col.label.toUpperCase(), xh + 2, y + 5, {
-            width: col.width - 4, align: "center",
-          });
-          xh += col.width;
-        });
-        doc.fillColor(C.AMBER_700).rect(left, y + hHeaderH, usable, 1).fill();
-        y += hHeaderH + 1;
-      };
+      const widths = columns.map((column) => (column.w / 100) * CONTENT_W);
+      const drawHandoverHeader = () => drawColumnHeader(columns, 13);
 
       drawHandoverHeader();
-
-      const fmtWhen = (value: string | Date | null) => {
-        if (!value) return "—";
-        const d = new Date(value);
-        return Number.isNaN(d.getTime()) ? "—" : d.toLocaleString();
-      };
-
-      handovers.forEach((h) => {
+      const tableTop = y;
+      for (const handover of handovers) {
         const values = [
-          fmtWhen(h.initiatedAt),
-          h.fromOperatorName ?? "—",
-          h.toOperatorName ?? "—",
-          h.productionQty != null ? String(h.productionQty) : "—",
-          h.remarks ?? "—",
-          // Named by the INCOMING operator at accept — the continuation pair, which is the point
-          // of recording it per segment rather than once on the session.
-          h.supervisorName ?? "—",
-          h.qaName ?? "—",
-          h.status,
+          fmtStamp(handover.initiatedAt),
+          titleCase(handover.fromOperatorName),
+          titleCase(handover.toOperatorName),
+          handover.productionQty != null ? String(handover.productionQty) : "—",
+          dash(handover.remarks),
+          titleCase(handover.supervisorName),
+          titleCase(handover.qaName),
+          handover.status,
         ];
+        const fonts = ["Courier", "Helvetica-Bold", "Helvetica-Bold", "Helvetica-Bold", "Helvetica", "Helvetica", "Helvetica", "Helvetica"];
+        const rowH = Math.max(16, Math.ceil(Math.max(...values.map((value, index) =>
+          doc.font(fonts[index]).fontSize(7).heightOfString(value, { width: widths[index] - 8 }),
+        )) + 4));
 
-        const rowHeights = values.map((value, index) =>
-          measureCellHeight(String(value ?? "—"), hCols[index].width, 6.5, index === 1 || index === 2),
-        );
-        const rowH = Math.max(16, Math.ceil(Math.max(...rowHeights) + 6));
-
-        if (y + rowH > pageH - 30) {
-          doc.addPage({ size: "A4", layout: "landscape", margins: { top: 20, bottom: 20, left: 20, right: 20 } });
-          y = 20;
-          _pageNum += 1;
-          drawSimpleHeader();
+        if (y + rowH > CONTENT_BOTTOM) {
+          newPage();
           drawHandoverHeader();
         }
 
-        let xc = left;
-        values.forEach((value, colIdx) => {
-          const text = String(value ?? "—");
-          doc.fillColor(C.WHITE).rect(xc, y, hCols[colIdx].width, rowH).fill();
-          const bold = colIdx === 1 || colIdx === 2;
-          doc.fillColor(C.SLATE_900).font(bold ? "Helvetica-Bold" : "Helvetica").fontSize(6.5)
-            .text(text, xc + 2, y + 4, { width: hCols[colIdx].width - 4 });
-          doc.strokeColor(C.SLATE_300).lineWidth(0.4).rect(xc, y, hCols[colIdx].width, rowH).stroke();
-          xc += hCols[colIdx].width;
+        doc.fillColor(C.white).rect(LEFT, y, CONTENT_W, rowH).fill();
+        let x = LEFT;
+        values.forEach((value, index) => {
+          const w = widths[index];
+          if (index === 7) {
+            const accepted = value.toLowerCase() === "accepted";
+            drawPill(
+              value.toUpperCase(),
+              x + w / 2 - 26,
+              y + 2,
+              52,
+              accepted ? { fg: C.pass, bg: C.passSoft } : { fg: C.alt, bg: "#FDF3E7" },
+            );
+          } else {
+            doc.fillColor(C.ink).font(fonts[index]).fontSize(7).text(value, x + 4, y + 2, {
+              width: w - 8,
+              align: index === 3 ? "center" : "left",
+            });
+          }
+          x += w;
         });
-
+        let separator = LEFT;
+        widths.forEach((w, index) => {
+          if (index > 0) {
+            doc.strokeColor(C.line).lineWidth(0.5).moveTo(separator, y).lineTo(separator, y + rowH).stroke();
+          }
+          separator += w;
+        });
+        doc.strokeColor(C.line).lineWidth(0.5).moveTo(LEFT, y + rowH).lineTo(RIGHT, y + rowH).stroke();
         y += rowH;
+      }
+      doc.strokeColor(C.line).lineWidth(1)
+        .moveTo(LEFT, tableTop).lineTo(LEFT, y).lineTo(RIGHT, y).lineTo(RIGHT, tableTop).stroke();
+      y += 6;
+    };
+
+    // ── approvals & sign-off ────────────────────────────────────────────────
+    const drawApprovals = () => {
+      // The title bar and the boxes belong on the same page.
+      ensureSpace(22 + 43);
+      drawTitleBar("Approvals & Sign-off", "Acknowledged by the listed roles under standard changeover protocol");
+
+      const roles = [
+        { label: "SUPERVISOR", name: titleCase(reportSession.supervisorName ?? baseSession?.supervisorName) },
+        { label: "OPERATOR", name: titleCase(reportSession.operatorName ?? baseSession?.operatorName) },
+        { label: "QA ENGINEER", name: titleCase(reportSession.qaName ?? baseSession?.qaName) },
+        { label: "PRODUCTION MANAGER", name: "" },
+      ];
+      const gap = 12;
+      const boxW = (CONTENT_W - gap * (roles.length - 1)) / roles.length;
+      const boxH = 43;
+
+      roles.forEach((role, index) => {
+        const x = LEFT + index * (boxW + gap);
+        doc.roundedRect(x, y, boxW, boxH, 3).fill(C.white);
+        doc.strokeColor(C.line).lineWidth(1).roundedRect(x, y, boxW, boxH, 3).stroke();
+        doc.fillColor(C.navy).rect(x, y, boxW, 3).fill();
+
+        doc.fillColor(C.muted).font("Helvetica-Bold").fontSize(7)
+          .text(role.label, x + 12, y + 8, { width: boxW - 24, characterSpacing: 0.4 });
+        if (role.name) {
+          doc.fillColor(C.ink).font("Helvetica-Bold").fontSize(9)
+            .text(role.name, x + 12, y + 19, { width: boxW - 24 });
+        }
+        doc.strokeColor(C.ink).lineWidth(1)
+          .moveTo(x + 12, y + 29).lineTo(x + boxW - 12, y + 29).stroke();
+        doc.fillColor(C.muted).font("Helvetica").fontSize(7)
+          .text("Name / Signature / Date", x + 12, y + 32, { width: boxW - 24 });
       });
 
-      y += 10;
+      y += boxH + 6;
     };
 
-    const drawApprovals = () => {
-      ensureRoom(90);
-      drawSectionHeader("Approvals & Sign-off", "Acknowledged by the listed roles under standard changeover protocol");
-
-      const roles = ["SUPERVISOR", "OPERATOR", "QA ENGINEER", "PRODUCTION MANAGER"];
-      const names = [
-        reportSession.supervisorName ?? baseSession?.supervisorName ?? "",
-        reportSession.operatorName ?? baseSession?.operatorName ?? "",
-        reportSession.qaName ?? baseSession?.qaName ?? "",
-        "________________________",
-      ];
-      const cellW = usable / 4;
-      const cellH = 52;
-      const gap = 3;
-
-      for (let i = 0; i < 4; i += 1) {
-        const x = left + i * cellW;
-
-        // Slate-50 card with border
-        doc.fillColor(C.SLATE_50).rect(x, y, cellW - gap, cellH).fill();
-        doc.strokeColor(C.SLATE_300).lineWidth(0.4).rect(x, y, cellW - gap, cellH).stroke();
-
-        // Top accent (slate)
-        doc.fillColor(C.SLATE_700).rect(x, y, cellW - gap, 2.2).fill();
-
-        // Role label (uppercase)
-        doc.fillColor(C.SLATE_700).font("Helvetica-Bold").fontSize(7.5).text(roles[i], x, y + 7, { width: cellW - gap, align: "center" });
-
-        // Signature line
-        doc.strokeColor(C.SLATE_400).lineWidth(0.6)
-          .moveTo(x + cellW * 0.12, y + 32)
-          .lineTo(x + cellW * 0.88, y + 32)
-          .stroke();
-        doc.fillColor(C.SLATE_900).font("Helvetica-Bold").fontSize(8.5).text(names[i] || "—", x, y + 34, { width: cellW - gap, align: "center" });
-
-        doc.fillColor(C.SLATE_500).font("Helvetica").fontSize(5.5).text("Name / Signature / Date", x, y + 44, { width: cellW - gap, align: "center" });
+    // ── footer on every page ────────────────────────────────────────────────
+    const drawFooters = () => {
+      const range = doc.bufferedPageRange();
+      for (let index = range.start; index < range.start + range.count; index += 1) {
+        doc.switchToPage(index);
+        // The footer is drawn at the very bottom of the page, so auto-paging must be
+        // switched off for it — otherwise PDFKit can start a blank page of its own.
+        const bottomMargin = doc.page.margins.bottom;
+        doc.page.margins.bottom = 0;
+        doc.fillColor(C.muted).font("Helvetica").fontSize(7.5)
+          .text(`SMT Changeover Verification Report · ${reportSessionId}`, LEFT, PAGE_H - 24, {
+            width: CONTENT_W / 2,
+            lineBreak: false,
+          });
+        doc.fillColor(C.muted).font("Helvetica").fontSize(7.5)
+          .text(`Page ${index - range.start + 1} of ${range.count}`, RIGHT - CONTENT_W / 2, PAGE_H - 24, {
+            width: CONTENT_W / 2,
+            align: "right",
+            lineBreak: false,
+          });
+        doc.page.margins.bottom = bottomMargin;
       }
-
-      y += 60;
     };
 
-    drawHeader();
+    drawHeaderBand();
+    drawAutoSubmitNotice();
     drawInfoGrid();
-    drawTable();
+    drawVerificationTable();
+    drawLegend();
     drawSpliceTable();
     drawDeviationTable();
     drawHandoverTable();
     drawApprovals();
-
+    drawFooters();
     doc.end();
     if (archive) await archive.finalize();
   } catch (err) {
