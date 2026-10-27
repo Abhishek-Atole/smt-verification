@@ -9288,3 +9288,366 @@ Verified: API typecheck, 509 tests (504 skipped); frontend typecheck, 131 tests;
 live custom-range/export/auth-lookup checks; Playwright at 768/1024/1280 confirms the sidebar
 widths and no header overflow, and report switching drops the previous report's contextual fields
 with no console errors.
+
+## [2026-10-25] UCAL BOM import — RDEPL PART NO. is the internal P/N, the bare Part No. columns are vendor MPNs
+
+The customer's file (`docs/samples/Intermittent Buzzer E-BOM-Rev-001_1 (1)1 (1).csv`, and its
+`.xlsx` twin) imported with the **KEMET vendor MPN stored as the internal part number** and the
+customer's own `RDSCAP…` numbers dropped. The file was not at fault; the header mapping was:
+
+- `HEADER_ALIASES.internalPartNumber` listed bare `Part No.` / `Part Number`. UCAL reuses those
+  exact titles for the **vendor MPN** columns that follow each `Make/Supplier N`, so the first
+  bare `Part No.` was bound as the internal P/N and `RDEPL PART NO.` was never read.
+- `buildHeaderIndex` now binds `mpnN` positionally to the bare MPN header that immediately
+  follows `makeN` (`BARE_MPN_HEADERS`), and a bare `Part No.` falls back to the internal P/N
+  **only** when no make column claimed it. The generic aliases are gone from the internal-PN
+  list; `RDEPL Part No` / `RDEPL Part Number` were added.
+
+**VERIFIED on the real file:** `internalPN = "RDSCAP0353 \nRDSCAP0312 YAGEO"`,
+`mpn1 = C0603C472K5RACAUTO`, `mpn2 = CC0603KRX7R9BB472`; identical for the `.xlsx`.
+`docs/samples/BOM_IMPORT_EXAMPLE.csv` was corrected the same way.
+
+**One mapping source.** The wizard used to map the CSV again in the browser, with its own copy of
+the column rules — the duplicate is how the two paths could disagree. It now sends the raw text
+(`{ csv }`) to `/api/bom/:id/import` and the server parses it; the step-3 preview stays
+client-side for feedback only. `.xlsx` already went to the server as base64 and is unchanged.
+
+`bom-reimport-preview.test.ts` had recorded the old mapping as a "KNOWN FINDING"; it now asserts
+the correct one (`the CSV's RDEPL column is the internal P/N and each Part No. column its
+vendor's MPN`) plus the fallback case (`a bare Part No. is the internal P/N only when no make
+column claims it`).
+
+Verified: 517 unit tests, 522 integration tests (36/36 files, scratch DB), typecheck clean,
+renderer build 3.384 MB. The server bundle was rebuilt and the `smtverify-api.service` process was
+restarted onto it (MainPID 101864, 17:46 IST, `/api/health` 200), so the mapping is live.
+**BOMs already imported from this file need one re-import** to store the `RDSCAP…` values.
+Working tree only — not committed.
+
+## [2026-10-25] Shift handover → accept — verified end to end; recipient validation added
+
+Exercised against a scratch DB with the built server (`127.0.0.1:3999`), real login cookies, CSRF
+header and the same JSON bodies the UI sends — not mocked:
+
+- A hands to B → **201**; B's pending list carries panel, shift output and notes.
+- B before accepting → session **403**; accept with no supervisor/QA → **400**.
+- B accepts → **200**; pending empties, session **200** and in B's list, `sessions.operator_name`
+  becomes B. A keeps read access, `handoverGivenAway = accepted`, writes blocked
+  (`handover_read_only`).
+- Reject → **200**; B never gains access; A's `handoverGivenAway` is `null` again.
+- The report payload carries `handovers`; the report UI table and the PDF builder both read it.
+
+Finding 9 was re-checked and left alone: after A re-handed to C, B's pending row stayed live and
+B could still accept. That is the recorded decision (first-accept-wins, no withdraw route), not a
+regression.
+
+**Gap found in this check, fixed the same day.** The picker lists active operators only, but
+`POST /sessions/:sessionId/handover` did not validate `toOperatorId`. A crafted request was
+accepted (**201**) for a **deactivated** operator and for a **QA user**; the deactivated account
+cannot log in (**401**), and with no cancel route the giver stays read-only indefinitely. The route
+now resolves the recipient's `role` / `is_active` and refuses anything but an active operator with
+**400** (`The incoming operator must be an active operator account.`) before writing any row. Two
+tests in `handover-accept.test.ts` — a deactivated operator and a supervisor passed as
+`toOperatorId` — assert the 400; the inactive case also asserts no co-owner row was created. The
+file passes **20 tests (1 gate skip, by design)** on a fresh scratch DB; api-server `tsc --noEmit`
+clean; server bundle rebuilt. (The UI picker already filters both, so only a crafted request could
+reach it.)
+
+**Setup dependency, not a bug:** the accept dialog's supervisor/QA dropdowns read the `approvers`
+master, not user roles. An empty roster disables "Continue changeover"; this dev DB has 2 + 2.
+
+The handover verification itself changed no code; the recipient validation above was added after
+it. Scratch DB dropped and the temporary server stopped.
+
+## [2026-10-25] Six-hour auto-submit — verified live; a handover accepted near the boundary no longer gets submitted
+
+**The rule, verified.** A changeover left `active` with no composed activity for **6 h** is
+promoted by the background job (startup + every 10 min; `AUTO_SUBMIT_IDLE_MS`). Composed means
+`GREATEST(start_time, max(scan_records.scanned_at), splicing_submitted_at)`, all compared in the
+UTC wall-clock domain the columns are written in. Zero verified BOM feeders → terminal `incomplete`;
+a partial load is forced to `pending_qa` even with the loading gate off; a complete load follows the
+gate. Both paths ride `completeLoadingStage`, so they set `auto_submitted_at` /
+`auto_submitted_missing_count`, queue the QA notification and write `SESSION_AUTO_SUBMITTED_STALE`.
+
+Live evidence in the dev DB: **#1218** started 12:10:56 UTC and was auto-submitted at 18:12:52
+(6 h 02 m, one poll late), 0 of 4 verified → `incomplete`, `missing=4`. **#1208** (13:53:30 →
+14:26:23, 33 min) is the pre-fix timezone bug kept as history. No active session was past the
+window when checked, and the running job had submitted nothing new.
+
+**Gap found interaction with handover.** Accepting a handover writes `operator_name` only —
+`sessions` has no `updated_at` — so the idle signal could not see it. A session started 7 h ago
+whose handover B had *just accepted* was promoted to `pending_qa` on the next poll, i.e. minutes
+after B took it over. The regression test was written first and failed pre-fix (`expected
+'pending_qa' to be 'active'`).
+
+**Fix:** `COALESCE((SELECT max(ho.accepted_at) FROM changeover_operators ho WHERE
+ho.session_id = s.id), s.start_time)` is now one of the `GREATEST` terms. `accepted_at` is written
+from a JS `Date` (UTC wall), so it is in the same clock domain as `scan_records.scanned_at`; the
+column's `added_at` default (`now()`) is local wall and deliberately not used. Only acceptance
+counts: a pending or re-armed handover does not hold the session open, so an unanswered handover
+still ages out — noted as a `ponytail:` limit in the job.
+
+**Verified:** `auto-submit-stale.test.ts` 9 passed / 1 gate skip (new handover test),
+`auto-submit-marking.test.ts` 15/15, api-server `tsc --noEmit` clean, server bundle rebuilt with
+the new subquery, `smtverify-api.service` restarted (MainPID 182973, 18:23 IST, `/api/health` 200),
+auto-submitted row count still 2. Working tree only — not committed.
+
+## [2026-10-25] Auto-submit idle window changed from 6h to 4h (user requirement)
+
+**The rule is now 4h of continuous inactivity.** `AUTO_SUBMIT_IDLE_MS` is `4 * ONE_HOUR_MS`;
+everything else about the selection is unchanged — the signal is still composed from
+`start_time`, the latest `scan_records.scanned_at`, `splicing_submitted_at` and an accepted
+handover's `accepted_at`. Any of those is activity and restarts the four hours. The window is
+still computed in the UTC wall-clock domain (`now() AT TIME ZONE 'UTC'`), which is the domain the
+timestamp-without-time-zone columns are written in. The audit/notification text is built from the
+constant, so it now says "over 4h" without a second edit.
+
+**Status mapping re-confirmed with the user.** A 4h-idle session always leaves `active`:
+
+| State at the 4h mark | Status |
+|---|---|
+| 0 of N feeders verified | `incomplete` — terminal, `end_time` set, BOM frozen, out of the QA queue |
+| Some verified, some missing | `pending_qa` — QA reviews it; `auto_submitted_missing_count` is frozen and the badge says incomplete |
+| All verified | `pending_qa`, or `qa_confirmed` when the loading QA gate is off (the job inherits the gate) |
+
+The partial case deliberately stays `pending_qa`, not `incomplete`: marking it incomplete would
+drop it out of QA with the missing feeders unreviewed. The user chose this mapping explicitly.
+
+Tests updated for the new threshold: 3h idle stays active, 4.5h is just past, and the 31-minute
+UTC/local regression test now reads "not four hours". `auto-submit-stale.test.ts` passes 9 (1 gate
+skip); `auto-submit-marking.test.ts` passes 15/15. The marking hook tripped the known 60s
+cold-import timeout on two runs and passed unchanged with a 180s hook timeout, so that is the
+documented flake, not a regression. api-server `tsc --noEmit` clean. No session was in the 4–6h
+band when the window changed, so the restart submitted nothing. Server bundle rebuilt; service
+restarted onto it (health 200). Working tree only — not committed.
+
+## [2026-10-26] Notification bell — redesigned and relocated from the sidebar to the top bar
+
+**What was wrong.** The bell lived in the narrow sidebar logo row (next to theme/minimise). Its
+320px dropdown opened leftward over the nav column, so notifications visually sat ON TOP of the
+menu; the badge counted only the rows the panel fetched (`?limit=30`), so "30" was the cap, not the
+unread total; rows were indistinguishable flat lines — a bare dot for type, no unread state visible
+once marked, no empty-state.
+
+**Relocation.** The bell moved into the existing AppShell top bar (`components/AppShell.tsx`),
+right of the changeover-ID badge, so the dropdown hangs under the top bar over page content on both
+breakpoints. The sidebar header and the mobile-only Layout header lost their bell (their theme and
+minimise controls are untouched), and the panel now always opens right-aligned. Floor mode still
+hides the whole shell including the bell; the admin/store portals never rendered the bell and still
+don't.
+
+**Redesign (`components/NotificationBell.tsx`).** Rows carry a tinted type chip (success/error/
+warning/info icon; unknown types fall back to a neutral info chip), unread rows get a subtle
+primary background plus a dot and bold message, seen rows are muted, detail is 3-line clamped, and
+timestamps expose the absolute time on hover. The panel header shows an "N unread" chip. The feed
+is fetched with `?limit=100` (the route's clamp) and the badge is honest to that cap: `99+` only
+past 100 real unread rows, instead of stopping at the old 30. Auto-clear-on-view and the 15s poll
+are unchanged, as is the server CTT contract (GET /api/notifications, POST .../seen); no API or
+schema change was needed.
+
+Verified in the running app with a temporary supervisor login via Playwright at 1280×800 and
+390×844: bell top-right in both, panel opens right-aligned and fits the mobile viewport, unread
+tint + dot render, badge now reads the real unread total (70 vs the old capped 30). The temporary
+user and its login/seen rows were deleted after the check. Frontend typecheck clean, renderer build
+3.39 MB (JS budget 4 MB), 132/132 tests pass. Working tree only — not committed.
+
+## [2026-10-26] Notification panel — "Clear all" button (device-scoped dismissal)
+
+**What was added.** A "Clear all" button in the bell panel header (`components/NotificationBell.tsx`),
+next to the unread chip, with an eraser icon and a tooltip stating what it actually does. Disabled
+while the mark-seen mutation is in flight; hidden entirely when the panel has no visible rows.
+
+**Semantics (deliberate).** Clearing hides the loaded rows **on this device only** — it is a client
+filter, not a server deletion. The button (a) marks any visible unread rows seen on the server
+(`POST /api/notifications/seen`, same as auto-clear-on-view, so the badge empties on every device)
+and (b) records the dismissed ids in localStorage
+(`notifications_cleared_ids`, capped at the newest 500). Rows already seen stay visible in the panel
+until cleared; rows that arrive **after** a clear still show up normally on this device. Dismissed
+ids are pruned to ids still present in the fetched feed, so the list never outlives the 100-row
+window. Server history is never deleted — no API or schema change. Alternative rejected: a
+server-side "cleared-before" watermark on the user would have hidden history across devices and
+needed a migration for zero UX gain.
+
+Verified live with a temporary supervisor login via Playwright (1280×800): panel opened with the
+button in the header, one click emptied the panel to the empty state and dropped the badge
+(`99+` → none), the dismissal survived a full page reload (100 ids persisted, panel still empty on
+reopen), and the Clear button correctly disappears from the header when no rows are visible. The
+temporary user (and its login_events/notification_seen rows) was deleted afterwards. New test file
+`components/__tests__/NotificationBell.test.tsx` — 4 tests: badge counts only unread, clear empties +
+stamps the unread ids server-side, clear survives a remount, post-clear rows show. Full frontend
+suite 136/136, `tsc --noEmit` clean, renderer rebuilt (bundle under the 4 MB budget). Working tree
+only — not committed.
+
+## [2026-10-26] Dashboard "Active Sessions" — sessions in the splicing phase were invisible
+
+**Reported.** The dashboard's Active Sessions section (cards + KPI + "View all" count) only listed
+sessions with status literally `active` (feeder-scanning phase). A session that finished feeder
+scanning and moved into the splicing phase — the flow flips it `active → active_splicing`
+(`sessions.ts` start-splice endpoint), then through `splicing_pending_qa`/`pending_qa`/
+`qa_in_review`/`qa_confirmed` — vanished from "Currently running verification sessions", although
+the server's own single-active guard treats `active_splicing` as an in-progress session and the
+`/feeder/sessions/active` board it links to shows every non-terminal status.
+
+**Fix (frontend only, no API/schema change).** New tiny helper
+`src/lib/session-status.ts`: `TERMINAL_SESSION_STATUSES = completed | cancelled | incomplete`
+(mirrors `api-server/src/lib/bomSnapshot.ts`) + `isSessionInFlight()`. `pages/dashboard.tsx` now
+filters with it, and each card's hardcoded green "active" chip was replaced by the shared
+`StatusBadge` (exported from `ActiveSessions.tsx`), so a splicing-phase card is labelled "splicing",
+pending-QA "pending qa", etc., using the same labels/colours as the Active Sessions board — the
+section's source of truth. Both dashboard variants (operator and supervisor sections) were updated;
+the `useListSessions` feed already returns all statuses, so nothing else needed to change.
+
+Deliberately NOT touched: `my-sessions.tsx` has its own buckets (it counts `qa_confirmed` as
+"done") whose semantics disagree with the board — one thing at a time; AppShell's
+`isRunningSession` is a cosmetic header pill only.
+
+Verified live: test session 1219 was flipped `active → active_splicing` directly in the DB
+(reverted afterwards — two UPDATE statements, no scans touched): the dashboard KPI counted it and
+the card rendered with a "splicing" chip and working Resume link. Temporary supervisor user used
+for the check was deleted afterwards. New unit test `lib/__tests__/session-status.test.ts` (every
+non-terminal status counts as in-flight, terminal ones don't); full frontend suite 138/138,
+`tsc` clean, renderer rebuilt. Working tree only — not committed.
+
+## [2026-10-26] Operator auto-logout vs admin dashboard — verified end to end (no code change needed)
+
+**Request.** Confirm the operator auto-logout (idle timeout) is changeable from the admin dashboard.
+
+**Architecture as found.** The admin portal's Access Control page holds three session-timeout
+fields ("end device", "store device", "admin device", seconds). Save calls
+`PATCH /api/admin/security-settings` — validated server-side to 60 s–24 h, upserted into the
+single `security_settings` row, cache invalidated, audit-logged. Every operator/QA/supervisor login,
+token refresh, and `/auth/me` response carries `idleTimeoutSec = sessionTimeout<DeviceType>Sec`
+resolved from the *requesting device's* registered `device_type` (deviceGuard match by IP); the
+client (`useIdleTimeout`) auto-logs-out after that window with no pointer/key/wheel/touch/scroll
+input — checked every 15 s and immediately on tab re-becoming visible — and revokes the refresh
+token server-side (`/auth/logout` with keepalive) before redirecting to the login page.
+
+**Live proof.** Registered a temporary `end_device` (TEMP-idle-test → 192.168.122.1, this host's
+virtual NIC) so the browser presented exactly like a shop-floor tablet. Logged into the admin
+portal API and set the end-device timeout 1800 → 60, logged in as a temp operator over that device:
+`/api/auth/me` returned `idleTimeoutSec: 60`. After 80 s of zero input the app redirected to
+/login, further calls confirmed 401 (session genuinely revoked server-side). Restored the row
+(end-device back to 1800, maintenance mode back to true—the found state), logged the admin out,
+deleted the temporary device row, temp operator and temp admin and all of their login_events.
+Everything under working tree/DB now matches the pre-check state.
+
+**Nuances worth knowing (documented, not fixed).**
+1. The setting is per device *type*: real tablets registered as `end_device` get the end-device
+   window; sessions from the server host itself (loopback → `server`, e.g. this dev machine)
+   fall back to the global access-token TTL — so testing on localhost always shows the
+   global value, not the admin-set one.
+2. `security_settings.maintenanceMode` is currently **true** in this DB (set 2026-10-19): all
+   non-admin devices get `503 maintenance_mode`. It didn't show up earlier because localhost is
+   excluded from the device check entirely. If tablets are expected to work, maintenance mode
+   must be turned off in the admin portal.
+3. An already-logged-in device adopts the new window at its next proactive token refresh —
+   no re-login required. The operator app's own tests run unchanged; no frontend/backend code
+   was touched in this check.
+
+## [2026-10-27] Auto-logout on the server host — main-app sessions now follow the admin setting
+
+**Reported ("but still I can access").** After verifying end-device auto-logout yesterday, the
+window was still NOT the admin-set value on the server's own browser: deviceGuard classifies
+loopback and this host's LAN IP (192.168.3.189, registered as a `server` device) as deviceType
+`server`, and `sessionTtlForDevice` deliberately returned `undefined` for it →
+`idleTimeoutSec` fell back to the global access-token TTL — invisible to and not changeable from
+the admin dashboard. So an operator/supervisor working on the host itself (e.g. during
+commissioning, or the office PC that is literally the server) sat outside the admin-settable
+window.
+
+**Fix (server, one function).** `routes/auth.ts sessionTtlForDevice` now resolves the end-device
+window for `server`/bootstrap-undefined devices too (store_device/admin_device mappings unchanged).
+The belt-and-braces `?? getAccessTtlSec()` fallback lines remain but are now unreachable while a
+security_settings row exists (it seeds itself on fresh installs). The admin portal is untouched —
+`admin.ts` already returned `sessionTimeoutAdminDeviceSec` for its own logins regardless of device
+type, so admin-portal idle behaviour is unchanged by this edit.
+
+**Verified live (host path).** Rebuilt bundle, restarted the systemd service (new MainPID,
+healthz 200). Temp admin set end-device timeout to 60; a temp operator logged in from
+**localhost** (the previously-ignoring path) got `idleTimeoutSec: 60` in `/auth/me`; after 80 s of
+zero input the app redirected to /login and follow-up `/auth/me` returned 401 — the session was
+revoked server-side. Settings restored (end-device 1800 as found, maintenanceMode left at the
+found state), temp admin/operator and their login_events deleted.
+
+**Tests.** New case in `__tests__/security-hardening.test.ts`: a bootstrap (server) login must
+report the settings-driven window — asserted with 777 (distinguishable from the 1800 default);
+the mock must swap the settings ROW for the request duration because login reads it twice
+(threshold + TTL). Full api-server unit suite: 518 passed / 21 skipped files
+(59 files); one earlier full-suite exit-1 on this loaded machine did NOT reproduce on re-run —
+same flake class as the 60 s-hookTimeout note in AGENTS.
+
+## 2026-10-27 — Audit-chain "break at #463" investigated: 4 anomalous rows, no tampering; verifier now walks the entire chain
+
+**Reported.** Admin Integrity page: *"Chain break detected — 2,322 audit rows verified — First break at row #463 (8/30/2026, 10:40:58 PM)"*.
+
+**Investigated row-by-row (local recompute of all 2,324 rows with the current AUDIT_HMAC_SECRET, under both wall-clock readings).** The table splits into 748 legacy rows with `chain_hash IS NULL` (pre-Module-10 writers — the verifier skips them by design) and 1,576 chained rows, of which **1,572 verify with the current secret**. Exactly **four** chained rows fail, in two independent classes:
+
+1. **#463, #464 (8/30/2026 ~22:40 IST, two `UNAUTHORIZED_ACCESS` denials on session `SMT_L3_1788109854543`, 36 ms apart)** — their stored hashes reproduce under *no* candidate: neither the current root `.env` secret nor the artifact-local `artifacts/api-server/.env` (mtime Aug 24) secret; not for any of the 1,576 stored prev-hashes or the genesis `""`; not for IST/UTC/offset/embedded-timestamp ISO variants; not with `changedBy`/`entityId` alternates. The two rows were signed with a key/content state that no longer exists anywhere on disk. Timing and shape fit **a concurrent second writer** (dev run vs systemd service, different env snapshot) during the Module-10 deploy window on Aug 30. Every row before and after them chains correctly — **not tampering**, and the chain continues through their stored bytes, so they anchor, not suspend, the rest of the chain.
+2. **#470 (8/30) and #2109 (10/22) — stale chain-head rows, benign and EXPLAINED.** Both rows' hashes equal HMAC(current secret, prev = an *earlier* row's stored hash — #462 and #2106 respectively): a writer instance whose in-memory `chainPromise` head predated newer rows (idle process between boots / second instance) then wrote exactly one row. № 2109's TRUE authorship is provable: it re-verifies perfectly against its real prev #2106 under the current secret. `created_at` wall clock is non-monotonic across ids in that window for the same reason (out-of-order writers).
+
+Also debunked along the way: the `.env` mtime is Oct 19 but `AUDIT_HMAC_SECRET` itself was **not** changed then (rows spanning Oct 19–26 verify with the current value); no triggers/UPDATE paths touch `audit_logs`; `canonicalize()` is byte-identical since the chain was introduced (git 80fa165 → HEAD).
+
+**Real defect found and fixed (server + admin UI).** `verifyAuditChain()` aborted at the FIRST mismatch — so the old page's "2,322 audit rows verified" was misleading (it had stopped verifying at row 463) and any later anomaly (like #2109) was invisible. Rewritten as a **full walk** that chains from each chained row's *stored* hash, returning `{total, chained, okCount, brokenAt (kept for compat), mismatches[]}`; `/api/admin/audit/integrity` passes it through verbatim. The Integrity page now lists **every** mismatching row with id/action/timestamp, shows honest counts ("1,575 of 1,579 chained rows verified · 748 legacy rows skipped"), and the copy explains the rotated-secret/stale-head possibilities without asserting tampering. Overview tile unchanged (still keys off `brokenAt`).
+
+**Tests.** New `__tests__/audit-chain-verify.test.ts` (3 cases: all-verify counts; edited-row-attributed-but-walk-continues; legacy-NULL skips + stale-head attribution) — fixtures craft real HMACs, and one case regresses the exact canonical key order. New IntegrityCheck page test (4 cases: mismatch list + counts, intact state, legacy payload fallback, unreachable endpoint). Full suites: api-server 521 passed / 60 files (+3), frontend 142/142 (+4), typecheck clean.
+
+**Deployed + verified live.** Bundle rebuilt, service restarted (new MainPID, healthz 200). Live `/api/admin/audit/integrity` reports `okCount 1573/1577, mismatches [463, 464, 470, 2109]` and the new Integrity page renders the four-row list with correct counts (verified via temp admin UI login; temp user + login_events deleted — their chained audit rows stay, as any deleted user's historic events do).
+
+**Consciously NOT done:** no re-anchoring / rehashing of the four rows (a tool that re-signs the tamper-evidence chain was deliberately pruned before — decision 2202-area). #463/#464's signing key is unknowable from stored data; if the true margin ever matters (formal audit), the acceptable answer is documented re-anchoring with client sign-off, not silent rehash.
+
+## 2026-10-27 — BOM duplication option (BOM Manager list) [VERIFIED]
+- User ask: duplicate a BOM in the BOM section so the copy can be edited independently.
+- Observation: `POST /api/boms/:id/revisions` (bom-comprehensive.ts) already creates an independent copy (new row in the `parentBomId`/`isLatest` lineage, active items copied verbatim, unique revision label within lineage). The detail page's "New Revision" button exposes it — but only there; the BOM Manager list had no duplicate action.
+- Change (frontend only, zero server changes):
+  - `BomCard.tsx`: new optional `onDuplicate` prop + "Duplicate revision" menu item (Copy icon, after Re-import).
+  - `bom-manager.tsx`: duplicate dialog state/handlers, `POST /api/boms/:id/revisions` with `sourceBomId` = the card's BOM (copies THAT revision's items), label+notes fields (`#duplicate-revision-label`, `#duplicate-revision-notes`), empty-label blocked client-side; success → toast, refetch, navigate to `/bom/{newId}?mode=edit` so the user lands in the editable copy. Requires supervisor (existing `PAGE_ACCESS.bomManager` gate, unchanged).
+- Tests: `bom-manager-duplicate.test.tsx` (+2): dialog opens via Radix pointerDown, POST payload asserted (`revisionLabel`, `sourceBomId: 17`), navigation `/bom/99?mode=edit`; empty label sends no request. Note: `fetchMock.mockClear()` between tests (call-history bleed).
+- Gates: typecheck clean; FE suite 144/144; renderer rebuilt. No server edits.
+- Live verification (temp supervisor TEMP-SUP-*, deleted after): `/bom` card menu shows "Duplicate revision"; dialog opens with label/notes/Cancel; Cancelled WITHOUT submitting — a real submit flips `isLatest` across the lineage and would create a BOM copy in the live DB, so only the pre-flight path was exercised live (POST path covered by unit tests with mocked fetch). Detail page `/bom/3` shows "New Revision" in view mode (it was already outside the edit-mode gate).
+- Endpoint choice note: the revisions endpoint has no `requireStepUp` (unlike bom.ts write routes); reusing it as-is keeps duplication friction-free and its existing lineage/label validation intact.
+
+## 2026-10-27 — BOM duplication REWORKED to standalone BOM [VERIFIED]
+- User correction: duplication must create a totally SEPARATE BOM, not a revision of the source. The previous round reused `POST /boms/:id/revisions`, which puts the copy inside the source's `parent_bom_id` lineage — wrong semantics.
+- Server (small addition, `bom-comprehensive.ts`): `POST /boms/:id/duplicate` — loads the source, inserts a standalone root (`parentBomId: null`, `isLatest: true`, `revisionLabel/Notes: null`, `revisionNumber: 1`, `status: 'active'` even when the source is locked/held; header fields version/product/customer/cavityCount/lineId/machineId copied), copies active items verbatim, `auditLog BOM_DUPLICATED` (added to the audit event union), `invalidateBomCache()`. Name defaults to `"<source> (Copy)"` when body.name is empty; description falls back to the source's. No step-up required (creates data; touches nothing existing). 404 unknown BOM, 400 non-numeric id.
+- Frontend (`bom-manager.tsx`, `BomCard.tsx`): menu item renamed "Duplicate BOM"; dialog now has **New BOM name** (prefilled `<name> (Copy)`) + Description (prefilled from source) instead of revision label/notes; POSTs to `/api/boms/:id/duplicate`; navigates to the new copy in edit mode. Detail page's "New Revision" button untouched (genuinely a revision).
+- Audit union: `BOM_DUPLICATED` string added (`auditLogger.ts`); served live shows `action=BOM_DUPLICATED, detail=BOM #2 "IMCR" duplicated as standalone BOM #46 ...`.
+- Tests: new backend `bom-duplicate.test.ts` (3: root-fields copied+items&_oldId stripped+no update+audit BOM_DUPLICATED; 404; 400) — backend 524 passed / 60→? files (suite count rose with the new file); FE `bom-manager-duplicate.test.tsx` rewritten (2: POST `/duplicate` payload has NO `sourceBomId`, navigation, prefill; empty name sends nothing) — 144/144; typecheck clean; server + renderer rebuilt, service restarted (new PID).
+- Live E2E (temp supervisor, deleted after): created a real duplicate ("Z_TEMP-DUP-COPY" of IMCR #2) — landed `/bom/46?mode=edit`; DB row verified `parent_bom_id NULL, is_latest t, revision_label NULL, revision_number 1, status active`, 1 item copied matching source; then hard-deleted the copy+items (rows only — the `BOM_DUPLICATED` audit row stays, consistent with the append-only chain precedent).
+
+## 2026-10-27 — Duplicate dialog now carries the FULL BOM edit field set [VERIFIED]
+- User ask: the duplicate dialog must expose every field the BOM edit/import form has — BOM Name*, Version*, Product, Customer, Cavity Count*, Line Number ("— not assigned —"), Machine ("Pick a line first"), Description.
+- Server (`bom-comprehensive.ts` duplicate route): accepts overrides for version/product/customer/cavityCount/lineId/machineId; any blank/absent field falls back to the source's value (straight "duplicate as-is" still works via the same endpoint). cavityCount must be integer >= 1 → 400 otherwise. Line/machine pairing reuses `validateLineMachine` — now **exported** from bom.ts (single source of truth shared with POST /bom and POST /sessions) — machine not on the chosen line's roster → 409 exactly like create; tags overridden only when the caller actually sent one, otherwise source tags carry over.
+- Frontend (`bom-manager.tsx`): dialog rebuilt to the import wizard's field conventions (same placeholders "e.g., v1.0", "Product name (optional)", "— not assigned —", "Pick a line first"; changing the line clears the machine). Line roster fetched once from `/api/lines` when the dialog first opens. Dialog validates name/version/cavity client-side; payload always includes lineId/machineId ("" = unassigned).
+- Tests: backend `bom-duplicate.test.ts` extended to 6 (header overrides + source-tag passthrough; cavity 0→400 with no write; valid pairing via shared helper 201; machine on another line 409; plus the original root/404/400 tests). Backend suite 527 passed. FE `bom-manager-duplicate.test.tsx`: full-field prefill + payload asserts (name/version/product/customer/cavityCount/lineId/machineId/description, no sourceBomId), empty-name still sends nothing — 144/144. Typecheck clean.
+- Live E2E (temp supervisor, deleted after): duplicated IMCR with all fields overridden (Z_TEMP-FULLCOPY, v9.9, Prod X, Cust Y, cavity 4, Line - 01 + YSM-20R) — landed `/bom/48?mode=edit`; row verified with every overridden value + `parent_bom_id NULL, is_latest t, revision_label NULL, revision_number 1, status active`; copy+items hard-deleted after (audit row stays, chain precedent). Server rebuilt, service restarted (PID 510459; `systemctl start` still logs a dbus "Connection timed out" but the start succeeds — same quirk as the earlier rounds).
+
+## 2026-10-27 — Session wrap-up: all work complete, debris cleared [VERIFIED]
+- Delivered this session (all live-verified, all logged above): notification bell Clear all; dashboard Active Sessions in-flight filter; operator auto-logout server-host fix (sessionTtlForDevice); audit chain investigation (4 anomalous rows classified, honest full-walk verifier report); BOM duplication as a STANDALONE BOM via new POST /boms/:id/duplicate (own lineage root, items copied, BOM_DUPLICATED audit event) with the full import-wizard field set in the list dialog (name/version/product/customer/cavity/line/machine/description, wizard conventions, shared validateLineMachine pairing rule).
+- Gates at close: typecheck clean; backend 527 passed / 1047 total; frontend 144/144; server + renderer bundles rebuilt and running (PID 510459, healthz 200); endpoint smoke SMOKE_OK (255 routes, no 5xx).
+- Cleanup state: zero temp users, zero login_events for temp users, zero test BOM copies (audit rows intentionally stay — append-only chain); /tmp/opencode empty; .playwright-mcp emptied (140+ stale console/snapshot/screenshot files from Oct 22–23 rounds removed); repo root has no stray screenshots.
+
+## 2026-10-27 — BOM detail page: Sr-No ordering + full content visibility [VERIFIED]
+- User report on /bom/47?mode=view (their duplicate "Sampl (Copy)", 10 items): content areas incomplete and component rows not ordered by Sr No.
+- Investigation: data and endpoints were always returning full rows; rendering verified fine at :5173 and :3000. Real issues found: (1) GET /api/bom-items returns rows in insertion order — displayed as 1,13,14,2 … instead of Sr-No order (sr_no is free text; lexicographic DB sort would be wrong anyway); (2) DESC and Remarks cells were `max-w-xs truncate` — long values silently clipped; (3) view-mode header chips showed only Version/Product/Customer — Cavity/Line/Machine were invisible though the fields exist.
+- Fixes (bom-detail-v2.tsx, frontend only): filteredItems now sorts numeric-aware by Sr No (parseFloat; non-numeric falls in after numbered ones, then feeder #, stable) in BOTH view and edit modes; DESC/Remarks cells now `whitespace-normal break-words` (no clipping); header chip row extended with Cavity Count, Line (name resolved via /api/lines), Machine (roster-resolved) chips.
+- Note: BOM 47's Sr No values include TWO rows with Sr No "2" (user's own data; import doesn't dedupe) — sort keeps them adjacent.
+- Gates: typecheck clean; FE 144/144; production bundle rebuilt (dist 03:58) + Vite dev serves the fix immediately. Verified live at :5173/bom/47?mode=view: chips Version/Product/Customer/Cavity/Line/Machine all present, Sr cells 1,2,2,3,13,14,15,16,17,18, DESC unclipped. Temp supervisor deleted after verification; screenshots/console logs removed.
+
+## 2026-10-27 — CSV import: auto-assign Sr No when the file has none [VERIFIED]
+- User ask: import a CSV without an Sr No column and get sequential Sr Nos automatically.
+- Findings: the wizard (POST /bom/:id/import via assignSrNo) and re-import dialog already auto-assign and support opt-in renumber; POST /bom-items (manual add) already assigns max+1. The ONLY hole was the BOM detail page's own edit-mode "Import CSV" (bom-detail-v2 handleFileUpload): it hardcoded `srNo: undefined` for every row AND never read an Sr column even when the file had one — Sr values in such CSVs were silently discarded and the server re-sequenced.
+- Fix (bom-detail-v2.tsx): add srNo column aliases ("srno", "sr no", "sr", "s/no", "sl", "slno", "serial no", "serial" — normalised lowercase-alphanumeric; "#" deliberately omitted because normalising yields an empty string which `includes("")` would match ANY header); pass the CSV's Sr value when present, undefined when the column is absent/blank — the server then assigns the next sequence number (max numeric + 1), so a Sr-less CSV numbers 1..N in file order.
+- Also verified during the fixing round: the /bom/:id route ignores `?mode=` on reload (bom 49 landed in view mode; the Edit toggle clicked to reach edit). Left as-is (mode param from in-app navigation works — out of scope).
+- Live E2E (temp supervisor, throwaway BOM, deleted after): CSV with NO Sr column → rows got Sr 1, 2, 3 in file order; CSV WITH Sr column (11, 12) → values respected; table sorted 1,2,3,11,12 by the existing Sr ordering. Typecheck clean, FE 144/144, production bundle rebuilt.
+
+## 2026-10-27 — Session close (post Sr-No round) [VERIFIED]
+- All work complete and verified: API healthy at :3000 (200), dev UI serving; backend 527 tests, frontend 144/144, typecheck clean; smoke clean.
+- Cleanup: zero temp users, zero test BOMs, no stray screenshots/tmp/.playwright-mcp files.
+- Everything uncommitted in the working tree per user instruction; commit only on request.
+
+## 2026-10-27 — BOM table: all component columns visible, Values everywhere, bulk edit [VERIFIED]
+- User ask: every component field (SR NO, Feeder, UCAL Internal PN, Required Qty, Ref Location, Description, Values, Package, Make 1–8, MPN 1–8, Remarks) visible as table columns in the BOM section, present in the component edit window, plus a bulk edit option.
+- Table (bom-detail-v2): collapsed "Make 1 / MPN" + "Alternates (MPN 2-8)" columns replaced by 26 individual columns (incl. new Values; PKG now canonical packageDescription first, UCAL canonical internalPartNumber first). Empty-state colSpan 11/13 → 26/27 (edit). Horizontal scroll + sticky SR/Feeder kept.
+- Values plumbing: edit dialog gained an edit-values field; Add dialog/state/payload gained values; detail CSV import reads a Values column (aliases "values"/"value", normalizeHeader-stripped); server PATCH /bom-items/:id + POST /bom-items now accept and store `values` (schema column existed all along; wizard import path already mapped it via buildHeaderIndex).
+- Bulk edit: "Edit Selected" button in the selection bar next to Delete Selected; dialog lists all 23 text/number fields ("blank = unchanged"); apply PATCHes each selected id in parallel (same allSettled pattern as bulk delete), skips missing keys (PATCH treats undefined as "don't touch"), mixed success/failure toasts, selection cleared, data refetched; dialog pauses the 12 s polling like other dialogs.
+- Live E2E (temp supervisor + throwaway BOM Z_TEMP-BULKEDIT, deleted after): CSV with the full 14-column header imported into all 24 columns incl. Values; edit dialog shows Values prefilled ("10k Ohm"); bulk edit over 3 selected items set Make 1 → "BULKMAKE", Values → "BV9" (DB-verified) while blank fields stayed unchanged; dialog closes and selection clears.
+- Gates: typecheck clean (fe + api), FE 144/144, backend 527 passed (520 integration skips as usual), server+renderer bundles rebuilt, API healthz 200 after restart. Cleanup: 0 temp users / test BOMs / files / screenshots.

@@ -12,7 +12,6 @@ import type { ReactNode } from "react";
 import { AppLogo } from "@/components/AppLogo";
 import { appConfig } from "@/lib/appConfig";
 import { LicenseBadge } from "@/licensing/LicenseBadge";
-import { NotificationBell } from "@/components/NotificationBell";
 
 interface NavItem {
   href: string;
@@ -185,7 +184,7 @@ export function Layout({ children }: { children: ReactNode }) {
         )}>
           <div className={cn("flex items-center gap-2 flex-1 min-w-0", collapsed && "md:hidden")}>
             <AppLogo className="h-10 w-10 flex-shrink-0" />
-            <span className="font-mono font-bold tracking-tight text-sm text-sidebar-primary hidden sm:inline truncate">
+            <span className="font-sans font-semibold tracking-tight text-sm text-sidebar-accent-foreground hidden sm:inline truncate">
               {appConfig.systemTitle}
             </span>
           </div>
@@ -197,12 +196,11 @@ export function Layout({ children }: { children: ReactNode }) {
           >
             <X className="w-4 h-4" />
           </Button>
-          {/* Desktop controls: notifications, theme, minimize (icon-rail), hide */}
+          {/* Desktop controls: theme, minimize (icon-rail), hide. The
+              notification bell that used to live here is now in the AppShell
+              top bar — see AppShell.tsx. */}
           <div className="hidden md:flex items-center gap-1">
             {!collapsed && userHasAnyRole(user, ["operator"]) && <FloorModeButton />}
-            {!collapsed && (
-              <NotificationBell align="left" className="text-sidebar-foreground" />
-            )}
             {!collapsed && (
               <Button
                 variant="ghost"
@@ -352,7 +350,7 @@ export function Layout({ children }: { children: ReactNode }) {
             </div>
           </div>
           <div className="flex items-center gap-1">
-            <NotificationBell />
+            {/* Bell lives in the AppShell top bar on every breakpoint now. */}
             <Button
               variant="ghost"
               size="icon"

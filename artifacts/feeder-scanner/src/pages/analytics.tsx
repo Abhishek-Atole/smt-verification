@@ -1,13 +1,27 @@
-
-import { useGetAnalyticsOverview, getGetAnalyticsOverviewQueryKey, useGetAnalyticsPareto, getGetAnalyticsParetoQueryKey, useGetAnalyticsTrends, getGetAnalyticsTrendsQueryKey } from "@workspace/api-client-react";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { useState, type ReactNode } from "react";
+import {
+  useGetAnalyticsOverview,
+  getGetAnalyticsOverviewQueryKey,
+  useGetAnalyticsPareto,
+  getGetAnalyticsParetoQueryKey,
+  useGetAnalyticsTrends,
+  getGetAnalyticsTrendsQueryKey,
+} from "@workspace/api-client-react";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, LineChart, Line, ComposedChart } from "recharts";
+import {
+  Bar,
+  CartesianGrid,
+  ComposedChart,
+  Legend,
+  Line,
+  LineChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
 import { Loader2 } from "lucide-react";
-import { useState } from "react";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { AppLogo } from "@/components/AppLogo";
-import { appConfig } from "@/lib/appConfig";
 
 export default function Analytics() {
   const [sessionId, setSessionId] = useState<string>("all");
@@ -26,132 +40,263 @@ export default function Analytics() {
   });
 
   if (loadingOverview || loadingPareto || loadingTrends) {
-    return <div className="flex-1 flex items-center justify-center"><Loader2 className="w-8 h-8 animate-spin" /></div>;
+    return <div className="flex-1 flex items-center justify-center"><Loader2 className="w-8 h-8 animate-spin text-muted-foreground" /></div>;
   }
 
+  const paretoItems = pareto?.items ?? [];
+  const totalRejects = paretoItems.reduce((sum, item) => sum + (item.rejectCount || 0), 0);
+  const paretoChartData = paretoItems.map((item) => ({
+    ...item,
+    sharePercent: totalRejects > 0 ? ((item.rejectCount || 0) / totalRejects) * 100 : 0,
+  }));
+
   return (
-    <div className="p-6 w-full space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
-      <div className="flex justify-between items-center">
-        <div className="flex items-center gap-4">
-          <AppLogo className="h-14" />
+    <div className="mx-auto w-full max-w-[1440px] space-y-5 p-4 sm:p-6 lg:p-8">
+      <header>
+        <h1 className="text-2xl font-semibold tracking-tight text-foreground">Analytics</h1>
+        <p className="mt-0.5 text-[13px] text-muted-foreground">Verification performance across sessions</p>
+      </header>
+
+      <section className="flex flex-wrap gap-5" aria-label="Summary">
+        <MetricCard label="Total sessions" value={overview?.totalSessions} />
+        <MetricCard label="Active sessions" value={overview?.activeSessions} />
+        <MetricCard label="Total scans" value={overview?.totalScans} />
+        <MetricCard
+          label="Overall OK rate"
+          value={`${overview?.overallOkRate?.toFixed(1) || 0}%`}
+          tone="success"
+        />
+        <MetricCard
+          label="Avg duration (min)"
+          value={overview?.avgDurationMinutes?.toFixed(1) || "-"}
+        />
+      </section>
+
+      <section className="overflow-hidden rounded-xl border border-border bg-card" aria-labelledby="pareto-heading">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-4">
           <div>
-            <h1 className="text-3xl font-black tracking-tight">{appConfig.systemTitle}</h1>
-            <p className="text-sm text-muted-foreground font-medium">Analytics Dashboard</p>
+            <h2 id="pareto-heading" className="text-lg font-semibold text-foreground">
+              Pareto rejection analysis
+            </h2>
+            <p className="mt-0.5 text-[13px] text-muted-foreground">
+              Share of all rejects by feeder, with the running total
+            </p>
+          </div>
+          <div>
+            <label htmlFor="pareto-scope" className="sr-only">Session scope</label>
+            <Select value={sessionId} onValueChange={setSessionId}>
+              <SelectTrigger id="pareto-scope" aria-label="Session scope" className="h-9 w-[180px]">
+                <SelectValue placeholder="All Sessions" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All Sessions</SelectItem>
+              </SelectContent>
+            </Select>
           </div>
         </div>
-      </div>
 
-      <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-5 gap-4">
-        <MetricCard title="Total Sessions" value={overview?.totalSessions} />
-        <MetricCard title="Active Sessions" value={overview?.activeSessions} />
-        <MetricCard title="Total Scans" value={overview?.totalScans} />
-        <MetricCard title="Overall OK Rate" value={`${overview?.overallOkRate?.toFixed(1) || 0}%`} />
-        <MetricCard title="Avg Duration (min)" value={overview?.avgDurationMinutes?.toFixed(1) || "-"} />
-      </div>
-
-      <Card>
-        <CardHeader className="flex flex-row items-center justify-between pb-2">
-          <CardTitle>Pareto Rejection Analysis</CardTitle>
-          <Select value={sessionId} onValueChange={setSessionId}>
-            <SelectTrigger className="w-[180px]">
-              <SelectValue placeholder="All Sessions" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">All Sessions</SelectItem>
-              {/* Optional: Add dynamic session list here if available */}
-            </SelectContent>
-          </Select>
-        </CardHeader>
-        <CardContent className="pt-4">
-          <div className="h-[400px] w-full">
-            {pareto?.items && pareto.items.length > 0 ? (
+        <div className="p-5">
+          {paretoItems.length > 0 ? (
+            <div className="h-[300px] w-full">
               <ResponsiveContainer width="100%" height="100%">
-                <ComposedChart data={pareto.items} margin={{ top: 20, right: 20, bottom: 20, left: 20 }}>
+                <ComposedChart data={paretoChartData} margin={{ top: 8, right: 16, bottom: 8, left: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
-                  <XAxis dataKey="feederNumber" stroke="hsl(var(--muted-foreground))" fontSize={12} tickLine={false} axisLine={false} />
-                  <YAxis yAxisId="left" stroke="hsl(var(--muted-foreground))" fontSize={12} tickLine={false} axisLine={false} />
-                  <YAxis yAxisId="right" orientation="right" domain={[0, 100]} stroke="hsl(var(--muted-foreground))" fontSize={12} tickLine={false} axisLine={false} />
-                  <Tooltip 
-                    contentStyle={{ backgroundColor: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: '8px' }}
+                  <XAxis
+                    dataKey="feederNumber"
+                    stroke="hsl(var(--muted-foreground))"
+                    fontSize={12}
+                    tickLine={false}
+                    axisLine={false}
                   />
-                  <Legend />
-                  <Bar yAxisId="left" dataKey="rejectCount" name="Reject Count" fill="hsl(var(--destructive))" radius={[4, 4, 0, 0]} />
-                  <Line yAxisId="right" type="monotone" dataKey="cumulativePercent" name="Cumulative %" stroke="hsl(var(--primary))" strokeWidth={2} dot={{ r: 4 }} />
+                  <YAxis
+                    domain={[0, 100]}
+                    width={44}
+                    stroke="hsl(var(--muted-foreground))"
+                    fontSize={12}
+                    tickLine={false}
+                    axisLine={false}
+                    tickFormatter={(value) => `${value}%`}
+                  />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: "hsl(var(--card))",
+                      border: "1px solid hsl(var(--border))",
+                      borderRadius: "8px",
+                    }}
+                  />
+                  <Legend
+                    verticalAlign="top"
+                    align="left"
+                    wrapperStyle={{ paddingBottom: 12, fontSize: 12 }}
+                  />
+                  <Bar
+                    dataKey="sharePercent"
+                    name="Share of rejects"
+                    fill="hsl(var(--chart-1))"
+                    radius={[4, 4, 0, 0]}
+                  />
+                  <Line
+                    type="monotone"
+                    dataKey="cumulativePercent"
+                    name="Cumulative %"
+                    stroke="hsl(var(--chart-2))"
+                    strokeWidth={2}
+                    dot={{ r: 3 }}
+                  />
                 </ComposedChart>
               </ResponsiveContainer>
-            ) : (
-              <div className="h-full flex items-center justify-center text-muted-foreground">No rejection data available</div>
-            )}
-          </div>
+            </div>
+          ) : (
+            <div className="flex h-[260px] items-center justify-center text-sm text-muted-foreground">
+              No rejection data available
+            </div>
+          )}
+        </div>
 
-          {pareto?.items && pareto.items.length > 0 && (
-            <div className="mt-8 border rounded-md">
+        {paretoItems.length > 0 && (
+          <div className="border-t border-border">
+            <div className="hidden md:block">
               <Table>
                 <TableHeader>
                   <TableRow>
                     <TableHead>Feeder #</TableHead>
                     <TableHead>Part #</TableHead>
                     <TableHead>Description</TableHead>
-                    <TableHead className="text-right">Reject Count</TableHead>
+                    <TableHead className="text-right">Reject count</TableHead>
                     <TableHead className="text-right">Cumulative %</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {pareto.items.map((item, i) => (
+                  {paretoItems.map((item, i) => (
                     <TableRow key={i}>
-                      <TableCell className="font-mono font-medium">{item.feederNumber}</TableCell>
+                      <TableCell className="font-mono font-semibold">{item.feederNumber}</TableCell>
                       <TableCell className="text-muted-foreground">{item.partNumber || "-"}</TableCell>
                       <TableCell className="text-muted-foreground">{item.description || "-"}</TableCell>
-                      <TableCell className="text-right font-medium text-destructive">{item.rejectCount}</TableCell>
+                      <TableCell className="text-right font-medium">{item.rejectCount}</TableCell>
                       <TableCell className="text-right">{item.cumulativePercent.toFixed(1)}%</TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
               </Table>
             </div>
-          )}
-        </CardContent>
-      </Card>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Scan Trends (Last 30 Days)</CardTitle>
-        </CardHeader>
-        <CardContent>
+            <div className="md:hidden">
+              {paretoItems.map((item, i) => (
+                <div key={i} className="space-y-2 border-b border-border p-4 last:border-b-0">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+                        Feeder #
+                      </div>
+                      <div className="mt-0.5 font-mono font-semibold">{item.feederNumber}</div>
+                    </div>
+                    <div className="text-right">
+                      <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+                        Reject count
+                      </div>
+                      <div className="mt-0.5 text-sm font-medium">{item.rejectCount}</div>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 text-sm">
+                    <div>
+                      <span className="text-muted-foreground">Part #:</span> {item.partNumber || "-"}
+                    </div>
+                    <div className="text-right">
+                      <span className="text-muted-foreground">Cumulative:</span>{" "}
+                      {item.cumulativePercent.toFixed(1)}%
+                    </div>
+                    <div className="col-span-2">
+                      <span className="text-muted-foreground">Description:</span>{" "}
+                      {item.description || "-"}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </section>
+
+      <section className="overflow-hidden rounded-xl border border-border bg-card" aria-labelledby="trends-heading">
+        <div className="border-b border-border px-5 py-4">
+          <h2 id="trends-heading" className="text-lg font-semibold text-foreground">Scan trends</h2>
+          <p className="mt-0.5 text-[13px] text-muted-foreground">Last 30 days</p>
+        </div>
+        <div className="p-5">
           <div className="h-[300px] w-full">
             {trends && trends.length > 0 ? (
               <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={trends} margin={{ top: 20, right: 20, bottom: 20, left: 20 }}>
+                <LineChart data={trends} margin={{ top: 8, right: 16, bottom: 8, left: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
-                  <XAxis dataKey="date" stroke="hsl(var(--muted-foreground))" fontSize={12} tickLine={false} axisLine={false} />
-                  <YAxis stroke="hsl(var(--muted-foreground))" fontSize={12} tickLine={false} axisLine={false} />
-                  <Tooltip 
-                    contentStyle={{ backgroundColor: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: '8px' }}
+                  <XAxis
+                    dataKey="date"
+                    stroke="hsl(var(--muted-foreground))"
+                    fontSize={12}
+                    tickLine={false}
+                    axisLine={false}
                   />
-                  <Legend />
-                  <Line type="monotone" dataKey="okCount" name="OK Scans" stroke="hsl(var(--success))" strokeWidth={2} dot={false} />
-                  <Line type="monotone" dataKey="rejectCount" name="Reject Scans" stroke="hsl(var(--destructive))" strokeWidth={2} dot={false} />
+                  <YAxis
+                    width={44}
+                    stroke="hsl(var(--muted-foreground))"
+                    fontSize={12}
+                    tickLine={false}
+                    axisLine={false}
+                  />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: "hsl(var(--card))",
+                      border: "1px solid hsl(var(--border))",
+                      borderRadius: "8px",
+                    }}
+                  />
+                  <Legend
+                    verticalAlign="top"
+                    align="left"
+                    wrapperStyle={{ paddingBottom: 12, fontSize: 12 }}
+                  />
+                  <Line
+                    type="monotone"
+                    dataKey="okCount"
+                    name="OK scans"
+                    stroke="hsl(var(--success))"
+                    strokeWidth={2}
+                    dot={false}
+                  />
+                  <Line
+                    type="monotone"
+                    dataKey="rejectCount"
+                    name="Reject scans"
+                    stroke="hsl(var(--destructive))"
+                    strokeWidth={2}
+                    dot={false}
+                  />
                 </LineChart>
               </ResponsiveContainer>
             ) : (
-              <div className="h-full flex items-center justify-center text-muted-foreground">No trend data available</div>
+              <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
+                No trend data available
+              </div>
             )}
           </div>
-        </CardContent>
-      </Card>
+        </div>
+      </section>
     </div>
   );
 }
 
-function MetricCard({ title, value }: { title: string; value: React.ReactNode }) {
+function MetricCard({ label, value, tone }: { label: string; value: ReactNode; tone?: "success" }) {
   return (
-    <Card>
-      <CardHeader className="pb-2">
-        <CardTitle className="text-sm font-medium text-muted-foreground">{title}</CardTitle>
-      </CardHeader>
-      <CardContent>
-        <div className="text-2xl font-bold">{value !== undefined ? value : "-"}</div>
-      </CardContent>
-    </Card>
+    <div className="min-w-0 flex-1 basis-[210px] rounded-xl border border-border bg-card px-6 py-5">
+      <div className="text-xs font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+        {label}
+      </div>
+      <div
+        className={`mt-2 font-mono text-[32px] font-medium leading-none tracking-tight ${
+          tone === "success" ? "text-success" : "text-foreground"
+        }`}
+      >
+        {value !== undefined ? value : "-"}
+      </div>
+    </div>
   );
 }

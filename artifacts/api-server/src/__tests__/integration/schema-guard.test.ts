@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { beforeAll, describe, expect, test } from "vitest";
 import { sql } from "drizzle-orm";
 
 // Phase 1.4 release hazard — this build must refuse to start against a database that predates it.
@@ -51,55 +51,50 @@ describe.runIf(runIntegration)("booting against a database that predates this bu
     ));
   });
 
-  afterAll(async () => {
-    if (!db) return;
-    // Restore the columns this suite drops, so a leftover scratch DB is still usable.
-    await db.execute(sql`
-      ALTER TABLE "sessions"
-        ADD COLUMN IF NOT EXISTS "auto_submitted_at" timestamp,
-        ADD COLUMN IF NOT EXISTS "auto_submitted_missing_count" integer
-    `);
-  });
-
   test("the migrated schema passes", async () => {
     await expect(assertRequiredSchema()).resolves.toBeUndefined();
   });
 
-  test("dropping the columns makes startup refuse, naming them and the migration", async () => {
-    // The old shape, produced deterministically rather than by restoring a dump.
-    await db.execute(sql`
-      ALTER TABLE "sessions"
-        DROP COLUMN IF EXISTS "auto_submitted_at",
-        DROP COLUMN IF EXISTS "auto_submitted_missing_count"
-    `);
+  test("dropping them in a transaction refuses startup, and restoring lets it start", async () => {
+    // WHY A TRANSACTION. The first version committed the DROP, then restored it seconds later.
+    // Every other integration file runs in parallel against the same scratch database, so
+    // `notify-session-operators` intermittently inserted into a table that genuinely lacked
+    // `auto_submitted_at` — a test-harness race, not a product failure. Keeping the DDL
+    // uncommitted and running the guard on the SAME connection means no other suite ever sees
+    // the old shape, and the rollback restores it even when an assertion fails.
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`
+        ALTER TABLE "sessions"
+          DROP COLUMN IF EXISTS "auto_submitted_at",
+          DROP COLUMN IF EXISTS "auto_submitted_missing_count"
+      `);
 
-    let caught: unknown;
-    try {
-      await assertRequiredSchema();
-    } catch (err) {
-      caught = err;
-    }
+      let caught: unknown;
+      try {
+        await assertRequiredSchema(tx);
+      } catch (err) {
+        caught = err;
+      }
 
-    expect(caught).toBeInstanceOf(SchemaNotReadyError);
-    const message = (caught as Error).message;
+      expect(caught).toBeInstanceOf(SchemaNotReadyError);
+      const message = (caught as Error).message;
 
-    // Loud, and specific: what is missing, that it must be applied BEFORE the build, and how.
-    expect(message).toContain("Refusing to start");
-    expect(message).toContain("sessions.auto_submitted_at");
-    expect(message).toContain("sessions.auto_submitted_missing_count");
-    expect(message).toContain("BEFORE this build starts");
-    expect(message).toContain("add-auto-submit-columns.ts");
+      // Loud, and specific: what is missing, that it must be applied BEFORE the build, and how.
+      expect(message).toContain("Refusing to start");
+      expect(message).toContain("sessions.auto_submitted_at");
+      expect(message).toContain("sessions.auto_submitted_missing_count");
+      expect(message).toContain("BEFORE this build starts");
+      expect(message).toContain("add-auto-submit-columns.ts");
 
-    // And in a form a caller can act on rather than re-parse.
-    expect((caught as InstanceType<typeof SchemaNotReadyError>).missing).toHaveLength(2);
-  });
+      // And in a form a caller can act on rather than re-parse.
+      expect((caught as InstanceType<typeof SchemaNotReadyError>).missing).toHaveLength(2);
 
-  test("restoring the columns lets it start again", async () => {
-    await db.execute(sql`
-      ALTER TABLE "sessions"
-        ADD COLUMN IF NOT EXISTS "auto_submitted_at" timestamp,
-        ADD COLUMN IF NOT EXISTS "auto_submitted_missing_count" integer
-    `);
-    await expect(assertRequiredSchema()).resolves.toBeUndefined();
+      await tx.execute(sql`
+        ALTER TABLE "sessions"
+          ADD COLUMN IF NOT EXISTS "auto_submitted_at" timestamp,
+          ADD COLUMN IF NOT EXISTS "auto_submitted_missing_count" integer
+      `);
+      await expect(assertRequiredSchema(tx)).resolves.toBeUndefined();
+    });
   });
 });

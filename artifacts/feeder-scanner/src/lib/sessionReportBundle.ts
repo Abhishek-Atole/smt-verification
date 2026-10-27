@@ -3,9 +3,8 @@
 // One ticked session downloads its PDF directly. Several are packed into a
 // single ZIP so the operator gets one file instead of N loose ones in
 // Downloads — which matters here because the client PC opens the app on a
-// plain-HTTP LAN address, where the File System Access API (and with it the
-// admin-configured report folder) is unavailable, so every save falls back to
-// a browser download.
+// plain-HTTP LAN address, where the File System Access API is unavailable, so
+// every save is a plain browser download anyway.
 //
 // Why the ZIP is written by hand instead of with jszip: the client update
 // script overlays tracked source onto the node_modules already on the machine
@@ -19,7 +18,7 @@
 
 import { format } from "date-fns";
 import { logger } from "@/lib/logger";
-import { saveReportFile } from "@/lib/reportFolder";
+import { saveReportFile } from "@/lib/download";
 
 /** Mirrors the server's report route cap so a select-all can't wedge the API. */
 export const MAX_BUNDLE_SESSIONS = 50;

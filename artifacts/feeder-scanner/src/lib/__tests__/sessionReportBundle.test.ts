@@ -11,9 +11,9 @@ import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-vi.mock("@/lib/reportFolder", () => ({ saveReportFile: vi.fn(async () => "download") }));
+vi.mock("@/lib/download", () => ({ saveReportFile: vi.fn() }));
 
-import { saveReportFile } from "@/lib/reportFolder";
+import { saveReportFile } from "@/lib/download";
 import { buildZipStore, downloadSessionReports, MAX_BUNDLE_SESSIONS } from "../sessionReportBundle";
 
 const saveMock = vi.mocked(saveReportFile);

@@ -63,8 +63,8 @@ export function AlternateSelector({
                 disabled={isLoading}
                 className={`w-full text-left p-3 rounded-sm border-2 transition-colors ${
                   selectedId === option.id
-                    ? "border-green-500 bg-green-50 dark:bg-green-950/20"
-                    : "border-border hover:border-green-500/50 bg-secondary/30 hover:bg-secondary/50"
+                    ? "border-success bg-success/10"
+                    : "border-border hover:border-success/50 bg-secondary/30 hover:bg-secondary/50"
                 } disabled:opacity-50 disabled:cursor-not-allowed`}
               >
                 <div className="flex items-start justify-between gap-2">
@@ -72,7 +72,7 @@ export function AlternateSelector({
                     <div className="font-bold font-mono text-sm flex items-center gap-2">
                       {option.partNumber}
                       {selectedId === option.id && (
-                        <CheckCircle2 className="w-4 h-4 text-green-600" />
+                        <CheckCircle2 className="w-4 h-4 text-success" />
                       )}
                     </div>
                     {option.mpn && (
@@ -97,7 +97,7 @@ export function AlternateSelector({
       {/* Alternate Components */}
       {alternateOptions.length > 0 && (
         <div className="space-y-2">
-          <p className="text-xs font-bold text-orange-600 dark:text-orange-400 uppercase font-mono flex items-center gap-2">
+          <p className="text-xs font-bold text-[#B8860B] dark:text-[#F1B25B] uppercase font-mono flex items-center gap-2">
             <AlertCircle className="w-3 h-3" />
             Alternates
           </p>
@@ -109,16 +109,16 @@ export function AlternateSelector({
                 disabled={isLoading}
                 className={`w-full text-left p-3 rounded-sm border-2 transition-colors ${
                   selectedId === option.id
-                    ? "border-orange-500 bg-orange-50 dark:bg-orange-950/20"
-                    : "border-orange-200 dark:border-orange-900 hover:border-orange-500/50 bg-orange-50/30 dark:bg-orange-950/10 hover:bg-orange-50/50"
+                    ? "border-[#B8860B] bg-[#FFF4E5]/70 dark:bg-[#FFF4E5]/10"
+                    : "border-[#FFF4E5] dark:border-[#FFF4E5]/20 hover:border-[#B8860B]/50 bg-[#FFF4E5]/30 dark:bg-[#FFF4E5]/10 hover:bg-[#FFF4E5]/50"
                 } disabled:opacity-50 disabled:cursor-not-allowed`}
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex-1 min-w-0">
-                    <div className="font-bold font-mono text-sm text-orange-700 dark:text-orange-300 flex items-center gap-2">
+                    <div className="font-bold font-mono text-sm text-[#B8860B] dark:text-[#F1B25B] flex items-center gap-2">
                       {option.partNumber}
                       {selectedId === option.id && (
-                        <CheckCircle2 className="w-4 h-4 text-orange-600" />
+                        <CheckCircle2 className="w-4 h-4 text-[#B8860B]" />
                       )}
                     </div>
                     {option.mpn && (

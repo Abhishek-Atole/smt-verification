@@ -118,7 +118,7 @@ export const ManualOverrideModal: React.FC<ManualOverrideModalProps> = ({
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <div className="flex items-center gap-2">
-            <AlertTriangle className="w-5 h-5 text-amber-600" />
+            <AlertTriangle className="w-5 h-5 text-[#B8860B]" />
             <DialogTitle>Manual Override Required</DialogTitle>
           </div>
           <DialogDescription>
@@ -128,24 +128,24 @@ export const ManualOverrideModal: React.FC<ManualOverrideModalProps> = ({
 
         <div className="space-y-4">
           {/* MISMATCH DETAILS */}
-          <div className="bg-red-50 border border-red-200 rounded-lg p-3 space-y-2">
+          <div className="bg-destructive/10 border border-destructive/30 rounded-lg p-3 space-y-2">
             <div className="text-sm">
-              <span className="text-gray-600">Feeder: </span>
+              <span className="text-muted-foreground">Feeder: </span>
               <span className="font-bold">{feederNumber}</span>
             </div>
             <div className="text-sm">
-              <span className="text-gray-600">Scanned MPN: </span>
+              <span className="text-muted-foreground">Scanned MPN: </span>
               <span className="font-bold">{scannedValue}</span>
             </div>
             <div className="text-sm">
-              <span className="text-gray-600">Expected (BOM): </span>
+              <span className="text-muted-foreground">Expected (BOM): </span>
               <span className="font-bold">{expectedMPNs.join(" | ")}</span>
             </div>
           </div>
 
           {/* WARNING BOX */}
-          <div className="bg-amber-50 border border-amber-200 rounded-lg p-3">
-            <p className="text-sm text-amber-900">
+          <div className="bg-[#FFF4E5] border border-[#FFF4E5] rounded-lg p-3">
+            <p className="text-sm text-[#B8860B]">
               The scanned MPN does not match any BOM-approved option. To proceed with this alternate
               component, supervisor or QA approval is required.
             </p>
@@ -197,14 +197,14 @@ export const ManualOverrideModal: React.FC<ManualOverrideModalProps> = ({
               autoFocus
               className="text-lg py-2"
             />
-            <p className="text-xs text-gray-500">Press Enter or click Approve</p>
+            <p className="text-xs text-muted-foreground">Press Enter or click Approve</p>
           </div>
 
           {/* ERROR MESSAGE */}
           {error && (
-            <div className="bg-red-50 border border-red-200 rounded-lg p-2 flex gap-2">
-              <AlertTriangle className="w-4 h-4 text-red-600 flex-shrink-0 mt-0.5" />
-              <p className="text-sm text-red-700">{error}</p>
+            <div className="bg-destructive/10 border border-destructive/30 rounded-lg p-2 flex gap-2">
+              <AlertTriangle className="w-4 h-4 text-destructive flex-shrink-0 mt-0.5" />
+              <p className="text-sm text-destructive">{error}</p>
             </div>
           )}
 
@@ -213,7 +213,7 @@ export const ManualOverrideModal: React.FC<ManualOverrideModalProps> = ({
             <Button
               onClick={handleApprove}
               disabled={!password || loading}
-              className="flex-1 bg-white text-navy border-navy border-2 hover:bg-gray-50"
+              className="flex-1 bg-card text-primary border-primary border-2 hover:bg-accent"
             >
               {loading ? "Verifying..." : "Approve Override"}
             </Button>

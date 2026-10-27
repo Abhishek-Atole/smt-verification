@@ -2,10 +2,11 @@ import { Router, type IRouter, type Request, type Response } from "express";
 import bcrypt from "bcryptjs";
 import path from "node:path";
 import { existsSync } from "node:fs";
-import { mkdir, unlink, writeFile } from "node:fs/promises";
-import { and, desc, eq, gt, isNull, sql } from "drizzle-orm";
+import { mkdir, stat, statfs, unlink, writeFile } from "node:fs/promises";
+import { and, desc, eq, gt, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import { db, pool } from "@workspace/db";
-import { getBackupStorageStatus, backupDir, estimateNextBackupAt } from "../services/backup-service";
+import { getBackupConfig, configureBackupFromSettings, getBackupStorageStatus, backupDir, estimateNextBackupAt } from "../services/backup-service";
+import { getArchiveHealth, listIncompleteArchives, retryArchiveRecord } from "../services/report-archive-service";
 import {
   usersTable,
   loginEventsTable,
@@ -16,6 +17,8 @@ import {
   securitySettingsTable,
   refreshTokensTable,
   reportOutputSettingsTable,
+  reportArchiveRecordTable,
+  sessionsTable,
 } from "@workspace/db/schema";
 import type { DeviceType, DeviceStatus } from "@workspace/db/schema";
 import { logger } from "../lib/logger";
@@ -707,7 +710,7 @@ router.post("/backups/run", requireAdminAuth, slideAdminCookie, async (req: Admi
   // banner, so a create attempt here should explain rather than look broken.
   const status = await getBackupStorageStatus();
   if (!status.configured) {
-    res.status(409).json({ error: "backup_dir_unset", message: "BACKUP_DIR is not configured on this server." });
+    res.status(409).json({ error: "backup_dir_unset", message: "No backup folder is configured (Settings → Report Output)." });
     return;
   }
   try {
@@ -724,13 +727,16 @@ router.post("/backups/run", requireAdminAuth, slideAdminCookie, async (req: Admi
 // run. Admin-only; the page renders it as a health banner.
 router.get("/backups/storage", requireAdminAuth, slideAdminCookie, async (_req, res) => {
   const status = await getBackupStorageStatus();
-  const retentionDays = Number(process.env.BACKUP_RETENTION_DAYS ?? 30);
-  const scheduledHourLocal = Number(process.env.BACKUP_HOUR_LOCAL ?? 2);
+  const config = getBackupConfig();
   res.json({
     ...status,
-    retentionDays,
-    scheduledHourLocal,
-    nextScheduledAt: estimateNextBackupAt(scheduledHourLocal).toISOString(),
+    enabled: config.enabled,
+    retentionDays: config.retentionDays,
+    scheduledHourLocal: config.hour,
+    scheduledMinute: config.minute,
+    nextScheduledAt: config.enabled && config.dir
+      ? estimateNextBackupAt(config.hour, config.minute).toISOString()
+      : null,
   });
 });
 
@@ -739,6 +745,12 @@ router.get("/backups/storage", requireAdminAuth, slideAdminCookie, async (_req, 
 // BACKUP_DIR, and the file must still exist on disk.
 router.get("/backups/:id/file", requireAdminAuth, slideAdminCookie, async (req: AdminAuthRequest, res: Response) => {
   const id = String(req.params.id);
+  // Postgres rejects a malformed UUID before the lookup; answer "not found"
+  // instead of letting the cast error surface as a 500.
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+    res.status(404).json({ error: "backup_file_not_found", message: "No completed backup exists for that id." });
+    return;
+  }
   const [run] = await db
     .select({ status: backupRunsTable.status, filePath: backupRunsTable.filePath })
     .from(backupRunsTable)
@@ -751,7 +763,7 @@ router.get("/backups/:id/file", requireAdminAuth, slideAdminCookie, async (req: 
   try {
     dir = backupDir();
   } catch {
-    res.status(409).json({ error: "backup_dir_unset", message: "BACKUP_DIR is not configured on this server." });
+    res.status(409).json({ error: "backup_dir_unset", message: "No backup folder is configured (Settings → Report Output)." });
     return;
   }
   const resolvedDir = path.resolve(dir);
@@ -926,82 +938,102 @@ router.patch("/security-settings", requireAdminAuth, slideAdminCookie, async (re
 });
 
 // ─── Module 15b — Report output settings (single-row) ───────────────────
-// Two destinations with different reach:
-//   • client folder → POLICY ONLY. A browser cannot be given a path; the File
-//     System Access API yields an opaque, non-serializable handle from a user
-//     gesture. Each PC picks its own folder once; only on/off + subfolder layout
-//     + an advisory label sync from here.
-//   • archive root → a real absolute path on the API host, honoured by
-//     report-archive-service.ts. Overrides REPORT_ARCHIVE_ROOT.
+// Server-side archive only: a real absolute path on the API host, honoured by
+// report-archive-service.ts. Overrides REPORT_ARCHIVE_ROOT.
 router.get("/report-output-settings", requireAdminAuth, slideAdminCookie, async (_req, res) => {
   const [row] = await db.select().from(reportOutputSettingsTable).where(eq(reportOutputSettingsTable.id, true));
+  const [lastBackup] = await db
+    .select({
+      id: backupRunsTable.id,
+      status: backupRunsTable.status,
+      startedAt: backupRunsTable.startedAt,
+      finishedAt: backupRunsTable.finishedAt,
+      sizeBytes: backupRunsTable.sizeBytes,
+      errorMessage: backupRunsTable.errorMessage,
+    })
+    .from(backupRunsTable)
+    .orderBy(desc(backupRunsTable.startedAt))
+    .limit(1);
   // Sensible default the UI can prefill so an admin doesn't have to know the
   // host layout: a report-archive folder inside the app directory on THIS host.
   // Derived from the running bundle (dist/.. = deploy root), which is the same
   // shape on the dev repo and the client install.
   const suggestedArchiveRoot = path.join(path.resolve(__dirname, ".."), "report-archive");
-  res.json({ settings: row ?? null, envArchiveRoot: process.env.REPORT_ARCHIVE_ROOT?.trim() || null, suggestedArchiveRoot });
+  res.json({
+    settings: row ?? null,
+    envArchiveRoot: process.env.REPORT_ARCHIVE_ROOT?.trim() || null,
+    suggestedArchiveRoot,
+    lastBackup: lastBackup ?? null,
+  });
 });
 
 router.patch("/report-output-settings", requireAdminAuth, slideAdminCookie, async (req: AdminAuthRequest, res: Response) => {
   const body = req.body as {
-    clientFolderEnabled?: unknown; folderLabel?: unknown; organizeSubfolders?: unknown;
     archiveEnabled?: unknown; archiveRoot?: unknown;
+    mirrorEnabled?: unknown; networkRoot?: unknown; failPolicy?: unknown;
+    backupEnabled?: unknown; backupFolder?: unknown; backupSchedule?: unknown;
+    backupRetentionDays?: unknown; backupIncludeArchiveIndex?: unknown;
   } | null;
   const patch: Partial<{
-    clientFolderEnabled: boolean; folderLabel: string | null; organizeSubfolders: boolean;
     archiveEnabled: boolean; archiveRoot: string | null;
+    mirrorEnabled: boolean; networkRoot: string | null; failPolicy: string;
+    backupEnabled: boolean; backupFolder: string | null; backupSchedule: string;
+    backupRetentionDays: number; backupIncludeArchiveIndex: boolean;
     updatedBy: string | null; updatedAt: Date;
   }> = {};
 
-  if (typeof body?.clientFolderEnabled === "boolean") patch.clientFolderEnabled = body.clientFolderEnabled;
-  if (typeof body?.organizeSubfolders === "boolean") patch.organizeSubfolders = body.organizeSubfolders;
   if (typeof body?.archiveEnabled === "boolean") patch.archiveEnabled = body.archiveEnabled;
-
-  if (body?.folderLabel !== undefined) {
-    if (body.folderLabel !== null && typeof body.folderLabel !== "string") {
-      res.status(400).json({ error: "invalid_folder_label", message: "folderLabel must be a string or null." });
+  if (typeof body?.mirrorEnabled === "boolean") patch.mirrorEnabled = body.mirrorEnabled;
+  if (typeof body?.backupEnabled === "boolean") patch.backupEnabled = body.backupEnabled;
+  if (typeof body?.backupIncludeArchiveIndex === "boolean") patch.backupIncludeArchiveIndex = body.backupIncludeArchiveIndex;
+  if (body?.failPolicy !== undefined) {
+    if (body.failPolicy !== "allow" && body.failPolicy !== "block") {
+      res.status(400).json({ error: "invalid_fail_policy", message: "failPolicy must be 'allow' or 'block'." });
       return;
     }
-    const label = typeof body.folderLabel === "string" ? body.folderLabel.trim() : "";
-    if (label.length > 200) {
-      res.status(400).json({ error: "invalid_folder_label", message: "folderLabel max 200 chars." });
+    patch.failPolicy = body.failPolicy;
+  }
+  if (body?.backupSchedule !== undefined) {
+    const match = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(String(body.backupSchedule ?? "").trim());
+    if (!match) {
+      res.status(400).json({ error: "invalid_backup_schedule", message: "backupSchedule must be HH:MM (24-hour)." });
       return;
     }
-    patch.folderLabel = label || null;
+    patch.backupSchedule = `${match[1].padStart(2, "0")}:${match[2]}`;
+  }
+  if (body?.backupRetentionDays !== undefined) {
+    const days = Number(body.backupRetentionDays);
+    if (!Number.isInteger(days) || days < 1 || days > 3650) {
+      res.status(400).json({ error: "invalid_backup_retention", message: "backupRetentionDays must be an integer between 1 and 3650." });
+      return;
+    }
+    patch.backupRetentionDays = days;
   }
 
-  if (body?.archiveRoot !== undefined) {
-    if (body.archiveRoot !== null && typeof body.archiveRoot !== "string") {
-      res.status(400).json({ error: "invalid_archive_root", message: "archiveRoot must be a string or null." });
-      return;
+  // Absolute-only, and probed writable NOW rather than at first use: a relative
+  // root resolves against the API's cwd, which differs between the systemd unit
+  // and a dev shell, and an unwritable root used to fail silently inside the
+  // writer. The probe is bounded because a pseudo-filesystem (e.g. /proc) can
+  // block instead of failing.
+  const assignRoot = async (field: "archiveRoot" | "networkRoot" | "backupFolder", value: unknown): Promise<boolean> => {
+    if (value === undefined) return true;
+    const code = field === "archiveRoot"
+      ? "invalid_archive_root"
+      : field === "networkRoot" ? "invalid_network_root" : "invalid_backup_folder";
+    if (value !== null && typeof value !== "string") {
+      res.status(400).json({ error: code, message: `${field} must be a string or null.` });
+      return false;
     }
-    const root = typeof body.archiveRoot === "string" ? body.archiveRoot.trim() : "";
+    const root = typeof value === "string" ? value.trim() : "";
     if (root) {
-      // Absolute only: a relative root resolves against the API's cwd, which
-      // differs between the systemd unit and a dev shell — same setting, two
-      // different folders. Reject rather than silently pick one.
       if (!path.isAbsolute(root)) {
-        res.status(400).json({ error: "invalid_archive_root", message: "archiveRoot must be an absolute path." });
-        return;
+        res.status(400).json({ error: code, message: `${field} must be an absolute path.` });
+        return false;
       }
       if (root.length > 500) {
-        res.status(400).json({ error: "invalid_archive_root", message: "archiveRoot max 500 chars." });
-        return;
+        res.status(400).json({ error: code, message: `${field} max 500 chars.` });
+        return false;
       }
-      // Verify the path is usable NOW, rather than letting the first report
-      // download discover it. The archive writer swallows write failures by
-      // design — archival must never break a download — so an unwritable root
-      // used to fail silently at write time as a server log line: every report
-      // stopped being archived and nothing said so. Probing here turns that into
-      // an immediate error the admin sees while setting the value.
-      //
-      // This creates the directory if it does not exist, which the writer would
-      // have done on the first archive anyway.
-      //
-      // Bounded by a timeout on purpose: a probe against a pseudo-filesystem
-      // (e.g. /proc/...) can block rather than fail, which would hang the admin's
-      // save request indefinitely. Better to report "not usable" than to hang.
       try {
         const probe = async () => {
           await mkdir(root, { recursive: true });
@@ -1019,14 +1051,19 @@ router.patch("/report-output-settings", requireAdminAuth, slideAdminCookie, asyn
         ]).finally(() => clearTimeout(timer));
       } catch (err) {
         res.status(400).json({
-          error: "invalid_archive_root",
-          message: `archiveRoot is not writable: ${err instanceof Error ? err.message : String(err)}`,
+          error: code,
+          message: `${field} is not writable: ${err instanceof Error ? err.message : String(err)}`,
         });
-        return;
+        return false;
       }
     }
-    patch.archiveRoot = root || null;
-  }
+    patch[field] = root || null;
+    return true;
+  };
+
+  if (!(await assignRoot("archiveRoot", body?.archiveRoot))) return;
+  if (!(await assignRoot("networkRoot", body?.networkRoot))) return;
+  if (!(await assignRoot("backupFolder", body?.backupFolder))) return;
 
   if (Object.keys(patch).length === 0) { res.status(400).json({ error: "No valid fields to update" }); return; }
 
@@ -1037,6 +1074,9 @@ router.patch("/report-output-settings", requireAdminAuth, slideAdminCookie, asyn
     .onConflictDoUpdate({ target: reportOutputSettingsTable.id, set: patch })
     .returning();
   invalidateReportOutputSettingsCache();
+  // The scheduler and the run path read the cached config; refresh it now so a
+  // saved folder/time takes effect without a restart.
+  await configureBackupFromSettings();
   await auditLog({
     event: "REPORT_OUTPUT_SETTINGS_UPDATED",
     operatorId: req.admin?.adminId,
@@ -1044,6 +1084,163 @@ router.patch("/report-output-settings", requireAdminAuth, slideAdminCookie, asyn
     ip: req.ip,
   });
   res.json({ settings: updated });
+});
+
+// Probe both archive destinations without saving: the admin sees the state of a
+// share before committing the setting. Writes and deletes a tiny file, never
+// touches an existing report.
+router.post("/report-output-settings/test", requireAdminAuth, slideAdminCookie, async (req: AdminAuthRequest, res: Response) => {
+  const body = req.body as { archiveRoot?: unknown; networkRoot?: unknown; backupFolder?: unknown } | null;
+  const candidates: Array<{ field: "archiveRoot" | "networkRoot" | "backupFolder"; value: unknown }> = [
+    { field: "archiveRoot", value: body?.archiveRoot },
+    { field: "networkRoot", value: body?.networkRoot },
+    { field: "backupFolder", value: body?.backupFolder },
+  ];
+
+  // The Postgres data directory, for the "same disk as the database" warning.
+  let databaseDevice: bigint | null = null;
+  try {
+    const result = await db.execute(sql`SHOW data_directory`);
+    const dir = (result as unknown as { rows?: Array<{ data_directory?: string }> }).rows?.[0]?.data_directory;
+    if (dir) databaseDevice = (await stat(dir, { bigint: true })).dev;
+  } catch {
+    // No permission to read it — the warning is simply omitted.
+  }
+
+  const results: Array<{
+    field: string; path: string; exists: boolean; writable: boolean;
+    freeBytes: number | null; sameDiskAsDatabase: boolean | null; error?: string;
+  }> = [];
+  for (const candidate of candidates) {
+    if (typeof candidate.value !== "string" || !candidate.value.trim()) continue;
+    const root = candidate.value.trim();
+    const entry: {
+      field: string; path: string; exists: boolean; writable: boolean;
+      freeBytes: number | null; sameDiskAsDatabase: boolean | null; error?: string;
+    } = { field: candidate.field, path: root, exists: false, writable: false, freeBytes: null, sameDiskAsDatabase: null };
+
+    if (!path.isAbsolute(root)) {
+      entry.error = "Not an absolute path.";
+      results.push(entry);
+      continue;
+    }
+    try {
+      entry.exists = existsSync(root);
+      await mkdir(root, { recursive: true });
+      const probe = path.join(root, `.write-probe-${process.pid}`);
+      await writeFile(probe, "");
+      await unlink(probe);
+      entry.writable = true;
+      const fsStat = await statfs(root);
+      entry.freeBytes = fsStat.bavail * fsStat.bsize;
+      entry.sameDiskAsDatabase = databaseDevice === null ? null : (await stat(root, { bigint: true })).dev === databaseDevice;
+    } catch (err) {
+      entry.error = err instanceof Error ? err.message : String(err);
+    }
+    results.push(entry);
+  }
+
+  res.json({ results });
+});
+
+// ─── Report archive health + repair ─────────────────────────────────────
+// The archive runs at submit time; these endpoints are the admin's window into
+// it: live root probes, the incomplete rows, a per-report retry, and a sweep
+// that rebuilds session reports whose archive row is missing or failed.
+router.get("/report-archive/health", requireAdminAuth, slideAdminCookie, async (_req, res) => {
+  res.json(await getArchiveHealth());
+});
+
+router.get("/report-archive/incomplete", requireAdminAuth, slideAdminCookie, async (req, res) => {
+  const limit = Number(req.query.limit ?? 50);
+  res.json({ records: await listIncompleteArchives(Number.isFinite(limit) ? limit : 50) });
+});
+
+router.post("/report-archive/retry", requireAdminAuth, slideAdminCookie, async (req, res) => {
+  const body = req.body as { reportType?: unknown; entityId?: unknown } | null;
+  if (typeof body?.reportType !== "string" || typeof body?.entityId !== "string") {
+    res.status(400).json({ error: "reportType and entityId are required" });
+    return;
+  }
+  const result = await retryArchiveRecord(body.reportType, body.entityId);
+  if (!result.found) {
+    res.status(404).json({ error: "archive_record_not_found" });
+    return;
+  }
+  res.json(result);
+});
+
+router.post("/report-archive/rearchive", requireAdminAuth, slideAdminCookie, async (req: AdminAuthRequest, res) => {
+  const requested = Number((req.body as { limit?: unknown } | null)?.limit ?? 20);
+  const limit = Math.max(1, Math.min(50, Number.isFinite(requested) ? Math.trunc(requested) : 20));
+
+  const [settings] = await db
+    .select({
+      archiveEnabled: reportOutputSettingsTable.archiveEnabled,
+      mirrorEnabled: reportOutputSettingsTable.mirrorEnabled,
+    })
+    .from(reportOutputSettingsTable)
+    .where(eq(reportOutputSettingsTable.id, true));
+  if (!settings?.archiveEnabled) {
+    res.status(409).json({ error: "archive_disabled", message: "Enable the server archive before re-archiving." });
+    return;
+  }
+
+  // Sessions that got past loading-complete (so a report exists) and whose row
+  // is missing, whose primary copy failed, or (mirror on) whose mirror is not ok.
+  const missing = and(
+    inArray(sessionsTable.status, ["pending_qa", "qa_confirmed", "splicing_pending_qa", "completed", "incomplete"]),
+    or(
+      isNull(reportArchiveRecordTable.id),
+      ne(reportArchiveRecordTable.primaryStatus, "ok"),
+      ...(settings.mirrorEnabled ? [ne(reportArchiveRecordTable.mirrorStatus, "ok")] : []),
+    ),
+  );
+  const join = and(
+    eq(reportArchiveRecordTable.reportType, "session-report"),
+    eq(reportArchiveRecordTable.relatedEntityId, sql`${sessionsTable.id}::text`),
+  );
+
+  const [{ total }] = await db
+    .select({ total: sql<number>`count(*)::int` })
+    .from(sessionsTable)
+    .leftJoin(reportArchiveRecordTable, join)
+    .where(missing);
+  const rows = await db
+    .select({ id: sessionsTable.id })
+    .from(sessionsTable)
+    .leftJoin(reportArchiveRecordTable, join)
+    .where(missing)
+    .orderBy(desc(sessionsTable.id))
+    .limit(limit);
+
+  const { archiveSessionReport } = await import("./sessions");
+  let archived = 0;
+  const errors: Array<{ sessionId: number; error: string }> = [];
+  for (const row of rows) {
+    try {
+      const result = await archiveSessionReport(row.id);
+      if (result.status === "ok") archived += 1;
+      else errors.push({ sessionId: row.id, error: result.error ?? "incomplete" });
+    } catch (err) {
+      errors.push({ sessionId: row.id, error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+  const matched = Number(total ?? 0);
+  void auditLog({
+    event: "REPORT_ARCHIVE_REARCHIVE",
+    operatorId: req.admin?.adminId,
+    detail: `attempted=${rows.length} archived=${archived} failed=${errors.length} matched=${matched}`,
+    ip: req.ip,
+  });
+  res.json({
+    matched,
+    attempted: rows.length,
+    archived,
+    failed: errors.length,
+    remaining: Math.max(0, matched - rows.length),
+    errors: errors.slice(0, 10),
+  });
 });
 
 // ─── Module 10.3 — Active sessions + force logout ───────────────────────

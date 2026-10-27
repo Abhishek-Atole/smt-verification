@@ -379,7 +379,7 @@ export default function SplicingPage() {
   // Finish Splicing (→ splicing_pending_qa) or a closed session locks the operator
   // out of recording further splices — a one-way gate matching the backend 409.
   // active_splicing is deliberately absent: the operator keeps splicing until Finish.
-  const splicingClosed = ["splicing_pending_qa", "completed", "cancelled"].includes(
+  const splicingClosed = ["splicing_pending_qa", "completed", "cancelled", "incomplete"].includes(
     String(sessionQuery.data?.status),
   );
 
@@ -1140,11 +1140,11 @@ export default function SplicingPage() {
           <Card className="border-border shadow-sm">
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
-                <TriangleAlert className="h-5 w-5 text-red-600" /> Workflow blocked
+                <TriangleAlert className="h-5 w-5 text-destructive" /> Workflow blocked
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
-              <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800 dark:border-red-900/40 dark:bg-red-950/30 dark:text-red-200">
+              <div className="rounded-lg border border-destructive/30 bg-destructive/10 p-4 text-sm text-destructive dark:bg-destructive/20">
                 <div className="font-bold">NO_BOM_LOADED</div>
                 <div className="mt-1">Load a BOM into the active session before starting the splice workflow.</div>
               </div>
@@ -1165,9 +1165,9 @@ export default function SplicingPage() {
 
       {/* Decorative blobs — fixed so they never push content */}
       <div className="pointer-events-none fixed inset-0 overflow-hidden">
-        <div className="absolute -left-24 top-[-6rem] h-72 w-72 rounded-full bg-amber-500/10 blur-3xl" />
-        <div className="absolute right-[-5rem] top-24 h-80 w-80 rounded-full bg-slate-500/10 blur-3xl" />
-        <div className="absolute bottom-[-8rem] left-1/2 h-96 w-96 -translate-x-1/2 rounded-full bg-emerald-500/10 blur-3xl" />
+        <div className="absolute -left-24 top-[-6rem] h-72 w-72 rounded-full bg-[#FFF4E5]0/10 blur-3xl" />
+        <div className="absolute right-[-5rem] top-24 h-80 w-80 rounded-full bg-muted blur-3xl" />
+        <div className="absolute bottom-[-8rem] left-1/2 h-96 w-96 -translate-x-1/2 rounded-full bg-success/10 blur-3xl" />
       </div>
 
       {/* ── Single scrollable column ─────────────────────────────────────────── */}
@@ -1178,17 +1178,17 @@ export default function SplicingPage() {
         ═══════════════════════════════════════════════════════════════════════ */}
         <div className="overflow-hidden rounded-3xl border border-border/70 bg-card/85 shadow-[0_24px_80px_rgba(15,23,42,0.12)] backdrop-blur">
           {/* Title bar */}
-          <div className="flex flex-col gap-4 border-b border-border/60 bg-gradient-to-r from-slate-950 via-slate-900 to-amber-900 px-5 py-5 text-white sm:flex-row sm:items-center sm:justify-between md:px-6">
+          <div className="flex flex-col gap-4 border-b border-border/60 bg-primary px-5 py-5 text-white sm:flex-row sm:items-center sm:justify-between md:px-6">
             <div className="flex min-w-0 items-start gap-4">
-              <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl border border-white/10 bg-white/10 shadow-inner shadow-black/20">
+              <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl border border-white/10 bg-card/10 shadow-inner shadow-black/20">
                 <AppLogo className="h-9 w-9" />
               </div>
               <div className="min-w-0 space-y-1.5">
-                <div className="inline-flex items-center gap-2 rounded-full border border-amber-300/30 bg-white/10 px-3 py-1 text-[0.6875rem] font-bold uppercase tracking-[0.28em] text-amber-200">
+                <div className="inline-flex items-center gap-2 rounded-full border border-white/30 bg-card/10 px-3 py-1 text-[0.6875rem] font-bold uppercase tracking-[0.28em] text-white/90">
                   <Scissors className="h-3.5 w-3.5" /> Guided Splice Station
                 </div>
                 <h1 className="truncate text-2xl font-black tracking-tight md:text-3xl">Splicing Station</h1>
-                <p className="max-w-2xl text-sm text-slate-300">
+                <p className="max-w-2xl text-sm text-white/70">
                   Scan the feeder, old spool, and new spool in one flow. Every mismatch is logged and the final record is saved back to the session.
                 </p>
               </div>
@@ -1197,7 +1197,7 @@ export default function SplicingPage() {
               {canHandover && (
                 <Button
                   variant="secondary"
-                  className="border-white/10 bg-white/10 text-white hover:bg-white/20"
+                  className="border-white/10 bg-card/10 text-white hover:bg-card/20"
                   onClick={() => setShowHandoverModal(true)}
                 >
                   ⇄ H/O
@@ -1205,7 +1205,7 @@ export default function SplicingPage() {
               )}
               <Button
                 variant="secondary"
-                className="border-white/10 bg-white/10 text-white hover:bg-white/20"
+                className="border-white/10 bg-card/10 text-white hover:bg-card/20"
                 onClick={() => setLocation(backToVerificationHref)}
               >
                 <ArrowLeft className="mr-2 h-4 w-4" /> Back To Verification
@@ -1232,12 +1232,12 @@ export default function SplicingPage() {
         {handoverGivenAway && (
           <div
             role="alert"
-            className="rounded-2xl border-2 border-amber-400 bg-amber-50 p-4 dark:bg-amber-950/40"
+            className="rounded-2xl border-2 border-[#B8860B]/50 bg-[#FFF4E5] p-4 dark:bg-[#FFF4E5]/10"
           >
-            <div className="font-bold text-amber-900 dark:text-amber-200">
+            <div className="font-bold text-[#B8860B] dark:text-[#F1B25B]">
               ⇄ HANDED OVER — READ ONLY
             </div>
-            <div className="mt-1 text-sm text-amber-800 dark:text-amber-300">
+            <div className="mt-1 text-sm text-[#B8860B] dark:text-[#F1B25B]">
               You gave this changeover to{" "}
               <span className="font-bold">{handoverGivenAway.toName ?? "another operator"}</span>
               {handoverGivenAway.status === "pending" ? (
@@ -1253,9 +1253,9 @@ export default function SplicingPage() {
             SECTION 2 — SPLICING VERIFICATION (full-width, TOP priority)
         ═══════════════════════════════════════════════════════════════════════ */}
         <Card className="overflow-hidden border-border/70 bg-card/90 shadow-[0_16px_50px_rgba(15,23,42,0.08)] backdrop-blur">
-          <CardHeader className="border-b border-border/60 bg-gradient-to-r from-amber-50 via-background to-background pb-4">
+          <CardHeader className="border-b border-border/60  pb-4">
             <CardTitle className="flex items-center gap-2 text-base md:text-lg">
-              <Scissors className="h-5 w-5 text-amber-600" /> Guided Splice Workflow
+              <Scissors className="h-5 w-5 text-[#B8860B]" /> Guided Splice Workflow
             </CardTitle>
             <p className="text-xs text-muted-foreground md:text-sm">
               Follow the five-step flow below. The page locks down each step once it is accepted.
@@ -1287,9 +1287,9 @@ export default function SplicingPage() {
                     key={item.key}
                     className={`rounded-2xl border px-3 py-3 transition-all ${
                       isActive
-                        ? "border-amber-400 bg-amber-50 text-amber-800 shadow-sm"
+                        ? "border-[#B8860B]/50 bg-[#FFF4E5] text-[#B8860B] shadow-sm"
                         : item.done
-                          ? "border-emerald-200 bg-emerald-50/70 text-emerald-700"
+                          ? "border-success/30 bg-success/10 text-success"
                           : "border-border bg-muted/25 text-muted-foreground"
                     }`}
                   >
@@ -1307,23 +1307,23 @@ export default function SplicingPage() {
             <div className="grid gap-4 md:grid-cols-2">
 
               {/* Left col: current step status + feeder/BOM info */}
-              <div className={`rounded-2xl border p-4 ${workflowLocked ? "border-red-300 bg-red-50/80" : "border-border/70 bg-card shadow-inner"}`}>
+              <div className={`rounded-2xl border p-4 ${workflowLocked ? "border-destructive/30 bg-destructive/10" : "border-border/70 bg-card shadow-inner"}`}>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <Label className="text-sm font-semibold tracking-wide text-foreground md:text-base">{currentStepLabel}</Label>
-                  <div className={`rounded-full border px-3 py-1 text-xs font-bold uppercase tracking-wider ${workflowLocked ? "border-red-300 bg-red-100 text-red-700" : "border-border bg-muted/30 text-muted-foreground"}`}>
+                  <div className={`rounded-full border px-3 py-1 text-xs font-bold uppercase tracking-wider ${workflowLocked ? "border-destructive/30 bg-destructive/10 text-destructive" : "border-border bg-muted/30 text-muted-foreground"}`}>
                     {currentSessionVerificationMode} mode
                   </div>
                 </div>
 
                 {workflowFailure && (
-                  <div className="mt-3 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800 dark:border-red-900/40 dark:bg-red-950/30 dark:text-red-200">
+                  <div className="mt-3 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive dark:bg-destructive/20">
                     <div className="font-bold">{workflowFailure.code}</div>
                     <div className="mt-1">{workflowFailure.message}</div>
                   </div>
                 )}
 
                 {workflowLocked && (
-                  <div className="mt-3 space-y-3 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800 dark:border-red-900/40 dark:bg-red-950/30 dark:text-red-200">
+                  <div className="mt-3 space-y-3 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive dark:bg-destructive/20">
                     <div>
                       <div className="font-bold">MAX_RETRY_EXCEEDED</div>
                       <div className="mt-1">Supervisor/QA override required before the workflow can continue.</div>
@@ -1332,12 +1332,12 @@ export default function SplicingPage() {
                       <div className="flex gap-2">
                         <button
                           type="button"
-                          className={`flex-1 rounded-lg px-3 py-1.5 text-xs font-bold uppercase tracking-wider transition-colors ${overrideRole === "supervisor" ? "bg-red-200 text-red-900" : "bg-red-100/50 text-red-700 hover:bg-red-100"}`}
+                          className={`flex-1 rounded-lg px-3 py-1.5 text-xs font-bold uppercase tracking-wider transition-colors ${overrideRole === "supervisor" ? "bg-destructive/20 text-destructive" : "bg-destructive/10 text-destructive hover:bg-destructive/10"}`}
                           onClick={() => { setOverrideRole("supervisor"); setOverrideError(null); }}
                         >Supervisor</button>
                         <button
                           type="button"
-                          className={`flex-1 rounded-lg px-3 py-1.5 text-xs font-bold uppercase tracking-wider transition-colors ${overrideRole === "qa" ? "bg-red-200 text-red-900" : "bg-red-100/50 text-red-700 hover:bg-red-100"}`}
+                          className={`flex-1 rounded-lg px-3 py-1.5 text-xs font-bold uppercase tracking-wider transition-colors ${overrideRole === "qa" ? "bg-destructive/20 text-destructive" : "bg-destructive/10 text-destructive hover:bg-destructive/10"}`}
                           onClick={() => { setOverrideRole("qa"); setOverrideError(null); }}
                         >QA</button>
                       </div>
@@ -1347,17 +1347,17 @@ export default function SplicingPage() {
                         onChange={(e) => { setOverridePassword(e.target.value); setOverrideError(null); }}
                         onKeyDown={(e) => { if (e.key === "Enter") handleOverride(); }}
                         placeholder={`${overrideRole === "supervisor" ? "Supervisor" : "QA"} password`}
-                        className="w-full rounded-lg border border-red-300 bg-white px-3 py-1.5 text-sm text-red-900 placeholder-red-400 outline-none focus:border-red-500 focus:ring-1 focus:ring-red-500"
+                        className="w-full rounded-lg border border-destructive/30 bg-card px-3 py-1.5 text-sm text-destructive placeholder:text-destructive/50 outline-none focus:border-destructive/70 focus:ring-1 focus:ring-destructive"
                         disabled={overrideVerifying}
                       />
                       {overrideError && (
-                        <div className="text-xs font-semibold text-red-600">{overrideError}</div>
+                        <div className="text-xs font-semibold text-destructive">{overrideError}</div>
                       )}
                       <button
                         type="button"
                         onClick={handleOverride}
                         disabled={overrideVerifying}
-                        className="w-full rounded-lg bg-red-600 px-3 py-1.5 text-xs font-bold uppercase tracking-wider text-white transition-colors hover:bg-red-700 disabled:opacity-50"
+                        className="w-full rounded-lg bg-destructive px-3 py-1.5 text-xs font-bold uppercase tracking-wider text-white transition-colors hover:bg-destructive/90 disabled:opacity-50"
                       >
                         {overrideVerifying ? "Verifying..." : "Verify & Unlock"}
                       </button>
@@ -1400,7 +1400,7 @@ export default function SplicingPage() {
                         : step === "newSpool" ? "Scan new spool label"
                         : "Type LOT CODE + Enter — or click 'Skip Lot Code' (optional)"
                       }
-                      className="h-24 border-2 border-dashed border-amber-200 bg-background/95 text-center font-mono text-2xl font-semibold tracking-[0.22em] shadow-inner focus-visible:border-amber-500 md:h-28 md:text-3xl lg:h-32 lg:text-4xl"
+                      className="h-24 border-2 border-dashed border-[#FFF4E5] bg-background/95 text-center font-mono text-2xl font-semibold tracking-[0.22em] shadow-inner focus-visible:border-[#B8860B]/50 md:h-28 md:text-3xl lg:h-32 lg:text-4xl"
                       autoComplete="off"
                     />
                   </div>
@@ -1410,12 +1410,12 @@ export default function SplicingPage() {
                       Reset Workflow
                     </Button>
                     {step === "oldSpool" && (
-                      <Button type="button" className="h-11 bg-amber-600 text-white hover:bg-amber-700" onClick={() => handleWorkflowScan(value)}>
+                      <Button type="button" className="h-11 bg-primary text-primary-foreground hover:bg-primary/90" onClick={() => handleWorkflowScan(value)}>
                         Validate Old Spool
                       </Button>
                     )}
                     {step === "newSpool" && (
-                      <Button type="button" className="h-11 bg-amber-600 text-white hover:bg-amber-700" onClick={() => handleWorkflowScan(value)}>
+                      <Button type="button" className="h-11 bg-primary text-primary-foreground hover:bg-primary/90" onClick={() => handleWorkflowScan(value)}>
                         Validate New Spool
                       </Button>
                     )}
@@ -1426,7 +1426,7 @@ export default function SplicingPage() {
                       <Button
                         type="button"
                         variant="outline"
-                        className="h-11 border-amber-500 font-bold text-amber-700 hover:bg-amber-50 dark:text-amber-300 dark:hover:bg-amber-950/30"
+                        className="h-11 border-[#B8860B]/50 font-bold text-[#B8860B] hover:bg-[#FFF4E5] dark:text-[#F1B25B] dark:hover:bg-[#FFF4E5]/10"
                         disabled={!!handoverGivenAway}
                         onClick={() =>
                           setDeviationDraft({
@@ -1440,7 +1440,7 @@ export default function SplicingPage() {
                     )}
                     {step === "newLot" && (
                       <>
-                        <Button type="button" className="h-11 bg-amber-600 text-white hover:bg-amber-700" onClick={() => handleWorkflowScan(value)}>
+                        <Button type="button" className="h-11 bg-primary text-primary-foreground hover:bg-primary/90" onClick={() => handleWorkflowScan(value)}>
                           Capture Lot Code
                         </Button>
                         <Button type="button" variant="outline" className="h-11 border-dashed border-border/70 bg-background/80 text-muted-foreground hover:text-foreground" onClick={skipLotCode}>
@@ -1464,19 +1464,19 @@ export default function SplicingPage() {
 
             {/* Confirm & submit review — full width within the card */}
             {step === "confirm" && summary && !splicingClosed && (
-              <div className="space-y-4 rounded-3xl border border-emerald-200 bg-gradient-to-br from-emerald-50 via-background to-emerald-100/50 p-4 shadow-[0_16px_40px_rgba(16,185,129,0.12)] dark:border-emerald-900/40 dark:from-emerald-950/30 dark:via-background dark:to-emerald-900/10">
+              <div className="space-y-4 rounded-xl border border-success/30 bg-success/10 p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-3">
                     <div>
-                      <div className="text-[0.6875rem] font-bold uppercase tracking-[0.24em] text-emerald-700 dark:text-emerald-300">Final review</div>
+                      <div className="text-[0.6875rem] font-bold uppercase tracking-[0.24em] text-success dark:text-success">Final review</div>
                       <div className="mt-1 text-sm text-muted-foreground">Confirm the record before it is written to the session log.</div>
                     </div>
                     {autoSubmitCountdown !== null && !finalizing && (
                       <div
                         data-testid="auto-submit-countdown"
-                        className="inline-flex items-center gap-2 rounded-full border border-amber-300 bg-amber-50 px-3 py-1 text-xs font-bold uppercase tracking-wider text-amber-800 shadow-sm dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200"
+                        className="inline-flex items-center gap-2 rounded-full border border-[#B8860B]/50 bg-[#FFF4E5] px-3 py-1 text-xs font-bold uppercase tracking-wider text-[#B8860B] shadow-sm dark:border-[#FFF4E5]/20 dark:bg-[#FFF4E5]/10 dark:text-[#F1B25B]"
                       >
-                        <span className="inline-block h-2 w-2 animate-pulse rounded-full bg-amber-500" />
+                        <span className="inline-block h-2 w-2 animate-pulse rounded-full bg-[#FFF4E5]0" />
                         Auto-submit in {autoSubmitCountdown}s — press Enter or click the button to submit now
                       </div>
                     )}
@@ -1507,7 +1507,7 @@ export default function SplicingPage() {
                   </Button>
                   <Button
                     type="button"
-                    className="h-11 bg-emerald-600 text-white hover:bg-emerald-700"
+                    className="h-11 bg-success text-success-foreground hover:bg-success/90"
                     onClick={() => {
                       cancelAutoSubmit();
                       onFinalize();
@@ -1525,7 +1525,7 @@ export default function SplicingPage() {
                   <input
                     autoFocus
                     aria-label="Scan accept barcode or press Enter to finalize"
-                    className="w-full text-center text-xs font-mono tracking-widest bg-background/80 border border-emerald-300 dark:border-emerald-800 rounded px-2 py-1 text-emerald-900 dark:text-emerald-100 placeholder:text-emerald-500/60"
+                    className="w-full text-center text-xs font-mono tracking-widest bg-background/80 border border-success/40 rounded px-2 py-1 text-success placeholder:text-success/50"
                     placeholder="Scan ✓ accept barcode or press ENTER to submit"
                     autoComplete="off"
                     onChange={(e) => {
@@ -1557,7 +1557,7 @@ export default function SplicingPage() {
 
         {/* Loaded BOM line */}
         <Card className="overflow-hidden border-border/70 bg-card/90 shadow-[0_8px_30px_rgba(15,23,42,0.07)]">
-            <CardHeader className="border-b border-border/60 bg-gradient-to-r from-slate-50 via-background to-background py-3">
+            <CardHeader className="border-b border-border/60  py-3">
               <CardTitle className="text-sm">Loaded BOM Line</CardTitle>
             </CardHeader>
             <CardContent className="space-y-2 p-3 text-sm">
@@ -1591,9 +1591,9 @@ export default function SplicingPage() {
 
           {/* Splice log */}
           <Card className="overflow-hidden border-border/70 bg-card/90 shadow-[0_16px_50px_rgba(15,23,42,0.08)]">
-            <CardHeader className="border-b border-border/60 bg-gradient-to-r from-amber-50 via-background to-background">
+            <CardHeader className="border-b border-border/60 ">
               <CardTitle className="flex items-center gap-2 text-base">
-                <Scissors className="h-4 w-4 text-amber-600" /> Splice Log
+                <Scissors className="h-4 w-4 text-[#B8860B]" /> Splice Log
               </CardTitle>
             </CardHeader>
             <CardContent className="p-4">
@@ -1618,7 +1618,7 @@ export default function SplicingPage() {
                   {records.map((row, idx) => (
                     <div
                       key={`${row.id}-${idx}`}
-                      className="grid min-w-[700px] grid-cols-7 gap-2 rounded-xl border border-border/70 bg-background/95 p-3 text-sm shadow-sm transition-colors hover:border-amber-300 hover:bg-amber-50/40"
+                      className="grid min-w-[700px] grid-cols-7 gap-2 rounded-xl border border-border/70 bg-background/95 p-3 text-sm shadow-sm transition-colors hover:border-[#B8860B]/50 hover:bg-[#FFF4E5]/40"
                     >
                       <div className="font-mono text-xs text-muted-foreground">
                         {new Date(row.splicedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}
@@ -1632,9 +1632,9 @@ export default function SplicingPage() {
                       </div>
                       <div>
                         <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[0.625rem] font-bold uppercase tracking-wider ${
-                          row.status === "verified"   ? "bg-emerald-100 text-emerald-700"
-                          : row.status === "alternate" ? "bg-amber-100 text-amber-700"
-                          : "bg-red-100 text-red-700"
+                          row.status === "verified"   ? "bg-success/10 text-success"
+                          : row.status === "alternate" ? "bg-[#FFF4E5] text-[#B8860B]"
+                          : "bg-destructive/10 text-destructive"
                         }`}>
                           {row.status || "failed"}
                         </span>
@@ -1648,9 +1648,9 @@ export default function SplicingPage() {
 
           {/* Activity log */}
           <Card className="overflow-hidden border-border/70 bg-card/90 shadow-[0_16px_50px_rgba(15,23,42,0.08)]">
-            <CardHeader className="border-b border-border/60 bg-gradient-to-r from-emerald-50 via-background to-background">
+            <CardHeader className="border-b border-border/60 ">
               <CardTitle className="flex items-center gap-2 text-base">
-                <CheckCircle2 className="h-4 w-4 text-emerald-600" /> Activity Log
+                <CheckCircle2 className="h-4 w-4 text-success" /> Activity Log
               </CardTitle>
             </CardHeader>
             <CardContent className="p-4">

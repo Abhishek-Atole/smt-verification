@@ -56,19 +56,21 @@ interface SessionData {
   bomId: number;
   qaDiscrepancyFound: boolean | null;
   qaLockExpiresAt: string | null;
+  autoSubmittedAt?: string | null;
+  autoSubmittedMissingCount?: number | null;
 }
 
 function QaResultBadge({ result }: { result: QaResult }) {
   if (!result || result === "pending") {
-    return <Badge variant="outline" className="font-mono text-xs bg-slate-50 dark:bg-slate-900">PENDING</Badge>;
+    return <Badge variant="outline" className="font-mono text-xs bg-muted/50 dark:bg-primary">PENDING</Badge>;
   }
   switch (result) {
     case "pass":
-      return <Badge className="font-mono text-xs bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300 border-0">PASS</Badge>;
+      return <Badge className="font-mono text-xs bg-success/10 text-success dark:text-success border-0">PASS</Badge>;
     case "alternate_accepted":
-      return <Badge className="font-mono text-xs bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300 border-0">ALT&nbsp;ACCEPTED</Badge>;
+      return <Badge className="font-mono text-xs bg-[#FFF4E5] text-[#B8860B] dark:bg-[#FFF4E5]/10 dark:text-[#F1B25B] border-0">ALT&nbsp;ACCEPTED</Badge>;
     case "fail":
-      return <Badge className="font-mono text-xs bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-300 border-0">FAIL</Badge>;
+      return <Badge className="font-mono text-xs bg-destructive/10 text-destructive dark:text-destructive border-0">FAIL</Badge>;
     default:
       return null;
   }
@@ -76,10 +78,10 @@ function QaResultBadge({ result }: { result: QaResult }) {
 
 function ScanStatusBadge({ status }: { status: string }) {
   if (status === "verified" || status === "ok") {
-    return <Badge className="font-mono text-xs bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-300 border-0">PASS</Badge>;
+    return <Badge className="font-mono text-xs bg-success/10 text-success dark:text-success border-0">PASS</Badge>;
   }
   if (status === "failed" || status === "reject") {
-    return <Badge className="font-mono text-xs bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300 border-0">FAIL</Badge>;
+    return <Badge className="font-mono text-xs bg-destructive/10 text-destructive dark:text-destructive border-0">FAIL</Badge>;
   }
   return null;
 }
@@ -98,6 +100,7 @@ export default function QAVerificationDetail() {
   const [locking, setLocking] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const [markingIncomplete, setMarkingIncomplete] = useState(false);
   const [completing, setCompleting] = useState(false);
   const [busySpliceId, setBusySpliceId] = useState<string | null>(null);
   const [isLocked, setIsLocked] = useState(false);
@@ -131,7 +134,7 @@ export default function QAVerificationDetail() {
   // active_splicing appear without a manual reload. Skip a tick while a mutation is
   // in flight (it would clobber optimistic state) and stop once the changeover closes.
   useEffect(() => {
-    if (session?.status === "completed") return;
+    if (session && ["completed", "cancelled", "incomplete"].includes(session.status)) return;
     const t = setInterval(() => {
       if (busySpliceId !== null || completing) return;
       fetchDetail(true);
@@ -156,6 +159,10 @@ export default function QAVerificationDetail() {
   };
 
   const handleManualConfirm = async () => {
+    if (scans.length === 0) {
+      error("Cannot Confirm", "No feeder scans recorded — mark the session incomplete instead.");
+      return;
+    }
     if (!window.confirm(`You are confirming all ${scans.length} feeder slots as manually verified. This cannot be undone.`)) return;
     setConfirming(true);
     try {
@@ -175,6 +182,30 @@ export default function QAVerificationDetail() {
     } catch {
       error("Failed to Confirm", "Network error occurred");
       setConfirming(false);
+    }
+  };
+
+  // The only honest exit for a load that cannot be verified: close it as incomplete instead of
+  // leaving it in the QA queue with no working action. The server refuses to do this to a
+  // completed/cancelled session and freezes the BOM.
+  const handleMarkIncomplete = async () => {
+    if (!window.confirm("Mark this changeover as incomplete? It will be closed permanently and removed from the QA queue.")) return;
+    setMarkingIncomplete(true);
+    try {
+      const res = await fetch(`/api/verification/sessions/${sessionId}/mark-incomplete`, {
+        method: "POST", credentials: "include",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        success("Marked Incomplete", "Changeover closed as incomplete");
+        setTimeout(() => setLocation("/feeder/qa-queue"), 1400);
+        return;
+      }
+      error("Failed to Mark Incomplete", data.error || "Unknown error");
+      setMarkingIncomplete(false);
+    } catch {
+      error("Failed to Mark Incomplete", "Network error occurred");
+      setMarkingIncomplete(false);
     }
   };
 
@@ -448,6 +479,11 @@ export default function QAVerificationDetail() {
   const pendingSplices = splices.filter((s) => !s.qaResult || s.qaResult === "pending");
 
   const isSplicingPhase = session?.status === "active_splicing" || session?.status === "splicing_pending_qa";
+  const isTerminal = !!session && ["completed", "cancelled", "incomplete"].includes(session.status);
+  const incompleteLabel =
+    session?.autoSubmittedAt
+      ? `INCOMPLETE — ${session.autoSubmittedMissingCount ?? 0} feeder(s) missing at submit time`
+      : "INCOMPLETE — CLOSED WITHOUT FULL VERIFICATION";
   const activeExpectedMpn = scans.find((s) => s.feederNumber === activeFeeder)?.expected?.mpn1 ?? null;
   const activeSpliceMpn = splices.find((s) => s.id === activeSpliceId)?.newSpoolMpn ?? null;
   const qaStepLabel = qaScanStep === "feeder"
@@ -484,8 +520,18 @@ export default function QAVerificationDetail() {
                 QA REVIEW: {session.id}
               </h1>
               {session.status === "splicing_pending_qa" && (
-                <Badge className="mt-1 font-mono text-[0.625rem] bg-orange-100 text-orange-800 dark:bg-orange-900/30 dark:text-orange-300 border-0">
+                <Badge className="mt-1 font-mono text-[0.625rem] bg-[#FFF4E5] text-[#B8860B] dark:bg-[#FFF4E5]/10 dark:text-[#F1B25B] border-0">
                   SPLICING QA (200%) — approve each splice, or use Approve All &amp; Complete to close the changeover
+                </Badge>
+              )}
+              {session.status === "incomplete" && (
+                <Badge className="mt-1 font-mono text-[0.625rem] bg-[#FFF4E5] text-[#B8860B] dark:bg-[#FFF4E5]/10 dark:text-[#F1B25B] border-0">
+                  {incompleteLabel}
+                </Badge>
+              )}
+              {session.status !== "incomplete" && session.autoSubmittedAt && (
+                <Badge className="mt-1 font-mono text-[0.625rem] bg-[#FFF4E5] text-[#B8860B] dark:bg-[#FFF4E5]/10 dark:text-[#F1B25B] border-0">
+                  AUTO-SUBMITTED — {session.autoSubmittedMissingCount ?? 0} feeder(s) missing at submit time
                 </Badge>
               )}
               <p className="text-xs text-muted-foreground font-mono mt-0.5">
@@ -495,13 +541,24 @@ export default function QAVerificationDetail() {
             </div>
           </div>
           <div className="flex items-center gap-2">
-            {!isLocked && session.status !== "qa_confirmed" && (
+            {!isTerminal && (
+              <Button
+                variant="outline"
+                onClick={handleMarkIncomplete}
+                disabled={markingIncomplete}
+                className="font-mono text-xs rounded-sm text-destructive border-destructive/40 hover:bg-destructive/10"
+              >
+                {markingIncomplete ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <AlertTriangle className="mr-2 h-4 w-4" />}
+                {markingIncomplete ? "Closing…" : "Mark Incomplete"}
+              </Button>
+            )}
+            {!isLocked && !isTerminal && (
               <Button onClick={acquireLock} disabled={locking} className="font-mono text-xs rounded-sm">
                 {locking && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                 {locking ? "Starting…" : "Start Review"}
               </Button>
             )}
-            {isLocked && allDone && pendingSplices.length === 0 && session.status !== "active_splicing" && (
+            {isLocked && !isTerminal && allDone && pendingSplices.length === 0 && session.status !== "active_splicing" && (
               <Button onClick={handleComplete} disabled={completing} className="font-mono text-xs rounded-sm">
                 {completing ? <Loader2 className="w-4 h-4 mr-1.5 animate-spin" /> : <FileText className="w-4 h-4 mr-1.5" />}
                 {completing ? "Completing…" : "Complete QA Review"}
@@ -513,10 +570,10 @@ export default function QAVerificationDetail() {
         {/* Progress bar */}
         <div className="flex items-center gap-4 text-xs font-mono text-muted-foreground">
           <span>Progress:</span>
-          <span className="text-green-600 dark:text-green-400">{manualConfirmedCount} confirmed</span>
-          {altAcceptedCount > 0 && <span className="text-amber-600 dark:text-amber-400">{altAcceptedCount} alternate</span>}
-          {failedCount > 0 && <span className="text-red-600 dark:text-red-400">{failedCount} failed</span>}
-          {pendingCount > 0 && <span className="text-amber-600 dark:text-amber-400">{pendingCount} pending</span>}
+          <span className="text-success dark:text-success">{manualConfirmedCount} confirmed</span>
+          {altAcceptedCount > 0 && <span className="text-[#B8860B] dark:text-[#F1B25B]">{altAcceptedCount} alternate</span>}
+          {failedCount > 0 && <span className="text-destructive">{failedCount} failed</span>}
+          {pendingCount > 0 && <span className="text-[#B8860B] dark:text-[#F1B25B]">{pendingCount} pending</span>}
           <span className="text-muted-foreground">/ {scans.length} total</span>
         </div>
 
@@ -561,7 +618,7 @@ export default function QAVerificationDetail() {
               <div className="border border-border rounded-sm p-3 space-y-3 bg-secondary/20">
                 {/* Guided step banner — mirrors the operator scanner */}
                 <div className="flex items-center justify-between gap-2">
-                  <div className={`text-xs font-mono font-bold px-2.5 py-1.5 rounded-sm ${qaScanStep === "feeder" ? "bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-100" : "bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300"}`}>
+                  <div className={`text-xs font-mono font-bold px-2.5 py-1.5 rounded-sm ${qaScanStep === "feeder" ? "bg-muted text-foreground dark:bg-muted dark:text-foreground" : "bg-[#FFF4E5] text-[#B8860B] dark:bg-[#FFF4E5]/10 dark:text-[#F1B25B]"}`}>
                     {qaStepLabel}
                   </div>
                   {qaScanStep === "mpn" && !scanning && (
@@ -599,17 +656,24 @@ export default function QAVerificationDetail() {
 
         {scanResult && (
           <div className={`p-3 rounded-sm border text-sm font-mono ${
-            scanResult.qaResult === "pass" ? "bg-green-50 border-green-200 text-green-800 dark:bg-green-950/20 dark:border-green-800 dark:text-green-300" :
-            scanResult.qaResult === "alternate_accepted" ? "bg-amber-50 border-amber-200 text-amber-800 dark:bg-amber-950/20 dark:border-amber-800 dark:text-amber-300" :
-            scanResult.qaResult === "fail" ? "bg-red-50 border-red-200 text-red-800 dark:bg-red-950/20 dark:border-red-800 dark:text-red-300" :
-            "bg-slate-50 border-slate-200 text-slate-800 dark:bg-slate-900 dark:border-slate-700 dark:text-slate-300"
+            scanResult.qaResult === "pass" ? "bg-success/10 border-success/30 text-success dark:text-success" :
+            scanResult.qaResult === "alternate_accepted" ? "bg-[#FFF4E5] border-[#FFF4E5] text-[#B8860B] dark:bg-[#FFF4E5]/10 dark:border-[#FFF4E5]/20 dark:text-[#F1B25B]" :
+            scanResult.qaResult === "fail" ? "bg-destructive/10 border-destructive/30 text-destructive dark:text-destructive" :
+            "bg-muted/50 border-border text-foreground dark:bg-primary"
           }`}>
             {scanResult.message}
           </div>
         )}
 
+        {session.status === "incomplete" && (
+          <div className="flex items-center gap-3 border border-[#B8860B]/50 bg-[#FFF4E5] dark:bg-[#FFF4E5]/10 dark:border-[#FFF4E5]/20 rounded-sm p-4 text-sm text-[#B8860B] dark:text-[#F1B25B] font-mono">
+            <AlertTriangle className="w-5 h-5 flex-shrink-0" />
+            <span>This changeover is closed as incomplete and is read-only. Missing feeders cannot be added now.</span>
+          </div>
+        )}
+
         {session.qaDiscrepancyFound && (
-          <div className="flex items-center gap-3 border border-red-300 bg-red-50 dark:bg-red-950/20 dark:border-red-800 rounded-sm p-4 text-sm text-red-800 dark:text-red-200 font-mono">
+          <div className="flex items-center gap-3 border border-destructive/30 bg-destructive/10 rounded-sm p-4 text-sm text-destructive font-mono">
             <AlertTriangle className="w-5 h-5 flex-shrink-0" />
             <span>Discrepancy found during QA review. See discrepancy report for details.</span>
           </div>
@@ -631,7 +695,7 @@ export default function QAVerificationDetail() {
               </thead>
               <tbody>
                 {scans.map((scan) => (
-                  <tr key={scan.id} className={`border-b border-border last:border-0 transition-colors ${scan.feederNumber === activeFeeder ? "bg-amber-50 dark:bg-amber-950/20" : "hover:bg-secondary/30"}`}>
+                  <tr key={scan.id} className={`border-b border-border last:border-0 transition-colors ${scan.feederNumber === activeFeeder ? "bg-[#FFF4E5] dark:bg-[#FFF4E5]/10" : "hover:bg-secondary/30"}`}>
                     <td className="p-3 font-bold text-xs">{scan.feederNumber}</td>
                     <td className="p-3 text-xs">
                       <div>{scan.expected?.mpn1 ?? "—"}</div>
@@ -710,7 +774,7 @@ export default function QAVerificationDetail() {
                                 size="sm"
                                 variant="outline"
                                 disabled={busySpliceId !== null}
-                                className="h-7 px-2 text-xs rounded-sm text-green-700 border-green-300 hover:bg-green-50 dark:text-green-400 dark:border-green-700"
+                                className="h-7 px-2 text-xs rounded-sm text-success border-success/40 hover:bg-success/10 dark:text-success"
                                 onClick={() => handleApproveSplice(splice.id)}
                               >
                                 <ThumbsUp className="w-3 h-3 mr-1" /> Approve
@@ -719,7 +783,7 @@ export default function QAVerificationDetail() {
                                 size="sm"
                                 variant="outline"
                                 disabled={busySpliceId !== null}
-                                className="h-7 px-2 text-xs rounded-sm text-red-700 border-red-300 hover:bg-red-50 dark:text-red-400 dark:border-red-700"
+                                className="h-7 px-2 text-xs rounded-sm text-destructive border-destructive/30 hover:bg-destructive/10 dark:border-destructive/40"
                                 onClick={() => handleRejectSplice(splice.id)}
                               >
                                 <ThumbsDown className="w-3 h-3 mr-1" /> Reject
@@ -739,7 +803,7 @@ export default function QAVerificationDetail() {
         )}
 
         {/* Bottom actions for completed review */}
-        {(session.status === "qa_confirmed" || session.status === "completed") && (
+        {isTerminal && (
           <div className="flex gap-3 mt-2">
             <Button variant="outline" onClick={() => setLocation("/feeder/qa-queue")} className="font-mono text-xs rounded-sm">
               Back to Queue

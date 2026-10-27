@@ -72,25 +72,37 @@ export type LoginEvent   = typeof loginEventsTable.$inferSelect;
 export type DbSizeLog    = typeof dbSizeLog.$inferSelect;
 export type BackupRun    = typeof backupRunsTable.$inferSelect;
 
-// Module 15 — report_archive_record: one row per report archived to the fixed
-// filesystem root (REPORT_ARCHIVE_ROOT). Mirrors the backup_runs pattern (file
-// path + size + checksum). Deduped per (report_type, related_entity_id) so a
-// session's canonical archive is written once regardless of how many times the
-// report is re-downloaded. Indefinite retention — never pruned.
+// Module 15 — report_archive_record: one row per report archived to the server
+// (primary root and, when enabled, a network mirror). Mirrors the backup_runs
+// pattern (file path + size + checksum). Deduped per (report_type,
+// related_entity_id) so re-submitting the same report cannot pile up rows or
+// duplicate files. Indefinite retention — never pruned.
 export const reportArchiveRecordTable = pgTable(
   "report_archive_record",
   {
     id:              uuid("id").primaryKey().defaultRandom(),
-    reportType:      text("report_type").notNull(),         // e.g. 'session'
+    reportType:      text("report_type").notNull(),         // e.g. 'session-report'
     relatedEntityId: text("related_entity_id").notNull(),   // e.g. legacy session id
-    filePath:        text("file_path").notNull(),
+    filePath:        text("file_path").notNull(),           // primary copy (PDF)
+    fileName:        text("file_name"),                     // SMT_Report_<ID>.pdf
     fileSizeBytes:   bigint("file_size_bytes", { mode: "number" }),
-    checksum:        text("checksum"),                      // sha256 hex of the archived file
+    checksum:        text("checksum"),                      // sha256 hex of the PDF
+    contentSha256:   text("content_sha256"),                // identity for idempotency
+    primaryStatus:   text("primary_status").notNull().default("pending"), // ok | failed
+    primaryAt:       timestamp("primary_at", { withTimezone: true }),
+    mirrorPath:      text("mirror_path"),
+    mirrorStatus:    text("mirror_status"),                 // ok | failed | skipped
+    mirrorAt:        timestamp("mirror_at", { withTimezone: true }),
+    attempts:        integer("attempts").notNull().default(0),
+    nextAttemptAt:   timestamp("next_attempt_at", { withTimezone: true }),
+    lastError:       text("last_error"),
     generatedAt:     timestamp("generated_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt:       timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => ({
     entityIdx:  uniqueIndex("report_archive_type_entity_idx").on(t.reportType, t.relatedEntityId),
     typeIdx:    index("report_archive_type_idx").on(t.reportType),
+    retryIdx:   index("report_archive_retry_idx").on(t.nextAttemptAt),
   })
 );
 

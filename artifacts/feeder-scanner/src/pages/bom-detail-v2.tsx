@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useMemo } from "react";
+import { useState, useRef, useEffect, useMemo, Fragment } from "react";
 import { useRoute, useLocation } from "wouter";
 import { useToast } from "@/hooks/use-toast";
 import { Button } from "@/components/ui/button";
@@ -40,6 +40,25 @@ export default function BomDetailV2() {
   const [revisions, setRevisions] = useState<RevisionType[]>([]);
   const [bomData, setBomData] = useState<any>(null);
   const [isUploading, setIsUploading] = useState(false);
+
+  // Line/machine roster (to resolve the header's Line/Machine chips to names).
+  const [lineOptions, setLineOptions] = useState<
+    { id: number; name: string; machines: { id: number; value: string }[] }[]
+  >([]);
+  useEffect(() => {
+    let active = true;
+    fetch(`${API_BASE}/api/lines`, { credentials: "include" })
+      .then((res) => (res.ok ? res.json() : { lines: [] }))
+      .then((data) => {
+        if (active) setLineOptions(Array.isArray(data.lines) ? data.lines : []);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+  const bomLine = lineOptions.find((l) => String(l.id) === String(bomData?.lineId ?? ""));
+  const bomMachine = bomLine?.machines.find((m) => String(m.id) === String(bomData?.machineId ?? ""));
 
   // Mode (view/edit) handling
   const [mode, setMode] = useState<'view' | 'edit'>('view');
@@ -123,6 +142,9 @@ export default function BomDetailV2() {
   const [itemSearch, setItemSearch] = useState("");
   const [selectedItemIds, setSelectedItemIds] = useState<Set<number>>(new Set());
   const [bulkDeleteConfirmOpen, setBulkDeleteConfirmOpen] = useState(false);
+  const [bulkEditOpen, setBulkEditOpen] = useState(false);
+  const [bulkEditForm, setBulkEditForm] = useState<Record<string, string>>({});
+  const [isBulkEditing, setIsBulkEditing] = useState(false);
   const [isBulkDeleting, setIsBulkDeleting] = useState(false);
 
   // Trash filter & bulk selection
@@ -133,21 +155,33 @@ export default function BomDetailV2() {
 
   const filteredItems = useMemo(() => {
     const q = itemSearch.trim().toLowerCase();
-    if (!q) return items;
-    return items.filter((item) => {
-      const haystack = [
-        item.srNo, item.feederNumber, item.ucalIntPn, item.internalPartNumber,
-        item.reference, item.referenceLocation, item.description,
-        item.package, item.packageDescription,
-        item.make1, item.mpn1, item.make2, item.mpn2, item.make3, item.mpn3,
-        item.make4, item.mpn4, item.make5, item.mpn5, item.make6, item.mpn6,
-        item.make7, item.mpn7, item.make8, item.mpn8,
-        item.remarks, item.action,
-      ]
-        .filter(Boolean)
-        .join(" ")
-        .toLowerCase();
-      return haystack.includes(q);
+    const base = q
+      ? items.filter((item) => {
+          const haystack = [
+            item.srNo, item.feederNumber, item.ucalIntPn, item.internalPartNumber,
+            item.reference, item.referenceLocation, item.description,
+            item.package, item.packageDescription,
+            item.make1, item.mpn1, item.make2, item.mpn2, item.make3, item.mpn3,
+            item.make4, item.mpn4, item.make5, item.mpn5, item.make6, item.mpn6,
+            item.make7, item.mpn7, item.make8, item.mpn8,
+            item.remarks, item.action,
+          ]
+            .filter(Boolean)
+            .join(" ")
+            .toLowerCase();
+          return haystack.includes(q);
+        })
+      : items;
+    // Rows follow the Sr No: numeric-aware (1, 2, 3, 13 — not 1, 13, 2), items
+    // without a numeric Sr No fall in after the numbered ones, then feeder #.
+    const srRank = (sr: unknown) => {
+      const n = parseFloat(String(sr ?? ""));
+      return Number.isFinite(n) ? n : Number.POSITIVE_INFINITY;
+    };
+    return [...base].sort((a, b) => {
+      const d = srRank(a.srNo) - srRank(b.srNo);
+      if (d !== 0) return d;
+      return String(a.feederNumber ?? "").localeCompare(String(b.feederNumber ?? ""));
     });
   }, [items, itemSearch]);
 
@@ -222,6 +256,79 @@ export default function BomDetailV2() {
       toast({ title: "Error", description: "Failed to delete selected items", variant: "destructive" });
     } finally {
       setIsBulkDeleting(false);
+    }
+  };
+
+  // Bulk edit applies only the fields the user filled in — blank stays unchanged.
+  const bulkEditFields: Array<{ key: string; label: string; type?: string }> = [
+    { key: "quantity", label: "Required Qty", type: "number" },
+    { key: "referenceLocation", label: "Ref Location" },
+    { key: "description", label: "Description" },
+    { key: "values", label: "Values" },
+    { key: "packageDescription", label: "Package" },
+    { key: "make1", label: "Make 1" },
+    { key: "mpn1", label: "MPN 1" },
+    { key: "make2", label: "Make 2" },
+    { key: "mpn2", label: "MPN 2" },
+    { key: "make3", label: "Make 3" },
+    { key: "mpn3", label: "MPN 3" },
+    { key: "make4", label: "Make 4" },
+    { key: "mpn4", label: "MPN 4" },
+    { key: "make5", label: "Make 5" },
+    { key: "mpn5", label: "MPN 5" },
+    { key: "make6", label: "Make 6" },
+    { key: "mpn6", label: "MPN 6" },
+    { key: "make7", label: "Make 7" },
+    { key: "mpn7", label: "MPN 7" },
+    { key: "make8", label: "Make 8" },
+    { key: "mpn8", label: "MPN 8" },
+    { key: "remarks", label: "Remarks" },
+    { key: "action", label: "Action" },
+  ];
+
+  const bulkEditApply = async () => {
+    const ids = Array.from(selectedItemIds);
+    if (ids.length === 0) return;
+    const body: Record<string, string | number> = {};
+    for (const f of bulkEditFields) {
+      const s = String(bulkEditForm[f.key] ?? "").trim();
+      if (s !== "") body[f.key] = f.type === "number" && Number.isFinite(Number(s)) ? Number(s) : s;
+    }
+    if (Object.keys(body).length === 0) {
+      toast({ title: "Nothing to update", description: "Fill at least one field. Blank fields are left unchanged.", variant: "destructive" });
+      return;
+    }
+    setIsBulkEditing(true);
+    try {
+      const results = await Promise.allSettled(
+        ids.map((id) =>
+          fetch(`${API_BASE}/api/bom-items/${id}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            credentials: "include",
+            body: JSON.stringify(body),
+          }).then((res) => {
+            if (!res.ok) throw new Error(`Failed to update item ${id}`);
+          })
+        )
+      );
+      const failed = results.filter((r) => r.status === "rejected").length;
+      const succeeded = ids.length - failed;
+      if (succeeded > 0) {
+        toast({ title: "Success", description: `${succeeded} item${succeeded === 1 ? "" : "s"} updated` });
+      }
+      if (failed > 0) {
+        toast({ title: "Partial failure", description: `${failed} item${failed === 1 ? "" : "s"} could not be updated`, variant: "destructive" });
+      }
+      setBulkEditOpen(false);
+      setBulkEditForm({});
+      clearSelection();
+      fetchBomData();
+    } catch (error) {
+      logger.error({ error }, "Error bulk-editing items:");
+      toast({ title: "Error", description: "Failed to update selected items", variant: "destructive" });
+    } finally {
+      setIsBulkEditing(false);
     }
   };
 
@@ -393,6 +500,7 @@ export default function BomDetailV2() {
     quantity: "1",
     reference: "",
     description: "",
+    values: "",
     package: "",
     make1: "", mpn1: "",
     make2: "", mpn2: "",
@@ -431,6 +539,7 @@ export default function BomDetailV2() {
     detailConfirmOpen ||
     showRevisionModal ||
     bulkDeleteConfirmOpen ||
+    bulkEditOpen ||
     bulkPermanentConfirmOpen ||
     showDeleteConfirm !== null ||
     showPermanentDeleteConfirm !== null;
@@ -459,11 +568,11 @@ export default function BomDetailV2() {
   };
 
   // ========== BUTTON STYLE CLASSES ==========
-  const btnPrimary = "bg-orange-500 hover:bg-orange-600 text-white border-0";
-  const btnSecondary = "bg-orange-500 hover:bg-orange-600 text-white border-0";
-  const btnDanger = "bg-orange-500 hover:bg-orange-600 text-white border-0";
-  const btnRestore = "bg-orange-500 hover:bg-orange-600 text-white border-0";
-  const btnIcon = "p-1 bg-orange-500 hover:bg-orange-600 text-white rounded-md border-0";
+  const btnPrimary = "bg-primary hover:bg-primary/90 text-primary-foreground border-0";
+  const btnSecondary = "bg-primary hover:bg-primary/90 text-primary-foreground border-0";
+  const btnDanger = "bg-primary hover:bg-primary/90 text-primary-foreground border-0";
+  const btnRestore = "bg-primary hover:bg-primary/90 text-primary-foreground border-0";
+  const btnIcon = "p-1 bg-primary hover:bg-primary/90 text-primary-foreground rounded-md border-0";
 
   // ========== FORM HANDLERS ==========
 
@@ -504,6 +613,7 @@ export default function BomDetailV2() {
       quantity: newItem.quantity,
       reference: newItem.reference || undefined,
       description: newItem.description || undefined,
+      values: newItem.values || undefined,
       package: newItem.package || undefined,
       make1: newItem.make1 || undefined,
       mpn1: newItem.mpn1 || undefined,
@@ -538,7 +648,7 @@ export default function BomDetailV2() {
       toast({ title: "Success", description: "Item added to BOM" });
       setNewItem({
         srNo: "", feederNumber: "", ucalIntPn: "", quantity: "1",
-        reference: "", description: "", package: "",
+        reference: "", description: "", values: "", package: "",
         make1: "", mpn1: "", make2: "", mpn2: "", make3: "", mpn3: "",
         make4: "", mpn4: "", make5: "", mpn5: "", make6: "", mpn6: "",
         make7: "", mpn7: "", make8: "", mpn8: "",
@@ -706,6 +816,7 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
             "feeder no.",
             "feeder number",
           ];
+          const srNoAliases = ["srno", "sr no", "sr", "s/no", "sl", "slno", "serial no", "serial"];
           const ucalIntPnAliases = [
             "ucalinternalpartnumber",
             "internalpartnumber",
@@ -715,6 +826,7 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
             "part no",
           ];
           const descriptionAliases = ["description", "desc", "componentvalues", "component value"];
+          const valuesAliases = ["values", "value"];
           const packageAliases = ["packagedescription", "package description", "package"];
           const referenceAliases = ["reference", "ref", "referencelocation"];
           const quantityAliases = ["quantity", "qty", "requiredqty"];
@@ -729,8 +841,10 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
 
           let headerIndex = -1;
           let feederIndex = -1;
+          let srNoIndex = -1;
           let ucalIntPnIndex = -1;
           let descriptionIndex = -1;
+          let valuesIndex = -1;
           let packageIndex = -1;
           let referenceIndex = -1;
           let quantityIndex = -1;
@@ -750,8 +864,10 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
             if (maybeFeederIndex !== -1) {
               headerIndex = i;
               feederIndex = maybeFeederIndex;
+              srNoIndex = findColumnIndex(row, srNoAliases);
               ucalIntPnIndex = findColumnIndex(row, ucalIntPnAliases);
               descriptionIndex = findColumnIndex(row, descriptionAliases);
+              valuesIndex = findColumnIndex(row, valuesAliases);
               packageIndex = findColumnIndex(row, packageAliases);
               referenceIndex = findColumnIndex(row, referenceAliases);
               quantityIndex = findColumnIndex(row, quantityAliases);
@@ -792,13 +908,17 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
 
             const payload = {
               bomId,
-              srNo: undefined as string | undefined,
+              // Sr No straight from the CSV when the file has the column; blank or
+              // missing and the server assigns the next sequence number (max+1),
+              // which orders 1..N for a CSV without any Sr No column.
+              srNo: srNoIndex >= 0 ? cleanCell(row[srNoIndex] ?? "") || undefined : undefined,
               feederNumber,
               ucalIntPn: ucalIntPnIndex >= 0 ? cleanCell(row[ucalIntPnIndex] ?? "") || undefined : undefined,
               quantity: quantityIndex >= 0 && row[quantityIndex] ? Number(row[quantityIndex]) || 1 : 1,
               reference: referenceIndex >= 0 ? cleanCell(row[referenceIndex] ?? "") || undefined : undefined,
               description: descriptionIndex >= 0 ? cleanCell(row[descriptionIndex] ?? "") || undefined : undefined,
               package: packageIndex >= 0 ? cleanCell(row[packageIndex] ?? "") || undefined : undefined,
+              values: valuesIndex >= 0 ? cleanCell(row[valuesIndex] ?? "") || undefined : undefined,
               make1: make1Index >= 0 ? cleanCell(row[make1Index] ?? "") || undefined : undefined,
               mpn1: mpn1Index >= 0 ? cleanCell(row[mpn1Index] ?? "") || undefined : undefined,
               make2: make2Index >= 0 ? cleanCell(row[make2Index] ?? "") || undefined : undefined,
@@ -853,7 +973,7 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
   // ========== RENDER HELPERS ==========
 
   const renderBomHeader = () => (
-    <div className="bg-white rounded-lg shadow-md border border-gray-200 p-6 mb-6">
+    <div className="bg-card rounded-lg shadow-md border border-border p-6 mb-6">
       <div className="flex items-start justify-between mb-4">
         <div className="flex-1">
           <div className="flex items-center gap-3 mb-2">
@@ -863,50 +983,65 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
             >
               <ChevronLeft className="w-4 h-4" />
             </Button>
-            <h1 className="text-3xl font-bold text-navy">{bomData?.name}</h1>
+            <h1 className="text-3xl font-bold text-primary">{bomData?.name}</h1>
             {bomData?.revisionLabel && (
-              <span className="bg-blue-100 text-navy px-3 py-1 rounded-full font-semibold text-sm">
+              <span className="bg-accent text-primary px-3 py-1 rounded-full font-semibold text-sm">
                 {bomData.revisionLabel}
               </span>
             )}
             {isEditMode && (
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-orange-100 px-3 py-1 text-sm font-semibold text-orange-700">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-[#FFF4E5] px-3 py-1 text-sm font-semibold text-[#B8860B]">
                 <Edit2 className="h-3.5 w-3.5" />
                 Editing
               </span>
             )}
             {isLocked && (
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-red-100 px-3 py-1 text-sm font-semibold text-red-700">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-[#FEE4E2] px-3 py-1 text-sm font-semibold text-[#B42318]">
                 {(bomData.status ?? '').toLowerCase() === 'hold' ? 'On Hold' : 'Locked'} · read-only
               </span>
             )}
           </div>
           {bomData?.description && (
-            <p className="text-gray-600 text-sm ml-11">{bomData.description}</p>
+            <p className="text-muted-foreground text-sm ml-11">{bomData.description}</p>
           )}
-          {isViewMode && (bomData?.version || bomData?.product || bomData?.customer) && (
+          {isViewMode && (bomData?.version || bomData?.product || bomData?.customer || bomData?.cavityCount || bomData?.lineId) && (
             <div className="ml-11 mt-2 flex flex-wrap gap-2">
               {bomData?.version && (
-                <span className="rounded-full bg-gray-100 px-3 py-1 text-xs font-medium text-gray-700">
+                <span className="rounded-full bg-muted px-3 py-1 text-xs font-medium text-foreground">
                   Version: {bomData.version}
                 </span>
               )}
               {bomData?.product && (
-                <span className="rounded-full bg-gray-100 px-3 py-1 text-xs font-medium text-gray-700">
+                <span className="rounded-full bg-muted px-3 py-1 text-xs font-medium text-foreground">
                   Product: {bomData.product}
                 </span>
               )}
               {bomData?.customer && (
-                <span className="rounded-full bg-gray-100 px-3 py-1 text-xs font-medium text-gray-700">
+                <span className="rounded-full bg-muted px-3 py-1 text-xs font-medium text-foreground">
                   Customer: {bomData.customer}
+                </span>
+              )}
+              {Number(bomData?.cavityCount) >= 1 && (
+                <span className="rounded-full bg-muted px-3 py-1 text-xs font-medium text-foreground">
+                  Cavity Count: {bomData.cavityCount}
+                </span>
+              )}
+              {bomLine && bomData?.lineId && (
+                <span className="rounded-full bg-muted px-3 py-1 text-xs font-medium text-foreground">
+                  Line: {bomLine.name}
+                </span>
+              )}
+              {bomMachine && bomData?.machineId && (
+                <span className="rounded-full bg-muted px-3 py-1 text-xs font-medium text-foreground">
+                  Machine: {bomMachine.value}
                 </span>
               )}
             </div>
           )}
         </div>
         <div className="text-right">
-          <div className="text-2xl font-bold text-navy">{bomData?.itemCount || 0}</div>
-          <div className="text-xs text-gray-500">Items</div>
+          <div className="text-2xl font-bold text-primary">{bomData?.itemCount || 0}</div>
+          <div className="text-xs text-muted-foreground">Items</div>
         </div>
       </div>
 
@@ -916,7 +1051,7 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
           <Button
             variant="outline"
             onClick={() => setReimportOpen(true)}
-            className="px-4 py-2 rounded-lg border-navy text-navy font-semibold"
+            className="px-4 py-2 rounded-lg border-primary text-primary font-semibold"
           >
             <Upload className="w-4 h-4 mr-2" />
             Re-import BOM
@@ -930,29 +1065,29 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
 
       {/* Revision Breadcrumb */}
       {revisions.length > 0 && (
-        <div className="mb-4 rounded-2xl border border-blue-200 bg-gradient-to-br from-blue-50 via-white to-orange-50 shadow-sm overflow-hidden">
+        <div className="mb-4 rounded-xl border border-border bg-card overflow-hidden">
           <div className="flex flex-col gap-4 p-4 sm:p-5">
             <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
               <div>
-                <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-[0.2em] text-blue-700">
+                <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-[0.2em] text-accent-foreground">
                   <History className="h-4 w-4" />
                   Revision Trail
                 </div>
-                <h3 className="mt-2 text-lg font-bold text-navy">Latest revision card</h3>
-                <p className="mt-1 text-sm text-gray-600">
+                <h3 className="mt-2 text-lg font-bold text-primary">Latest revision card</h3>
+                <p className="mt-1 text-sm text-muted-foreground">
                   The newest revision is highlighted here for quick access.
                 </p>
               </div>
               {latestRevision && (
-                <div className="rounded-xl border border-green-200 bg-green-50 px-4 py-3 text-sm shadow-sm">
-                  <div className="flex items-center gap-2 text-green-700 font-bold uppercase tracking-wide text-xs">
+                <div className="rounded-xl border border-success/30 bg-success/10 px-4 py-3 text-sm shadow-sm">
+                  <div className="flex items-center gap-2 text-success font-bold uppercase tracking-wide text-xs">
                     <BadgeCheck className="h-4 w-4" />
                     Latest Revision
                   </div>
-                  <div className="mt-1 text-base font-bold text-green-900">
+                  <div className="mt-1 text-base font-bold text-success">
                     {latestRevision.revisionLabel || "Original"}
                   </div>
-                  <div className="text-xs text-green-700">
+                  <div className="text-xs text-success">
                     BOM #{latestRevision.id}
                     {latestRevision.createdAt ? ` • ${format(new Date(latestRevision.createdAt), "dd-MMM-yyyy HH:mm")}` : ""}
                   </div>
@@ -960,7 +1095,7 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
               )}
             </div>
 
-            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.18em] text-gray-500">
+            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.18em] text-muted-foreground">
               <GitBranch className="h-4 w-4" />
               All revisions
             </div>
@@ -974,29 +1109,29 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
                     onClick={() => setLocation(`/bom/${rev.id}?mode=view`)}
                     className={`group min-w-[140px] rounded-xl border px-4 py-3 text-left transition-all duration-200 ${
                       isLatestCard
-                        ? "border-green-300 bg-green-50 shadow-sm ring-1 ring-green-200 hover:bg-green-100"
-                        : "border-blue-200 bg-white hover:border-orange-300 hover:bg-orange-50"
+                        ? "border-success/40 bg-success/10 shadow-sm ring-1 ring-success/30 hover:bg-success/10"
+                        : "border-border bg-muted/30 hover:border-ring hover:bg-accent"
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-bold text-navy group-hover:text-orange-700">
+                      <span className="text-sm font-bold text-primary group-hover:text-accent-foreground">
                         {rev.revisionLabel || "Original"}
                       </span>
                       {isLatestCard ? (
-                        <span className="rounded-full bg-green-600 px-2 py-0.5 text-[0.625rem] font-bold uppercase tracking-wide text-white">
+                        <span className="rounded-full bg-success px-2 py-0.5 text-[0.625rem] font-bold uppercase tracking-wide text-white">
                           Latest
                         </span>
                       ) : (
-                        <span className="rounded-full bg-blue-100 px-2 py-0.5 text-[0.625rem] font-bold uppercase tracking-wide text-blue-700">
+                        <span className="rounded-full bg-accent px-2 py-0.5 text-[0.625rem] font-bold uppercase tracking-wide text-accent-foreground">
                           Revision
                         </span>
                       )}
                     </div>
-                    <div className="mt-1 text-xs text-gray-500">
+                    <div className="mt-1 text-xs text-muted-foreground">
                       BOM #{rev.id}
                     </div>
                     {rev.createdAt && (
-                      <div className="mt-1 text-xs text-gray-500">
+                      <div className="mt-1 text-xs text-muted-foreground">
                         {format(new Date(rev.createdAt), "dd-MMM-yyyy HH:mm")}
                       </div>
                     )}
@@ -1010,10 +1145,10 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
 
       {/* Mode Toggle & Actions */}
       <div className="flex items-center justify-between">
-        <div className="inline-flex gap-1 rounded-lg border border-gray-200 bg-gray-100 p-1">
+        <div className="inline-flex gap-1 rounded-lg border border-border bg-muted p-1">
           <Button
             onClick={switchToViewMode}
-            className={`px-4 py-2 rounded-md border-0 ${isViewMode ? "bg-white text-navy shadow-sm" : "bg-transparent text-gray-600 hover:bg-white/60"}`}
+            className={`px-4 py-2 rounded-md border-0 ${isViewMode ? "bg-card text-primary shadow-sm" : "bg-transparent text-muted-foreground hover:bg-muted/60"}`}
           >
             <Eye className="w-4 h-4 mr-2" />
             View
@@ -1022,7 +1157,7 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
             onClick={switchToEditMode}
             disabled={isLocked}
             title={isLocked ? "Release this revision to edit" : undefined}
-            className={`px-4 py-2 rounded-md border-0 ${isEditMode ? "bg-orange-500 text-white shadow-sm" : "bg-transparent text-gray-600 hover:bg-white/60"} ${isLocked ? "opacity-50 cursor-not-allowed" : ""}`}
+            className={`px-4 py-2 rounded-md border-0 ${isEditMode ? "bg-primary text-primary-foreground shadow-sm" : "bg-transparent text-muted-foreground hover:bg-muted/60"} ${isLocked ? "opacity-50 cursor-not-allowed" : ""}`}
           >
             <Edit2 className="w-4 h-4 mr-2" />
             Edit
@@ -1096,24 +1231,24 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
     return (
       <div className="p-6 w-full animate-pulse">
         {/* Header skeleton */}
-        <div className="mb-6 rounded-lg border border-gray-200 bg-white p-6 shadow-sm">
+        <div className="mb-6 rounded-lg border border-border bg-card p-6 shadow-sm">
           <div className="flex items-center gap-3">
-            <div className="h-9 w-9 rounded bg-gray-200" />
-            <div className="h-7 w-48 rounded bg-gray-200" />
-            <div className="h-6 w-20 rounded-full bg-gray-100" />
+            <div className="h-9 w-9 rounded bg-muted" />
+            <div className="h-7 w-48 rounded bg-muted" />
+            <div className="h-6 w-20 rounded-full bg-muted" />
           </div>
-          <div className="mt-3 ml-11 h-4 w-64 rounded bg-gray-100" />
+          <div className="mt-3 ml-11 h-4 w-64 rounded bg-muted" />
         </div>
         {/* Toolbar skeleton */}
         <div className="mb-4 flex justify-between">
-          <div className="h-10 w-40 rounded-lg bg-gray-200" />
-          <div className="h-10 w-32 rounded-lg bg-gray-100" />
+          <div className="h-10 w-40 rounded-lg bg-muted" />
+          <div className="h-10 w-32 rounded-lg bg-muted" />
         </div>
         {/* Table skeleton */}
-        <div className="rounded-lg border border-gray-200 bg-white p-6 shadow-sm">
-          <div className="mb-4 h-6 w-full rounded bg-gray-100" />
+        <div className="rounded-lg border border-border bg-card p-6 shadow-sm">
+          <div className="mb-4 h-6 w-full rounded bg-muted" />
           {[...Array(6)].map((_, i) => (
-            <div key={i} className="mb-3 h-5 w-full rounded bg-gray-100" />
+            <div key={i} className="mb-3 h-5 w-full rounded bg-muted" />
           ))}
         </div>
       </div>
@@ -1123,9 +1258,9 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
   if (!bomData) {
     return (
       <div className="p-6 w-full">
-        <div className="flex flex-col items-center justify-center gap-3 rounded-lg border border-gray-200 bg-white py-24 shadow-sm">
-          <AlertTriangle className="w-8 h-8 text-orange-500" />
-          <p className="text-sm font-medium text-gray-600">This BOM could not be loaded.</p>
+        <div className="flex flex-col items-center justify-center gap-3 rounded-lg border border-border bg-card py-24 shadow-sm">
+          <AlertTriangle className="w-8 h-8 text-primary" />
+          <p className="text-sm font-medium text-muted-foreground">This BOM could not be loaded.</p>
           <Button onClick={() => setLocation("/bom")} className={`${btnSecondary} px-4 py-2 rounded-lg`}>
             <ChevronLeft className="w-4 h-4 mr-2" />
             Back to BOMs
@@ -1142,11 +1277,11 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
       {/* Main Content - Tabs or View */}
       {!showTrash ? (
         // VIEW/EDIT ITEMS TABLE
-        <div className="bg-white rounded-lg shadow-md border border-gray-200 p-6">
+        <div className="bg-card rounded-lg shadow-md border border-border p-6">
           {/* Filter toolbar */}
           <div className="mb-4 flex flex-wrap items-center gap-3">
             <div className="relative flex-1 min-w-[220px]">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
               <Input
                 value={itemSearch}
                 onChange={(e) => setItemSearch(e.target.value)}
@@ -1154,18 +1289,22 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
                 className="pl-9"
               />
             </div>
-            <span className="text-sm text-gray-500">
+            <span className="text-sm text-muted-foreground">
               {filteredItems.length} of {items.length} item{items.length === 1 ? "" : "s"}
             </span>
           </div>
 
           {/* Bulk action bar */}
           {isEditMode && selectedItemIds.size > 0 && (
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-orange-200 bg-orange-50 px-4 py-3">
-              <span className="text-sm font-semibold text-orange-800">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border-[#FFF4E5] bg-[#FFF4E5] dark:bg-[#FFF4E5]/10 dark:border-[#FFF4E5]/20 px-4 py-3">
+              <span className="text-sm font-semibold text-[#B8860B] dark:text-[#F1B25B]">
                 {selectedItemIds.size} selected
               </span>
               <div className="flex items-center gap-2">
+                <Button onClick={() => setBulkEditOpen(true)} className={`${btnSecondary} px-4 py-2 rounded-lg`}>
+                  <Edit2 className="w-4 h-4 mr-2" />
+                  Edit Selected
+                </Button>
                 <Button onClick={() => setBulkDeleteConfirmOpen(true)} className={`${btnDanger} px-4 py-2 rounded-lg`}>
                   <Trash2 className="w-4 h-4 mr-2" />
                   Delete Selected
@@ -1179,10 +1318,10 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
 
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
-              <thead className="bg-gray-50 border-b border-gray-200">
+              <thead className="bg-muted/50 border-b border-border">
                 <tr>
                   {isEditMode && (
-                    <th className="px-4 py-3 text-center font-semibold text-gray-700">
+                    <th className="px-4 py-3 text-center font-semibold text-foreground">
                       <Checkbox
                         checked={allOnPageSelected}
                         onCheckedChange={toggleSelectAllOnPage}
@@ -1190,24 +1329,39 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
                       />
                     </th>
                   )}
-                  <th className="px-4 py-3 text-left font-semibold text-gray-700 sticky left-0 bg-gray-50 z-10">SR No</th>
-                  <th className="px-4 py-3 text-left font-semibold text-gray-700 sticky left-12 bg-gray-50 z-10">Feeder #</th>
-                  <th className="px-4 py-3 text-left font-semibold text-gray-700">UCAL Int PN</th>
-                  <th className="px-4 py-3 text-left font-semibold text-gray-700">QTY</th>
-                  <th className="px-4 py-3 text-left font-semibold text-gray-700">REF</th>
-                  <th className="px-4 py-3 text-left font-semibold text-gray-700">DESC</th>
-                  <th className="px-4 py-3 text-left font-semibold text-gray-700">PKG</th>
-                  <th className="px-4 py-3 text-left font-semibold text-gray-700">Make 1 / MPN</th>
-                  <th className="px-4 py-3 text-left font-semibold text-gray-700">Alternates (MPN 2-8)</th>
-                  <th className="px-4 py-3 text-left font-semibold text-gray-700">Remarks</th>
-                  <th className="px-4 py-3 text-left font-semibold text-gray-700">Action</th>
-                  {isEditMode && <th className="px-4 py-3 text-center font-semibold text-gray-700">Operations</th>}
+                  <th className="px-4 py-3 text-left font-semibold text-foreground sticky left-0 bg-muted/50 z-10">SR NO</th>
+                  <th className="px-4 py-3 text-left font-semibold text-foreground sticky left-12 bg-muted/50 z-10">Feeder Number</th>
+                  <th className="px-4 py-3 text-left font-semibold text-foreground">UCAL Internal Part Number</th>
+                  <th className="px-4 py-3 text-left font-semibold text-foreground">Required Qty</th>
+                  <th className="px-4 py-3 text-left font-semibold text-foreground">Ref Location</th>
+                  <th className="px-4 py-3 text-left font-semibold text-foreground">Description</th>
+                  <th className="px-4 py-3 text-left font-semibold text-foreground">Values</th>
+                  <th className="px-4 py-3 text-left font-semibold text-foreground">Package</th>
+                  <th className="px-4 py-3 text-left font-semibold text-foreground">Make 1</th>
+                  <th className="px-4 py-3 text-left font-semibold text-foreground">MPN 1</th>
+                  <th className="px-4 py-3 text-left font-semibold text-foreground">Make 2</th>
+                  <th className="px-4 py-3 text-left font-semibold text-foreground">MPN 2</th>
+                  <th className="px-4 py-3 text-left font-semibold text-foreground">Make 3</th>
+                  <th className="px-4 py-3 text-left font-semibold text-foreground">MPN 3</th>
+                  <th className="px-4 py-3 text-left font-semibold text-foreground">Make 4</th>
+                  <th className="px-4 py-3 text-left font-semibold text-foreground">MPN 4</th>
+                  <th className="px-4 py-3 text-left font-semibold text-foreground">Make 5</th>
+                  <th className="px-4 py-3 text-left font-semibold text-foreground">MPN 5</th>
+                  <th className="px-4 py-3 text-left font-semibold text-foreground">Make 6</th>
+                  <th className="px-4 py-3 text-left font-semibold text-foreground">MPN 6</th>
+                  <th className="px-4 py-3 text-left font-semibold text-foreground">Make 7</th>
+                  <th className="px-4 py-3 text-left font-semibold text-foreground">MPN 7</th>
+                  <th className="px-4 py-3 text-left font-semibold text-foreground">Make 8</th>
+                  <th className="px-4 py-3 text-left font-semibold text-foreground">MPN 8</th>
+                  <th className="px-4 py-3 text-left font-semibold text-foreground">Remarks</th>
+                  <th className="px-4 py-3 text-left font-semibold text-foreground">Action</th>
+                  {isEditMode && <th className="px-4 py-3 text-center font-semibold text-foreground">Operations</th>}
                 </tr>
               </thead>
               <tbody>
                 {paginatedItems.length === 0 ? (
                   <tr>
-                    <td colSpan={isEditMode ? 13 : 11} className="px-4 py-8 text-center text-gray-500">
+                    <td colSpan={isEditMode ? 27 : 26} className="px-4 py-8 text-center text-muted-foreground">
                       {itemSearch ? "No items match your filter" : "No items in this BOM"}
                     </td>
                   </tr>
@@ -1216,7 +1370,7 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
                     const rowId = Number(item.id);
                     const isSelected = selectedItemIds.has(rowId);
                     return (
-                    <tr key={item.id} className={`border-b border-gray-100 hover:bg-blue-50 ${isSelected ? "bg-orange-50" : ""}`}>
+                    <tr key={item.id} className={`border-b border-border hover:bg-accent ${isSelected ? "bg-accent" : ""}`}>
                       {isEditMode && (
                         <td className="px-4 py-3 text-center">
                           <Checkbox
@@ -1226,34 +1380,23 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
                           />
                         </td>
                       )}
-                      <td className="px-4 py-3 font-mono text-gray-700 sticky left-0 bg-white group-hover:bg-blue-50">{item.srNo}</td>
-                      <td className="px-4 py-3 font-mono text-gray-700 sticky left-12 bg-white group-hover:bg-blue-50">{item.feederNumber}</td>
-                      <td className="px-4 py-3 text-gray-700">{item.ucalIntPn || item.internalPartNumber || item.partNumber || item.rdeplyPartNo || item.internalId}</td>
-                      <td className="px-4 py-3 text-gray-700">{item.quantity}</td>
-                      <td className="px-4 py-3 text-gray-700">{item.reference || item.referenceLocation || item.referenceDesignator || item.reference_designator || item.ref || item.refdes || item.location || "-"}</td>
-                      <td className="px-4 py-3 text-gray-700 max-w-xs truncate">{item.description}</td>
-                      <td className="px-4 py-3 text-gray-700">{item.package || item.packageDescription || item.package_description || item.pack || item.packageDesc || item.packageName || "-"}</td>
-                      <td className="px-4 py-3 text-gray-700">{item.make1} / {item.mpn1}</td>
-                      <td className="px-4 py-3 text-gray-700">
-                        {(() => {
-                          const alts = [2, 3, 4, 5, 6, 7, 8]
-                            .map((n) => ({ make: item[`make${n}`], mpn: item[`mpn${n}`], n }))
-                            .filter((a) => a.make || a.mpn);
-                          if (alts.length === 0) return "-";
-                          return (
-                            <div className="flex flex-col gap-0.5">
-                              {alts.map((a) => (
-                                <span key={a.n} className="text-xs whitespace-nowrap">
-                                  <span className="text-gray-400">#{a.n}</span> {a.make || "—"} / {a.mpn || "—"}
-                                </span>
-                              ))}
-                            </div>
-                          );
-                        })()}
-                      </td>
-                      <td className="px-4 py-3 text-gray-700 max-w-xs truncate">{item.remarks}</td>
+                      <td className="px-4 py-3 font-mono text-foreground sticky left-0 bg-card group-hover:bg-accent">{item.srNo}</td>
+                      <td className="px-4 py-3 font-mono text-foreground sticky left-12 bg-card group-hover:bg-accent">{item.feederNumber}</td>
+                      <td className="px-4 py-3 text-foreground whitespace-nowrap">{item.internalPartNumber || item.ucalIntPn || "-"}</td>
+                      <td className="px-4 py-3 text-foreground">{item.quantity ?? item.requiredQty ?? "-"}</td>
+                      <td className="px-4 py-3 text-foreground whitespace-nowrap">{item.referenceLocation || item.reference || "-"}</td>
+                      <td className="px-4 py-3 text-foreground whitespace-normal break-words">{item.description}</td>
+                      <td className="px-4 py-3 text-foreground whitespace-normal break-words">{item.values || "-"}</td>
+                      <td className="px-4 py-3 text-foreground whitespace-nowrap">{item.packageDescription || item.package || "-"}</td>
+                      {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
+                        <Fragment key={`mk${n}`}>
+                          <td className="px-4 py-3 text-foreground whitespace-nowrap">{item[`make${n}`] || "-"}</td>
+                          <td className="px-4 py-3 text-foreground whitespace-nowrap">{item[`mpn${n}`] || "-"}</td>
+                        </Fragment>
+                      ))}
+                      <td className="px-4 py-3 text-foreground whitespace-normal break-words">{item.remarks}</td>
                       <td className="px-4 py-3">
-                        {item.action ? <span className="bg-amber-100 text-amber-700 px-2 py-1 rounded-full text-xs font-semibold">{item.action}</span> : "-"}
+                        {item.action ? <span className="bg-[#FFF4E5] text-[#B8860B] px-2 py-1 rounded-full text-xs font-semibold">{item.action}</span> : "-"}
                       </td>
                       {isEditMode && (
                         <td className="px-4 py-3 text-center space-x-2">
@@ -1283,7 +1426,7 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
               }
             }}
           >
-            <DialogContent className="max-w-6xl max-h-[90vh] overflow-y-auto bg-white">
+            <DialogContent className="max-w-6xl max-h-[90vh] overflow-y-auto bg-card">
               <DialogHeader>
                 <DialogTitle>Edit BOM Component</DialogTitle>
                 <DialogDescription>
@@ -1357,6 +1500,15 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
                     />
                   </div>
                   <div className="space-y-2 md:col-span-2">
+                    <Label htmlFor="edit-values">Values</Label>
+                    <Input
+                      id="edit-values"
+                      value={editingItem?.values ?? ""}
+                      onChange={(e) => updateEditingItemField("values", e.target.value)}
+                      placeholder="e.g. 10kΩ ±1%"
+                    />
+                  </div>
+                  <div className="space-y-2 md:col-span-2">
                     <Label htmlFor="edit-package">Package</Label>
                     <Input
                       id="edit-package"
@@ -1368,8 +1520,8 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                  <div className="space-y-2 rounded-lg border border-gray-200 p-3">
-                    <Label className="text-xs font-semibold uppercase text-gray-500">Make 1 / MPN 1</Label>
+                  <div className="space-y-2 rounded-lg border border-border p-3">
+                    <Label className="text-xs font-semibold uppercase text-muted-foreground">Make 1 / MPN 1</Label>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                       <Input
                         value={editingItem?.make1 ?? ""}
@@ -1383,8 +1535,8 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
                       />
                     </div>
                   </div>
-                  <div className="space-y-2 rounded-lg border border-gray-200 p-3">
-                    <Label className="text-xs font-semibold uppercase text-gray-500">Make 2 / MPN 2</Label>
+                  <div className="space-y-2 rounded-lg border border-border p-3">
+                    <Label className="text-xs font-semibold uppercase text-muted-foreground">Make 2 / MPN 2</Label>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                       <Input
                         value={editingItem?.make2 ?? ""}
@@ -1398,8 +1550,8 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
                       />
                     </div>
                   </div>
-                  <div className="space-y-2 rounded-lg border border-gray-200 p-3">
-                    <Label className="text-xs font-semibold uppercase text-gray-500">Make 3 / MPN 3</Label>
+                  <div className="space-y-2 rounded-lg border border-border p-3">
+                    <Label className="text-xs font-semibold uppercase text-muted-foreground">Make 3 / MPN 3</Label>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                       <Input
                         value={editingItem?.make3 ?? ""}
@@ -1413,36 +1565,36 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
                       />
                     </div>
                   </div>
-                  <div className="space-y-2 rounded-lg border border-gray-200 p-3">
-                    <Label className="text-xs font-semibold uppercase text-gray-500">Make 4 / MPN 4</Label>
+                  <div className="space-y-2 rounded-lg border border-border p-3">
+                    <Label className="text-xs font-semibold uppercase text-muted-foreground">Make 4 / MPN 4</Label>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                       <Input value={editingItem?.make4 ?? ""} onChange={(e) => updateEditingItemField("make4", e.target.value)} placeholder="Make 4" />
                       <Input value={editingItem?.mpn4 ?? ""} onChange={(e) => updateEditingItemField("mpn4", e.target.value)} placeholder="MPN 4" />
                     </div>
                   </div>
-                  <div className="space-y-2 rounded-lg border border-gray-200 p-3">
-                    <Label className="text-xs font-semibold uppercase text-gray-500">Make 5 / MPN 5</Label>
+                  <div className="space-y-2 rounded-lg border border-border p-3">
+                    <Label className="text-xs font-semibold uppercase text-muted-foreground">Make 5 / MPN 5</Label>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                       <Input value={editingItem?.make5 ?? ""} onChange={(e) => updateEditingItemField("make5", e.target.value)} placeholder="Make 5" />
                       <Input value={editingItem?.mpn5 ?? ""} onChange={(e) => updateEditingItemField("mpn5", e.target.value)} placeholder="MPN 5" />
                     </div>
                   </div>
-                  <div className="space-y-2 rounded-lg border border-gray-200 p-3">
-                    <Label className="text-xs font-semibold uppercase text-gray-500">Make 6 / MPN 6</Label>
+                  <div className="space-y-2 rounded-lg border border-border p-3">
+                    <Label className="text-xs font-semibold uppercase text-muted-foreground">Make 6 / MPN 6</Label>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                       <Input value={editingItem?.make6 ?? ""} onChange={(e) => updateEditingItemField("make6", e.target.value)} placeholder="Make 6" />
                       <Input value={editingItem?.mpn6 ?? ""} onChange={(e) => updateEditingItemField("mpn6", e.target.value)} placeholder="MPN 6" />
                     </div>
                   </div>
-                  <div className="space-y-2 rounded-lg border border-gray-200 p-3">
-                    <Label className="text-xs font-semibold uppercase text-gray-500">Make 7 / MPN 7</Label>
+                  <div className="space-y-2 rounded-lg border border-border p-3">
+                    <Label className="text-xs font-semibold uppercase text-muted-foreground">Make 7 / MPN 7</Label>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                       <Input value={editingItem?.make7 ?? ""} onChange={(e) => updateEditingItemField("make7", e.target.value)} placeholder="Make 7" />
                       <Input value={editingItem?.mpn7 ?? ""} onChange={(e) => updateEditingItemField("mpn7", e.target.value)} placeholder="MPN 7" />
                     </div>
                   </div>
-                  <div className="space-y-2 rounded-lg border border-gray-200 p-3">
-                    <Label className="text-xs font-semibold uppercase text-gray-500">Make 8 / MPN 8</Label>
+                  <div className="space-y-2 rounded-lg border border-border p-3">
+                    <Label className="text-xs font-semibold uppercase text-muted-foreground">Make 8 / MPN 8</Label>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                       <Input value={editingItem?.make8 ?? ""} onChange={(e) => updateEditingItemField("make8", e.target.value)} placeholder="Make 8" />
                       <Input value={editingItem?.mpn8 ?? ""} onChange={(e) => updateEditingItemField("mpn8", e.target.value)} placeholder="MPN 8" />
@@ -1494,7 +1646,7 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
                     setPageSize(Number(e.target.value));
                     setCurrentPage(1);
                   }}
-                  className="px-2 py-1 border border-gray-300 rounded text-sm"
+                  className="px-2 py-1 border border-border rounded text-sm"
                 >
                   <option value={25}>25</option>
                   <option value={50}>50</option>
@@ -1509,7 +1661,7 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
                 >
                   Previous
                 </Button>
-                <span className="text-sm text-gray-700">
+                <span className="text-sm text-foreground">
                   Page {currentPage} of {totalPages} ({items.length} total items)
                 </span>
                 <Button
@@ -1525,15 +1677,15 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
         </div>
       ) : (
         // TRASH VIEW
-        <div className="bg-white rounded-lg shadow-md border border-gray-200 p-6">
-          <h2 className="text-xl font-bold text-navy mb-4">Trash Bin ({trashItems.length})</h2>
+        <div className="bg-card rounded-lg shadow-md border border-border p-6">
+          <h2 className="text-xl font-bold text-primary mb-4">Trash Bin ({trashItems.length})</h2>
 
           {trashItems.length > 0 && (
             <>
               {/* Filter toolbar */}
               <div className="mb-4 flex flex-wrap items-center gap-3">
                 <div className="relative flex-1 min-w-[220px]">
-                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                   <Input
                     value={trashSearch}
                     onChange={(e) => setTrashSearch(e.target.value)}
@@ -1541,15 +1693,15 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
                     className="pl-9"
                   />
                 </div>
-                <span className="text-sm text-gray-500">
+                <span className="text-sm text-muted-foreground">
                   {filteredTrashItems.length} of {trashItems.length} item{trashItems.length === 1 ? "" : "s"}
                 </span>
               </div>
 
               {/* Bulk action bar */}
               {selectedTrashIds.size > 0 ? (
-                <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-orange-200 bg-orange-50 px-4 py-3">
-                  <span className="text-sm font-semibold text-orange-800">
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border-[#FFF4E5] bg-[#FFF4E5] dark:bg-[#FFF4E5]/10 dark:border-[#FFF4E5]/20 px-4 py-3">
+                  <span className="text-sm font-semibold text-[#B8860B] dark:text-[#F1B25B]">
                     {selectedTrashIds.size} selected
                   </span>
                   <div className="flex items-center gap-2">
@@ -1573,23 +1725,23 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
                     onCheckedChange={toggleSelectAllTrash}
                     aria-label="Select all in trash"
                   />
-                  <span className="text-sm text-gray-600">Select all</span>
+                  <span className="text-sm text-muted-foreground">Select all</span>
                 </div>
               )}
             </>
           )}
 
           {trashItems.length === 0 ? (
-            <p className="text-gray-500 text-center py-8">Trash is empty</p>
+            <p className="text-muted-foreground text-center py-8">Trash is empty</p>
           ) : filteredTrashItems.length === 0 ? (
-            <p className="text-gray-500 text-center py-8">No items match your filter</p>
+            <p className="text-muted-foreground text-center py-8">No items match your filter</p>
           ) : (
             <div className="space-y-2">
               {filteredTrashItems.map((item) => {
                 const rowId = Number(item.id);
                 const isSelected = selectedTrashIds.has(rowId);
                 return (
-                <div key={item.id} className={`flex items-center justify-between p-3 rounded-lg border ${isSelected ? "bg-orange-50 border-orange-200" : "bg-gray-50 border-gray-200"}`}>
+                <div key={item.id} className={`flex items-center justify-between p-3 rounded-lg border ${isSelected ? "bg-accent border-ring" : "bg-muted/50 border-border"}`}>
                   <div className="flex items-center gap-3 flex-1">
                     <Checkbox
                       checked={isSelected}
@@ -1597,8 +1749,8 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
                       aria-label={`Select trashed item ${item.feederNumber ?? rowId}`}
                     />
                     <div className="flex-1">
-                      <p className="font-semibold text-gray-700">{item.feederNumber} - {(item.ucalIntPn || item.internalPartNumber || item.partNumber || item.rdeplyPartNo || item.internalId) || item.description}</p>
-                      <p className="text-xs text-gray-500">Deleted: {item.deletedAt}</p>
+                      <p className="font-semibold text-foreground">{item.feederNumber} - {(item.ucalIntPn || item.internalPartNumber || item.partNumber || item.rdeplyPartNo || item.internalId) || item.description}</p>
+                      <p className="text-xs text-muted-foreground">Deleted: {item.deletedAt}</p>
                     </div>
                   </div>
                   <div className="flex gap-2">
@@ -1629,7 +1781,7 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
         open={addItemDialogOpen && isEditMode && !showTrash}
         onOpenChange={setAddItemDialogOpen}
       >
-        <DialogContent className="max-w-6xl max-h-[90vh] overflow-y-auto bg-white">
+        <DialogContent className="max-w-6xl max-h-[90vh] overflow-y-auto bg-card">
           <DialogHeader>
             <DialogTitle>Add New Item</DialogTitle>
             <DialogDescription>
@@ -1662,6 +1814,10 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
               <div>
                 <Label>DESC</Label>
                 <Input value={newItem.description} onChange={(e) => setNewItem({ ...newItem, description: e.target.value })} />
+              </div>
+              <div>
+                <Label>Values</Label>
+                <Input value={newItem.values} onChange={(e) => setNewItem({ ...newItem, values: e.target.value })} />
               </div>
               <div>
                 <Label>PKG</Label>
@@ -1757,14 +1913,42 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
       </Dialog>
 
       {/* DELETE CONFIRMATION DIALOGS */}
+      {bulkEditOpen && (
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+          <div className="bg-card rounded-lg p-6 max-w-3xl w-full max-h-[90vh] overflow-y-auto shadow-xl">
+            <h3 className="font-bold text-lg mb-1">Bulk Edit {selectedItemIds.size} Item{selectedItemIds.size === 1 ? "" : "s"}</h3>
+            <p className="text-sm text-muted-foreground mb-4">Fill only the fields to change — blank fields stay unchanged.</p>
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6">
+              {bulkEditFields.map((f) => (
+                <div key={f.key}>
+                  <Label>{f.label}</Label>
+                  <Input
+                    type={f.type ?? "text"}
+                    value={bulkEditForm[f.key] ?? ""}
+                    onChange={(e) => setBulkEditForm({ ...bulkEditForm, [f.key]: e.target.value })}
+                  />
+                </div>
+              ))}
+            </div>
+            <div className="flex gap-3">
+              <Button onClick={() => { setBulkEditOpen(false); setBulkEditForm({}); }} disabled={isBulkEditing} className={`${btnSecondary} px-4 py-2 rounded-lg flex-1`}>
+                Cancel
+              </Button>
+              <Button onClick={bulkEditApply} disabled={isBulkEditing} className={`${btnPrimary} px-4 py-2 rounded-lg flex-1`}>
+                {isBulkEditing ? "Updating…" : `Update ${selectedItemIds.size} Item${selectedItemIds.size === 1 ? "" : "s"}`}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
       {bulkDeleteConfirmOpen && (
         <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-lg p-6 max-w-sm shadow-xl">
+          <div className="bg-card rounded-lg p-6 max-w-sm shadow-xl">
             <div className="flex items-center gap-3 mb-4">
-              <AlertTriangle className="w-5 h-5 text-amber-600" />
+              <AlertTriangle className="w-5 h-5 text-[#B8860B]" />
               <h3 className="font-bold text-lg">Move {selectedItemIds.size} item{selectedItemIds.size === 1 ? "" : "s"} to Trash?</h3>
             </div>
-            <p className="text-gray-600 mb-6">The selected items can be restored later from the Trash bin.</p>
+            <p className="text-muted-foreground mb-6">The selected items can be restored later from the Trash bin.</p>
             <div className="flex gap-3">
               <Button onClick={() => setBulkDeleteConfirmOpen(false)} disabled={isBulkDeleting} className={`${btnSecondary} px-4 py-2 rounded-lg flex-1`}>
                 Cancel
@@ -1779,12 +1963,12 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
 
       {bulkPermanentConfirmOpen && (
         <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-lg p-6 max-w-sm shadow-xl">
+          <div className="bg-card rounded-lg p-6 max-w-sm shadow-xl">
             <div className="flex items-center gap-3 mb-4">
-              <AlertTriangle className="w-5 h-5 text-red-600" />
-              <h3 className="font-bold text-lg text-red-600">Permanently delete {selectedTrashIds.size} item{selectedTrashIds.size === 1 ? "" : "s"}?</h3>
+              <AlertTriangle className="w-5 h-5 text-destructive" />
+              <h3 className="font-bold text-lg text-destructive">Permanently delete {selectedTrashIds.size} item{selectedTrashIds.size === 1 ? "" : "s"}?</h3>
             </div>
-            <p className="text-gray-600 mb-6">This action cannot be undone. The selected items will be permanently deleted.</p>
+            <p className="text-muted-foreground mb-6">This action cannot be undone. The selected items will be permanently deleted.</p>
             <div className="flex gap-3">
               <Button onClick={() => setBulkPermanentConfirmOpen(false)} disabled={isBulkTrashProcessing} className={`${btnSecondary} px-4 py-2 rounded-lg flex-1`}>
                 Cancel
@@ -1799,12 +1983,12 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
 
       {showDeleteConfirm && (
         <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-lg p-6 max-w-sm shadow-xl">
+          <div className="bg-card rounded-lg p-6 max-w-sm shadow-xl">
             <div className="flex items-center gap-3 mb-4">
-              <AlertTriangle className="w-5 h-5 text-amber-600" />
+              <AlertTriangle className="w-5 h-5 text-[#B8860B]" />
               <h3 className="font-bold text-lg">Move to Trash?</h3>
             </div>
-            <p className="text-gray-600 mb-6">This item can be restored later from the Trash bin.</p>
+            <p className="text-muted-foreground mb-6">This item can be restored later from the Trash bin.</p>
             <div className="flex gap-3">
               <Button onClick={() => setShowDeleteConfirm(null)} className={`${btnSecondary} px-4 py-2 rounded-lg flex-1`}>
                 Cancel
@@ -1819,12 +2003,12 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
 
       {showPermanentDeleteConfirm && (
         <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-lg p-6 max-w-sm shadow-xl">
+          <div className="bg-card rounded-lg p-6 max-w-sm shadow-xl">
             <div className="flex items-center gap-3 mb-4">
-              <AlertTriangle className="w-5 h-5 text-red-600" />
-              <h3 className="font-bold text-lg text-red-600">Permanently Delete?</h3>
+              <AlertTriangle className="w-5 h-5 text-destructive" />
+              <h3 className="font-bold text-lg text-destructive">Permanently Delete?</h3>
             </div>
-            <p className="text-gray-600 mb-6">This action cannot be undone. The item will be permanently deleted.</p>
+            <p className="text-muted-foreground mb-6">This action cannot be undone. The item will be permanently deleted.</p>
             <div className="flex gap-3">
               <Button onClick={() => setShowPermanentDeleteConfirm(null)} className={`${btnSecondary} px-4 py-2 rounded-lg flex-1`}>
                 Cancel
@@ -1840,7 +2024,7 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
       {/* REVISION MODAL */}
       {showRevisionModal && (
         <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-lg p-6 max-w-md shadow-xl">
+          <div className="bg-card rounded-lg p-6 max-w-md shadow-xl">
             <h3 className="font-bold text-lg mb-4">Create New Revision</h3>
             <div className="space-y-4">
               <div>
@@ -1858,7 +2042,7 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
                   value={revisionForm.notes}
                   onChange={(e) => setRevisionForm({ ...revisionForm, notes: e.target.value })}
                   placeholder="Optional notes about this revision"
-                  className="w-full border border-gray-300 rounded-lg p-2 text-sm"
+                  className="w-full border border-border rounded-lg p-2 text-sm"
                   rows={3}
                 />
               </div>
@@ -1867,7 +2051,7 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
                 <select
                   value={revisionForm.sourceBomId || String(latestRevision?.id || bomId)}
                   onChange={(e) => setRevisionForm({ ...revisionForm, sourceBomId: e.target.value })}
-                  className="w-full border border-gray-300 rounded-lg p-2 text-sm bg-white"
+                  className="w-full border border-border rounded-lg p-2 text-sm bg-card"
                 >
                   {revisions.map((rev) => (
                     <option key={rev.id} value={String(rev.id)}>
@@ -1881,7 +2065,7 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
                   )}
                 </select>
               </div>
-              <p className="text-xs text-gray-600 bg-blue-50 p-3 rounded-lg border border-blue-200">
+              <p className="text-xs text-muted-foreground bg-accent p-3 rounded-lg border border-border">
                 By default, items are copied from the latest revision. You can change the source revision before creating.
               </p>
             </div>

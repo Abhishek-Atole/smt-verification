@@ -186,7 +186,7 @@ export class FilterService {
 export function sessionFilterSql(filters: ReportFilters): SQL {
   return sql`
     ${filters.lineId ? sql`AND s.line_name = ${filters.lineId}` : sql``}
-    ${filters.pcbId ? sql`AND s.panel_name = ${filters.pcbId}` : sql``}
+    ${filters.pcbId ? sql`AND s.panel_name ILIKE '%' || ${filters.pcbId} || '%'` : sql``}
     ${filters.operatorId ? sql`AND s.operator_name = ${filters.operatorId}` : sql``}
     ${filters.shiftId ? sql`AND s.shift_name = ${filters.shiftId}` : sql``}
   `;

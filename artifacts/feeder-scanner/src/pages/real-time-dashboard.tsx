@@ -1,22 +1,27 @@
 import { useState, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Loader2, AlertTriangle, TrendingUp, Zap } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { PieChart, Pie, Cell, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, LineChart, Line } from "recharts";
-import { AppLogo } from "@/components/AppLogo";
-import { appConfig } from "@/lib/appConfig";
+import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { Badge } from "@/components/ui/badge";
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "";
 
-// Color palette for components
-const COLORS = {
-  pass: "#22c55e",
-  mismatch: "#ef4444",
-  alternate: "#eab308",
-  neutral: "#8b5cf6",
+// Scan outcome pill colors, matching the reference pills.
+const verdictClass = (result: unknown) => {
+  const value = String(result);
+  if (value === "pass") return "bg-[#E7F6EC] text-[#16794C]";
+  if (value === "mismatch") return "bg-[#FEE4E2] text-[#B42318]";
+  return "bg-[#FFF4E5] text-[#B8860B]";
+};
+
+const severityClass = (severity: unknown) => {
+  const value = String(severity);
+  if (value === "critical") return "bg-[#FEE4E2] text-[#B42318]";
+  if (value === "warning") return "bg-[#FFF4E5] text-[#B8860B]";
+  return "bg-accent text-accent-foreground";
 };
 
 export default function RealTimeDashboard() {
@@ -150,208 +155,187 @@ export default function RealTimeDashboard() {
   if (isLoading) {
     return (
       <div className="flex-1 flex items-center justify-center">
-        <Loader2 className="w-8 h-8 animate-spin" />
+        <Loader2 className="w-8 h-8 animate-spin text-muted-foreground" />
       </div>
     );
   }
 
-  // Prepare pie chart data
-  const pieData = kpi
-    ? [
-        { name: "Pass", value: kpi.passScanCount, color: COLORS.pass },
-        { name: "Mismatch", value: kpi.mismatchCount, color: COLORS.mismatch },
-        { name: "Alternate Pass", value: kpi.alternatePassCount, color: COLORS.alternate },
-      ].filter((item) => item.value > 0)
-    : [];
+  const totalScans = kpi?.totalScans || 0;
+  const passRate = kpi?.passRate ?? 0;
+  const passShare = totalScans ? ((kpi?.passScanCount || 0) / totalScans) * 100 : 0;
+  const mismatchShare = totalScans ? ((kpi?.mismatchCount || 0) / totalScans) * 100 : 0;
+  const altShare = totalScans ? ((kpi?.alternatePassCount || 0) / totalScans) * 100 : 0;
+  const bigPctTone =
+    passRate >= 90
+      ? "text-success"
+      : passRate >= 80
+        ? "text-[#B8860B] dark:text-[#F1B25B]"
+        : "text-destructive";
+
+  const feederItems = (feeders?.feeders ?? []).slice(0, 5);
+  const feederMax = Math.max(1, ...feederItems.map((f) => f.defectCount || 0));
+  const componentItems = (components?.components ?? []).slice(0, 5);
+  const componentMax = Math.max(1, ...componentItems.map((c) => c.defectCount || 0));
 
   return (
-    <div className="p-6 w-full space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
-      {/* Header */}
-      <div className="flex justify-between items-center">
-        <div className="flex items-center gap-4">
-          <AppLogo className="h-14" />
-          <div>
-            <h1 className="text-3xl font-black tracking-tight">{appConfig.systemTitle}</h1>
-            <p className="text-sm text-muted-foreground font-medium">Real-Time Dashboard</p>
-          </div>
-        </div>
-        <div className="w-[250px]">
-          <Select value={sessionId || "all"} onValueChange={(val) => setSessionId(val === "all" ? null : val)}>
-            <SelectTrigger>
-              <SelectValue placeholder="Select Session" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">All Sessions</SelectItem>
-              {sessions.map((s) => (
-                <SelectItem key={s.id} value={String(s.id)}>
-                  {s.bomName} ({s.status})
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
+    <div className="mx-auto w-full max-w-[1440px] space-y-5 p-4 sm:p-6 lg:p-8">
+      <header>
+        <h1 className="text-2xl font-semibold tracking-tight text-foreground">Real-Time Dashboard</h1>
+        <p className="mt-0.5 text-[13px] text-muted-foreground">Verification metrics for the selected session</p>
+      </header>
+
+      <div className="w-full max-w-[320px]">
+        <label htmlFor="rt-session" className="text-[13px] font-medium text-foreground/80">
+          Session
+        </label>
+        <Select value={sessionId || "all"} onValueChange={(val) => setSessionId(val === "all" ? null : val)}>
+          <SelectTrigger id="rt-session" className="mt-1.5 h-11">
+            <SelectValue placeholder="Select session" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All sessions</SelectItem>
+            {sessions.map((s) => (
+              <SelectItem key={s.id} value={String(s.id)}>
+                {s.bomName} ({s.status})
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
       </div>
 
-      {/* KPI Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-3">
-        <KpiCard
-          title="Pass Rate"
+      <section className="flex flex-wrap gap-3" aria-label="Session metrics">
+        <KpiTile
+          label="Pass rate"
           value={`${kpi?.passRate?.toFixed(1) || 0}%`}
-          icon={<TrendingUp className="w-4 h-4" />}
-          bgColor="bg-blue-50 dark:bg-blue-950"
-          textColor="text-blue-900 dark:text-blue-100"
+          tone={passRate >= 90 ? "success" : passRate >= 80 ? "warn" : "danger"}
         />
-        <KpiCard
-          title="Passes"
-          value={kpi?.passScanCount || 0}
-          bgColor="bg-green-50 dark:bg-green-950"
-          textColor="text-green-900 dark:text-green-100"
-        />
-        <KpiCard
-          title="Defect Rate"
-          value={`${kpi?.defectRate?.toFixed(1) || 0}%`}
-          icon={<AlertTriangle className="w-4 h-4" />}
-          bgColor="bg-gray-50 dark:bg-gray-950"
-          textColor="text-gray-900 dark:text-gray-100"
-        />
-        <KpiCard
-          title="Mismatches"
-          value={kpi?.mismatchCount || 0}
-          bgColor="bg-emerald-50 dark:bg-emerald-950"
-          textColor="text-emerald-900 dark:text-emerald-100"
-        />
-        <KpiCard
-          title="Rec Scan Time"
-          value={`${kpi?.avgCycleTime || 0}s`}
-          bgColor="bg-red-50 dark:bg-red-950"
-          textColor="text-red-900 dark:text-red-100"
-        />
-        <KpiCard
-          title="Scans"
-          value={kpi?.totalScans || 0}
-          bgColor="bg-amber-50 dark:bg-amber-950"
-          textColor="text-amber-900 dark:text-amber-100"
-        />
-        <KpiCard
-          title="Alt Pass"
-          value={kpi?.alternatePassCount || 0}
-          icon={<Zap className="w-4 h-4" />}
-          bgColor="bg-teal-50 dark:bg-teal-950"
-          textColor="text-teal-900 dark:text-teal-100"
-        />
+        <KpiTile label="Passes" value={kpi?.passScanCount || 0} />
+        <KpiTile label="Defect rate" value={`${kpi?.defectRate?.toFixed(1) || 0}%`} />
+        <KpiTile label="Mismatches" value={kpi?.mismatchCount || 0} />
+        <KpiTile label="Rec scan time" value={`${kpi?.avgCycleTime || 0}s`} />
+        <KpiTile label="Scans" value={kpi?.totalScans || 0} />
+        <KpiTile label="Alt pass" value={kpi?.alternatePassCount || 0} />
+      </section>
+
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+        {/* Validation results */}
+        <section className="space-y-4 rounded-xl border border-border bg-card p-5" aria-labelledby="rt-val-heading">
+          <h2 id="rt-val-heading" className="text-lg font-semibold text-foreground">Validation results</h2>
+          <div className={`font-mono text-[44px] font-medium leading-none tracking-tight ${bigPctTone}`}>
+            {passRate.toFixed(0)}%
+          </div>
+          <div
+            className="flex h-3.5 gap-0.5 overflow-hidden rounded-full bg-muted"
+            role="img"
+            aria-label={`Pass ${kpi?.passScanCount || 0} of ${totalScans} scans`}
+          >
+            {passShare > 0 && <div className="bg-success" style={{ width: `${passShare}%` }} />}
+            {mismatchShare > 0 && <div className="bg-destructive" style={{ width: `${mismatchShare}%` }} />}
+            {altShare > 0 && <div className="bg-[#B8860B]" style={{ width: `${altShare}%` }} />}
+          </div>
+          <div className="flex flex-wrap gap-x-5 gap-y-2 text-[13px] text-foreground/80">
+            <span className="inline-flex items-center gap-2">
+              <span className="h-3 w-3 rounded-[3px] bg-success" /> Pass ({kpi?.passScanCount || 0})
+            </span>
+            <span className="inline-flex items-center gap-2">
+              <span className="h-3 w-3 rounded-[3px] bg-destructive" /> Fail ({kpi?.mismatchCount || 0})
+            </span>
+            {(kpi?.alternatePassCount || 0) > 0 && (
+              <span className="inline-flex items-center gap-2">
+                <span className="h-3 w-3 rounded-[3px] bg-[#B8860B]" /> Alt pass ({kpi?.alternatePassCount})
+              </span>
+            )}
+          </div>
+        </section>
+
+        {/* Hourly trends */}
+        <section className="space-y-4 rounded-xl border border-border bg-card p-5" aria-labelledby="rt-hour-heading">
+          <div>
+            <h2 id="rt-hour-heading" className="text-lg font-semibold text-foreground">Hourly trends</h2>
+            <p className="mt-0.5 text-[13px] text-muted-foreground">Pass and defect share of scans in each hour</p>
+          </div>
+          <div className="h-[200px] w-full">
+            {timeAnalysis?.timeline && timeAnalysis.timeline.length > 0 ? (
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={timeAnalysis.timeline} margin={{ top: 8, right: 16, bottom: 8, left: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
+                  <XAxis
+                    dataKey="hour"
+                    stroke="hsl(var(--muted-foreground))"
+                    fontSize={11}
+                    interval={2}
+                    tickLine={false}
+                    axisLine={false}
+                  />
+                  <YAxis
+                    domain={[0, 100]}
+                    width={44}
+                    stroke="hsl(var(--muted-foreground))"
+                    fontSize={11}
+                    tickLine={false}
+                    axisLine={false}
+                    tickFormatter={(value) => `${value}%`}
+                  />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: "hsl(var(--card))",
+                      border: "1px solid hsl(var(--border))",
+                      borderRadius: "8px",
+                    }}
+                  />
+                  <Legend verticalAlign="top" align="left" wrapperStyle={{ paddingBottom: 8, fontSize: 12 }} />
+                  <Bar dataKey="passRate" name="Pass rate %" stackId="a" fill="hsl(var(--success))" />
+                  <Bar dataKey="defectRate" name="Defect rate %" stackId="a" fill="hsl(var(--destructive))" />
+                </BarChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
+                No hourly data
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* Top feeder defects */}
+        <section className="space-y-4 rounded-xl border border-border bg-card p-5" aria-labelledby="rt-feeder-heading">
+          <div>
+            <h2 id="rt-feeder-heading" className="text-lg font-semibold text-foreground">Top feeder defects</h2>
+            <p className="mt-0.5 text-[13px] text-muted-foreground">
+              {feederItems.length > 0 ? "Ranked by defect count" : "No defects recorded for this session"}
+            </p>
+          </div>
+          {feederItems.length > 0 ? (
+            <DefectRank items={feederItems.map((f) => ({ label: f.feederNumber, value: f.defectCount }))} max={feederMax} />
+          ) : (
+            <p className="text-sm text-muted-foreground">Nothing to show yet.</p>
+          )}
+        </section>
+
+        {/* Top component defects */}
+        <section className="space-y-4 rounded-xl border border-border bg-card p-5" aria-labelledby="rt-component-heading">
+          <div>
+            <h2 id="rt-component-heading" className="text-lg font-semibold text-foreground">Top component defects</h2>
+            <p className="mt-0.5 text-[13px] text-muted-foreground">
+              {componentItems.length > 0 ? "Ranked by defect count" : "No defects recorded for this session"}
+            </p>
+          </div>
+          {componentItems.length > 0 ? (
+            <DefectRank items={componentItems.map((c) => ({ label: c.partNumber, value: c.defectCount }))} max={componentMax} />
+          ) : (
+            <p className="text-sm text-muted-foreground">Nothing to show yet.</p>
+          )}
+        </section>
       </div>
 
-      {/* Charts Row */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Validation Results Pie Chart */}
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-lg">Validation Results</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="h-[300px] w-full">
-              {pieData.length > 0 ? (
-                <ResponsiveContainer width="100%" height="100%">
-                  <PieChart>
-                    <Pie data={pieData} cx="50%" cy="50%" labelLine={false} label={({ name, value, percent }) => `${name} (${value})`} outerRadius={100} fill="#8884d8" dataKey="value">
-                      {pieData.map((entry, index) => (
-                        <Cell key={`cell-${index}`} fill={entry.color} />
-                      ))}
-                    </Pie>
-                    <Tooltip />
-                  </PieChart>
-                </ResponsiveContainer>
-              ) : (
-                <div className="h-full flex items-center justify-center text-muted-foreground">No validation data</div>
-              )}
-            </div>
-          </CardContent>
-        </Card>
-
-        {/* Feeder Defects Bar Chart */}
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-lg">Top Feeder Defects</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="h-[300px] w-full">
-              {feeders?.feeders && feeders.feeders.length > 0 ? (
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={feeders.feeders.slice(0, 10)} margin={{ top: 20, right: 30, left: 0, bottom: 60 }}>
-                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
-                    <XAxis dataKey="feederNumber" stroke="hsl(var(--muted-foreground))" fontSize={11} angle={-45} textAnchor="end" height={80} />
-                    <YAxis stroke="hsl(var(--muted-foreground))" fontSize={12} />
-                    <Tooltip contentStyle={{ backgroundColor: "hsl(var(--card))", border: "1px solid hsl(var(--border))", borderRadius: "8px" }} />
-                    <Bar dataKey="defectCount" fill="#ef4444" radius={[4, 4, 0, 0]} />
-                  </BarChart>
-                </ResponsiveContainer>
-              ) : (
-                <div className="h-full flex items-center justify-center text-muted-foreground">No feeder data</div>
-              )}
-            </div>
-          </CardContent>
-        </Card>
-      </div>
-
-      {/* Charts Row 2 */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Time Analysis Line Chart */}
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-lg">Hourly Trends</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="h-[300px] w-full">
-              {timeAnalysis?.timeline && timeAnalysis.timeline.length > 0 ? (
-                <ResponsiveContainer width="100%" height="100%">
-                  <LineChart data={timeAnalysis.timeline} margin={{ top: 20, right: 20, bottom: 20, left: 20 }}>
-                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
-                    <XAxis dataKey="hour" stroke="hsl(var(--muted-foreground))" fontSize={11} interval={2} />
-                    <YAxis stroke="hsl(var(--muted-foreground))" fontSize={12} domain={[0, 100]} />
-                    <Tooltip contentStyle={{ backgroundColor: "hsl(var(--card))", border: "1px solid hsl(var(--border))", borderRadius: "8px" }} />
-                    <Legend />
-                    <Line type="monotone" dataKey="passRate" name="Pass Rate %" stroke="#22c55e" strokeWidth={2} dot={false} />
-                    <Line type="monotone" dataKey="defectRate" name="Defect Rate %" stroke="#ef4444" strokeWidth={2} dot={false} />
-                  </LineChart>
-                </ResponsiveContainer>
-              ) : (
-                <div className="h-full flex items-center justify-center text-muted-foreground">No time data</div>
-              )}
-            </div>
-          </CardContent>
-        </Card>
-
-        {/* Component Defects Bar Chart */}
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-lg">Top Component Defects</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="h-[300px] w-full">
-              {components?.components && components.components.length > 0 ? (
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={components.components.slice(0, 10)} margin={{ top: 20, right: 30, left: 0, bottom: 80 }}>
-                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
-                    <XAxis dataKey="partNumber" stroke="hsl(var(--muted-foreground))" fontSize={10} angle={-45} textAnchor="end" height={100} />
-                    <YAxis stroke="hsl(var(--muted-foreground))" fontSize={12} />
-                    <Tooltip contentStyle={{ backgroundColor: "hsl(var(--card))", border: "1px solid hsl(var(--border))", borderRadius: "8px" }} />
-                    <Bar dataKey="defectCount" fill="#8b5cf6" radius={[4, 4, 0, 0]} />
-                  </BarChart>
-                </ResponsiveContainer>
-              ) : (
-                <div className="h-full flex items-center justify-center text-muted-foreground">No component data</div>
-              )}
-            </div>
-          </CardContent>
-        </Card>
-      </div>
-
-      {/* Tabbed Section */}
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-lg">Details</CardTitle>
-        </CardHeader>
-        <CardContent>
+      {/* Details */}
+      <section className="overflow-hidden rounded-xl border border-border bg-card" aria-labelledby="rt-details-heading">
+        <div className="border-b border-border px-5 py-4">
+          <h2 id="rt-details-heading" className="text-lg font-semibold text-foreground">Details</h2>
+          <p className="mt-0.5 text-[13px] text-muted-foreground">
+            Verification records, alarms and operator performance
+          </p>
+        </div>
+        <div className="p-5">
           <Tabs value={activeTab} onValueChange={setActiveTab}>
             <TabsList>
               <TabsTrigger value="verification">Verification</TabsTrigger>
@@ -366,7 +350,7 @@ export default function RealTimeDashboard() {
                   <Loader2 className="w-6 h-6 animate-spin" />
                 </div>
               ) : verification?.records && verification.records.length > 0 ? (
-                <div className="border rounded-md overflow-auto max-h-[500px]">
+                <div className="max-h-[500px] overflow-auto rounded-lg border border-border">
                   <Table>
                     <TableHeader>
                       <TableRow>
@@ -374,7 +358,7 @@ export default function RealTimeDashboard() {
                         <TableHead>Part #</TableHead>
                         <TableHead>Result</TableHead>
                         <TableHead>Status</TableHead>
-                        <TableHead>Scanned At</TableHead>
+                        <TableHead>Scanned at</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
@@ -383,16 +367,14 @@ export default function RealTimeDashboard() {
                           <TableCell className="font-mono">{record.feederNumber}</TableCell>
                           <TableCell className="text-sm">{record.partNumber || "-"}</TableCell>
                           <TableCell>
-                            <span
-                              className={`px-2 py-1 rounded text-xs font-medium ${
-                                record.validationResult === "pass" ? "bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-100" : record.validationResult === "mismatch" ? "bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-100" : "bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-100"
-                              }`}
-                            >
-                              {record.validationResult}
-                            </span>
+                            <Badge variant="secondary" className={verdictClass(record.validationResult)}>
+                              {String(record.validationResult)}
+                            </Badge>
                           </TableCell>
                           <TableCell className="text-sm">{record.status}</TableCell>
-                          <TableCell className="text-xs text-muted-foreground">{new Date(record.scannedAt).toLocaleTimeString()}</TableCell>
+                          <TableCell className="text-xs text-muted-foreground">
+                            {new Date(record.scannedAt).toLocaleTimeString()}
+                          </TableCell>
                         </TableRow>
                       ))}
                     </TableBody>
@@ -412,16 +394,17 @@ export default function RealTimeDashboard() {
               ) : alarms?.alarms && alarms.alarms.length > 0 ? (
                 <div className="space-y-3">
                   {alarms.alarms.map((alarm: any, i: number) => (
-                    <div key={i} className={`border rounded-lg p-3 ${alarm.severity === "critical" ? "bg-red-50 dark:bg-red-950 border-red-200 dark:border-red-800" : alarm.severity === "warning" ? "bg-yellow-50 dark:bg-yellow-950 border-yellow-200 dark:border-yellow-800" : "bg-blue-50 dark:bg-blue-950 border-blue-200 dark:border-blue-800"}`}>
-                      <div className="flex justify-between items-start">
-                        <div>
-                          <h4 className="font-semibold">Feeder {alarm.feederNumber}</h4>
-                          <p className="text-sm text-muted-foreground">{alarm.mismatchCount} mismatches</p>
-                        </div>
-                        <span className={`px-2 py-1 rounded text-xs font-medium ${alarm.severity === "critical" ? "bg-red-200 text-red-800 dark:bg-red-800 dark:text-red-100" : alarm.severity === "warning" ? "bg-yellow-200 text-yellow-800 dark:bg-yellow-800 dark:text-yellow-100" : "bg-blue-200 text-blue-800 dark:bg-blue-800 dark:text-blue-100"}`}>
-                          {alarm.severity}
-                        </span>
+                    <div
+                      key={i}
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card px-4 py-3"
+                    >
+                      <div>
+                        <h4 className="text-sm font-semibold text-foreground">Feeder {alarm.feederNumber}</h4>
+                        <p className="text-[13px] text-muted-foreground">{alarm.mismatchCount} mismatches</p>
                       </div>
+                      <Badge variant="secondary" className={severityClass(alarm.severity)}>
+                        {String(alarm.severity)}
+                      </Badge>
                     </div>
                   ))}
                 </div>
@@ -437,14 +420,14 @@ export default function RealTimeDashboard() {
                   <Loader2 className="w-6 h-6 animate-spin" />
                 </div>
               ) : operators?.operators && operators.operators.length > 0 ? (
-                <div className="border rounded-md overflow-auto max-h-[500px]">
+                <div className="max-h-[500px] overflow-auto rounded-lg border border-border">
                   <Table>
                     <TableHeader>
                       <TableRow>
                         <TableHead>Operator</TableHead>
                         <TableHead className="text-right">Scans</TableHead>
-                        <TableHead className="text-right">Pass Rate</TableHead>
-                        <TableHead className="text-right">Defect Rate</TableHead>
+                        <TableHead className="text-right">Pass rate</TableHead>
+                        <TableHead className="text-right">Defect rate</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
@@ -452,11 +435,11 @@ export default function RealTimeDashboard() {
                         <TableRow key={i}>
                           <TableCell className="font-mono">{op.operatorId}</TableCell>
                           <TableCell className="text-right">{op.scanCount}</TableCell>
-                          <TableCell className="text-right">
-                            <span className="text-green-600 dark:text-green-400 font-medium">{op.passRate?.toFixed(1) || 0}%</span>
+                          <TableCell className="text-right font-medium text-success">
+                            {op.passRate?.toFixed(1) || 0}%
                           </TableCell>
-                          <TableCell className="text-right">
-                            <span className="text-red-600 dark:text-red-400 font-medium">{op.defectRate?.toFixed(1) || 0}%</span>
+                          <TableCell className="text-right font-medium text-destructive">
+                            {op.defectRate?.toFixed(1) || 0}%
                           </TableCell>
                         </TableRow>
                       ))}
@@ -468,67 +451,92 @@ export default function RealTimeDashboard() {
               )}
             </TabsContent>
           </Tabs>
-        </CardContent>
-      </Card>
+        </div>
+      </section>
 
-      {/* Efficiency Footer */}
+      {/* Efficiency */}
       {efficiency && (
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-lg">Session Efficiency</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-              <div>
-                <p className="text-sm text-muted-foreground">Status</p>
-                <p className="text-xl font-bold capitalize">{efficiency.sessionStatus}</p>
-              </div>
-              <div>
-                <p className="text-sm text-muted-foreground">Duration</p>
-                <p className="text-xl font-bold">{efficiency.totalDurationMinutes} min</p>
-              </div>
-              <div>
-                <p className="text-sm text-muted-foreground">Throughput</p>
-                <p className="text-xl font-bold">{efficiency.throughput?.toFixed(1) || 0} scans/min</p>
-              </div>
-              <div>
-                <p className="text-sm text-muted-foreground">Efficiency</p>
-                <p className={`text-xl font-bold ${efficiency.efficiency >= 100 ? "text-green-600 dark:text-green-400" : efficiency.efficiency >= 80 ? "text-yellow-600 dark:text-yellow-400" : "text-red-600 dark:text-red-400"}`}>
-                  {efficiency.efficiency?.toFixed(1) || 0}%
-                </p>
-              </div>
+        <section className="overflow-hidden rounded-xl border border-border bg-card" aria-labelledby="rt-eff-heading">
+          <div className="border-b border-border px-5 py-4">
+            <h2 id="rt-eff-heading" className="text-lg font-semibold text-foreground">Session efficiency</h2>
+          </div>
+          <div className="grid grid-cols-2 gap-4 p-5 md:grid-cols-4">
+            <div>
+              <p className="text-[13px] text-muted-foreground">Status</p>
+              <p className="mt-1 text-xl font-semibold capitalize text-foreground">{efficiency.sessionStatus}</p>
             </div>
-          </CardContent>
-        </Card>
+            <div>
+              <p className="text-[13px] text-muted-foreground">Duration</p>
+              <p className="mt-1 text-xl font-semibold text-foreground">{efficiency.totalDurationMinutes} min</p>
+            </div>
+            <div>
+              <p className="text-[13px] text-muted-foreground">Throughput</p>
+              <p className="mt-1 text-xl font-semibold text-foreground">
+                {efficiency.throughput?.toFixed(1) || 0} scans/min
+              </p>
+            </div>
+            <div>
+              <p className="text-[13px] text-muted-foreground">Efficiency</p>
+              <p
+                className={`mt-1 text-xl font-semibold ${
+                  efficiency.efficiency >= 100
+                    ? "text-success"
+                    : efficiency.efficiency >= 80
+                      ? "text-[#B8860B] dark:text-[#F1B25B]"
+                      : "text-destructive"
+                }`}
+              >
+                {efficiency.efficiency?.toFixed(1) || 0}%
+              </p>
+            </div>
+          </div>
+        </section>
       )}
     </div>
   );
 }
 
-function KpiCard({
-  title,
-  value,
-  icon,
-  bgColor = "bg-blue-50 dark:bg-blue-950",
-  textColor = "text-blue-900 dark:text-blue-100",
-}: {
-  title: string;
-  value: string | number;
-  icon?: React.ReactNode;
-  bgColor?: string;
-  textColor?: string;
-}) {
+function KpiTile({ label, value, tone }: { label: string; value: string | number; tone?: "success" | "warn" | "danger" }) {
+  const toneClass =
+    tone === "success"
+      ? "text-success"
+      : tone === "warn"
+        ? "text-[#B8860B] dark:text-[#F1B25B]"
+        : tone === "danger"
+          ? "text-destructive"
+          : "text-foreground";
   return (
-    <Card className={`${bgColor} border-0`}>
-      <CardHeader className="pb-2">
-        <div className="flex items-center justify-between">
-          <CardTitle className={`text-xs font-medium ${textColor}`}>{title}</CardTitle>
-          {icon && <div className={textColor}>{icon}</div>}
-        </div>
-      </CardHeader>
-      <CardContent>
-        <div className={`text-2xl font-bold ${textColor}`}>{value}</div>
-      </CardContent>
-    </Card>
+    <div className="min-w-0 flex-1 basis-[140px] rounded-xl border border-border bg-card px-4 py-3.5">
+      <div className="text-xs font-semibold uppercase tracking-[0.08em] text-muted-foreground">{label}</div>
+      <div
+        className={`mt-1.5 font-mono text-[clamp(22px,2.4vw,26px)] font-medium leading-none tracking-tight ${toneClass}`}
+      >
+        {value}
+      </div>
+    </div>
+  );
+}
+
+function DefectRank({ items, max }: { items: Array<{ label: string; value: number }>; max: number }) {
+  return (
+    <ul className="space-y-3.5">
+      {items.map((item, i) => (
+        <li
+          key={`${item.label}-${i}`}
+          className="grid grid-cols-[minmax(80px,200px)_minmax(0,1fr)_32px] items-center gap-3 text-[13px]"
+        >
+          <span className="truncate font-mono text-xs text-foreground" title={item.label}>
+            {item.label}
+          </span>
+          <span className="h-2.5 overflow-hidden rounded-full bg-muted">
+            <span
+              className="block h-full rounded-full bg-chart-1"
+              style={{ width: `${((item.value || 0) / max) * 100}%` }}
+            />
+          </span>
+          <span className="text-right font-mono text-xs text-foreground">{item.value}</span>
+        </li>
+      ))}
+    </ul>
   );
 }

@@ -2,9 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useToast } from "@/hooks/use-toast";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Table, TableBody, TableCell, TableRow } from "@/components/ui/table";
-import { Loader2, Plus, Trash2, UserCog } from "lucide-react";
+import { Loader2, Plus, Trash2, Info } from "lucide-react";
 import { logger } from "@/lib/logger";
 
 type Category = "supervisor" | "qa" | "line";
@@ -59,26 +57,24 @@ export default function ManageApprovers() {
   }
 
   return (
-    <div className="w-full space-y-6 px-4 sm:px-6 lg:px-8 py-6 lg:py-8">
-      <div className="border-b border-border pb-4 flex items-center gap-3">
-        <UserCog className="h-8 w-8 text-primary" />
-        <div>
-          <h1 className="text-2xl lg:text-3xl font-mono font-bold tracking-tight text-foreground">
-            MANAGE APPROVERS
-          </h1>
-          <p className="text-sm text-muted-foreground mt-1 font-mono">
-            Names shown in the New Changeover Line, Supervisor, QA and Machine dropdowns
-          </p>
-        </div>
-      </div>
+    <div className="mx-auto w-full max-w-[1440px] space-y-5 p-4 sm:p-6 lg:p-8">
+      {/* Header */}
+      <header>
+        <h1 className="text-2xl font-semibold tracking-tight text-foreground">Manage Approvers</h1>
+        <p className="mt-0.5 text-[13px] text-muted-foreground">
+          Lines, supervisors, QA and machines offered across the app
+        </p>
+      </header>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <ApproverSection
-          title="Supervisors"
-          category="supervisor"
-          names={supervisors}
-          onChanged={load}
-        />
+      {/* Note */}
+      <p className="flex items-start gap-3 rounded-lg bg-accent px-4 py-3 text-[13px] leading-relaxed text-accent-foreground">
+        <Info className="mt-0.5 h-4 w-4 shrink-0" />
+        <span>Names added here appear in the Line, Supervisor, QA and Machine dropdowns of a new changeover.</span>
+      </p>
+
+      {/* Roster cards */}
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+        <ApproverSection title="Supervisors" category="supervisor" names={supervisors} onChanged={load} />
         <ApproverSection title="QA" category="qa" names={qa} onChanged={load} />
         <ApproverSection title="Lines" category="line" names={lines} onChanged={load} />
         <MachineSection />
@@ -141,7 +137,7 @@ function LineMachineSection() {
       const res = await fetch(`/api/lines/${lineId}/machines`, {
         method: "PUT",
         credentials: "include",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "X-Requested-With": "XMLHttpRequest" },
         body: JSON.stringify({ machineIds }),
       });
       if (!res.ok) {
@@ -161,65 +157,68 @@ function LineMachineSection() {
   };
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-base">Line → Machine</CardTitle>
-        <p className="text-sm text-muted-foreground">
-          Which machines each line runs. Selecting a line on New Changeover then offers only
-          its machines, so one from another line cannot be picked by mistake.
+    <section className="space-y-4 rounded-xl border border-border bg-card p-5" aria-label="Line to machine assignment">
+      <div>
+        <h2 className="text-lg font-semibold text-foreground">Line → Machine</h2>
+        <p className="mt-0.5 text-[13px] text-muted-foreground">
+          Which machines each line runs. Selecting a line on New Changeover then offers only its machines, so one from
+          another line cannot be picked by mistake.
         </p>
-      </CardHeader>
-      <CardContent className="space-y-3">
-        {loading ? (
-          <div className="flex justify-center py-6">
-            <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-          </div>
-        ) : lines.length === 0 ? (
-          <p className="text-sm text-muted-foreground">
-            No lines yet — add them under “Lines” above, then assign their machines here.
-          </p>
-        ) : (
-          lines.map((line) => {
+      </div>
+      {loading ? (
+        <div className="flex justify-center py-6">
+          <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+        </div>
+      ) : lines.length === 0 ? (
+        <p className="text-sm text-muted-foreground">
+          No lines yet — add them above, then assign their machines here.
+        </p>
+      ) : (
+        <div className="space-y-3">
+          {lines.map((line) => {
             const onThisLine = new Set(line.machines.map((m) => m.id));
             const assignable = allMachines.filter((m) => !onThisLine.has(m.id));
             return (
               <div
                 key={line.id}
-                className="flex flex-wrap items-center gap-2 rounded-sm border border-border bg-background px-3 py-2"
+                className="grid grid-cols-1 gap-3 rounded-lg border border-border bg-[#F8FAFC] px-3.5 py-3 sm:grid-cols-[160px_minmax(0,1fr)_220px] sm:items-center dark:bg-muted/30"
               >
-                <span className="min-w-[10rem] font-bold text-sm">{line.name}</span>
+                <div className="font-semibold text-foreground">{line.name}</div>
 
-                {line.machines.length === 0 ? (
-                  <span className="text-xs text-muted-foreground italic">
-                    no machines — all machines offered
-                  </span>
-                ) : (
-                  line.machines.map((m) => (
-                    <span
-                      key={m.id}
-                      className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-xs font-mono"
-                    >
-                      {m.value}
-                      <button
-                        type="button"
-                        aria-label={`Remove ${m.value} from ${line.name}`}
-                        className="text-muted-foreground hover:text-destructive"
-                        disabled={busyLine === line.id}
-                        onClick={() =>
-                          assign(
-                            line.id,
-                            line.machines.filter((x) => x.id !== m.id).map((x) => x.id),
-                          )
-                        }
-                      >
-                        ×
-                      </button>
+                <div className="flex min-h-8 flex-wrap items-center gap-2">
+                  {line.machines.length === 0 ? (
+                    <span className="text-xs italic text-muted-foreground">
+                      no machines — all machines offered
                     </span>
-                  ))
-                )}
+                  ) : (
+                    line.machines.map((m) => (
+                      <span
+                        key={m.id}
+                        className="inline-flex h-7 items-center gap-0.5 rounded-full bg-accent pl-2.5 pr-0.5 font-mono text-xs text-accent-foreground"
+                      >
+                        {m.value}
+                        <button
+                          type="button"
+                          aria-label={`Remove ${m.value} from ${line.name}`}
+                          className="grid size-6 place-items-center rounded-full hover:bg-black/10"
+                          disabled={busyLine === line.id}
+                          onClick={() =>
+                            assign(
+                              line.id,
+                              line.machines.filter((x) => x.id !== m.id).map((x) => x.id),
+                            )
+                          }
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ))
+                  )}
+                  {busyLine === line.id && <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />}
+                </div>
 
                 <select
-                  className="ml-auto h-8 rounded-sm border border-border bg-background px-2 text-xs"
+                  className="h-9 w-full rounded-lg border border-input bg-card px-2 text-xs sm:w-auto sm:justify-self-end"
                   value=""
                   disabled={busyLine === line.id || assignable.length === 0}
                   onChange={(e) => {
@@ -230,7 +229,7 @@ function LineMachineSection() {
                   }}
                 >
                   <option value="">
-                    {assignable.length === 0 ? "all assigned" : "+ add machine…"}
+                    {assignable.length === 0 ? "all assigned" : "+ Add machine…"}
                   </option>
                   {assignable.map((m) => (
                     <option key={m.id} value={m.id}>
@@ -238,16 +237,12 @@ function LineMachineSection() {
                     </option>
                   ))}
                 </select>
-
-                {busyLine === line.id && (
-                  <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
-                )}
               </div>
             );
-          })
-        )}
-      </CardContent>
-    </Card>
+          })}
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -312,58 +307,55 @@ function ApproverSection({
   );
 
   return (
-    <Card className="rounded-sm">
-      <CardHeader>
-        <CardTitle className="font-mono tracking-wide text-primary">{title}</CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-4">
-        <div className="flex items-center gap-2">
-          <Input
-            value={newName}
-            onChange={(e) => setNewName(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                void add();
-              }
-            }}
-            placeholder={`Add ${title.toLowerCase()} name...`}
-            className="rounded-sm"
-            disabled={busy}
-          />
-          <Button type="button" onClick={() => void add()} disabled={busy || !newName.trim()} className="rounded-sm shrink-0">
-            <Plus className="h-4 w-4 mr-1" /> Add
-          </Button>
-        </div>
+    <section
+      className="space-y-4 rounded-xl border border-border bg-card p-5"
+      aria-label={`${title} names`}
+    >
+      <h2 className="text-lg font-semibold text-foreground">{title}</h2>
+      <form
+        className="flex gap-2"
+        autoComplete="off"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void add();
+        }}
+      >
+        <Input
+          value={newName}
+          onChange={(e) => setNewName(e.target.value)}
+          placeholder={`Add ${title.toLowerCase()} name`}
+          className="h-11 flex-1"
+          disabled={busy}
+        />
+        <Button type="submit" size="sm" className="h-11 px-3" disabled={busy || !newName.trim()}>
+          <Plus className="h-4 w-4" />
+          Add
+        </Button>
+      </form>
 
-        {names.length === 0 ? (
-          <p className="text-sm text-muted-foreground py-6 text-center">No names yet. Add one above.</p>
-        ) : (
-          <Table>
-            <TableBody>
-              {names.map((approver) => (
-                <TableRow key={approver.id}>
-                  <TableCell className="font-medium">{approver.name}</TableCell>
-                  <TableCell className="text-right">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="h-8 w-8 text-destructive hover:text-destructive"
-                      onClick={() => void remove(approver)}
-                      disabled={busy}
-                      aria-label={`Remove ${approver.name}`}
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </Button>
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        )}
-      </CardContent>
-    </Card>
+      {names.length === 0 ? (
+        <p className="py-6 text-center text-sm text-muted-foreground">No names yet. Add one above.</p>
+      ) : (
+        <ul className="divide-y divide-border">
+          {names.map((approver) => (
+            <li key={approver.id} className="flex min-h-12 items-center justify-between gap-3">
+              <span className="text-sm font-medium text-foreground">{approver.name}</span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="h-8 w-8 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                onClick={() => void remove(approver)}
+                disabled={busy}
+                aria-label={`Remove ${approver.name}`}
+              >
+                <Trash2 className="h-4 w-4" />
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }
 
@@ -442,60 +434,54 @@ function MachineSection() {
   );
 
   return (
-    <Card className="rounded-sm">
-      <CardHeader>
-        <CardTitle className="font-mono tracking-wide text-primary">Machines</CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-4">
-        <div className="flex items-center gap-2">
-          <Input
-            value={newValue}
-            onChange={(e) => setNewValue(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                void add();
-              }
-            }}
-            placeholder="Add machine name..."
-            className="rounded-sm"
-            disabled={busy || loading}
-          />
-          <Button type="button" onClick={() => void add()} disabled={busy || loading || !newValue.trim()} className="rounded-sm shrink-0">
-            <Plus className="h-4 w-4 mr-1" /> Add
-          </Button>
-        </div>
+    <section className="space-y-4 rounded-xl border border-border bg-card p-5" aria-label="Machines">
+      <h2 className="text-lg font-semibold text-foreground">Machines</h2>
+      <form
+        className="flex gap-2"
+        autoComplete="off"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void add();
+        }}
+      >
+        <Input
+          value={newValue}
+          onChange={(e) => setNewValue(e.target.value)}
+          placeholder="Add machine name"
+          className="h-11 flex-1"
+          disabled={busy || loading}
+        />
+        <Button type="submit" size="sm" className="h-11 px-3" disabled={busy || loading || !newValue.trim()}>
+          <Plus className="h-4 w-4" />
+          Add
+        </Button>
+      </form>
 
-        {loading ? (
-          <div className="flex justify-center py-6"><Loader2 className="w-5 h-5 animate-spin text-muted-foreground" /></div>
-        ) : machines.length === 0 ? (
-          <p className="text-sm text-muted-foreground py-6 text-center">No machines yet. Add one above.</p>
-        ) : (
-          <Table>
-            <TableBody>
-              {machines.map((machine) => (
-                <TableRow key={machine.id}>
-                  <TableCell className="font-medium">{machine.value}</TableCell>
-                  <TableCell className="text-right">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="h-8 w-8 text-destructive hover:text-destructive"
-                      onClick={() => void remove(machine)}
-                      disabled={busy}
-                      aria-label={`Remove ${machine.value}`}
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </Button>
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        )}
-      </CardContent>
-    </Card>
+      {loading ? (
+        <div className="flex justify-center py-6"><Loader2 className="w-5 h-5 animate-spin text-muted-foreground" /></div>
+      ) : machines.length === 0 ? (
+        <p className="py-6 text-center text-sm text-muted-foreground">No machines yet. Add one above.</p>
+      ) : (
+        <ul className="divide-y divide-border">
+          {machines.map((machine) => (
+            <li key={machine.id} className="flex min-h-12 items-center justify-between gap-3">
+              <span className="font-mono text-[13px] text-foreground">{machine.value}</span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="h-8 w-8 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                onClick={() => void remove(machine)}
+                disabled={busy}
+                aria-label={`Remove ${machine.value}`}
+              >
+                <Trash2 className="h-4 w-4" />
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }
 
@@ -596,52 +582,54 @@ function BomLineMachineSection() {
     id == null ? "—" : lines.flatMap((l) => l.machines).find((m) => m.id === id)?.value ?? `#${id}`;
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-base">BOM Line &amp; Machine</CardTitle>
-        <p className="text-sm text-muted-foreground">
-          Assign the line and machine each BOM runs on. Untagged BOMs still work — the
-          changeover falls back to picking the line and machine by hand — but only an
-          assigned BOM appears in the filtered selection.
+    <section className="space-y-4 rounded-xl border border-border bg-card p-5" aria-label="BOM line and machine assignment">
+      <div>
+        <h2 className="text-lg font-semibold text-foreground">BOM → Line &amp; Machine</h2>
+        <p className="mt-0.5 text-[13px] text-muted-foreground">
+          Assign the line and machine each BOM runs on. Untagged BOMs still work — the changeover falls back to picking
+          the line and machine by hand — but only an assigned BOM appears in the filtered selection.
         </p>
-      </CardHeader>
-      <CardContent className="space-y-3">
-        {loading ? (
-          <div className="flex justify-center py-6">
-            <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+      </div>
+      {loading ? (
+        <div className="flex justify-center py-6">
+          <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+        </div>
+      ) : (
+        <>
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+              {pending.length} pending · {assigned.length} assigned
+            </span>
+            <Button variant="outline" size="sm" onClick={() => setShowAssigned((v) => !v)}>
+              {showAssigned ? "Show pending only" : "Show all"}
+            </Button>
           </div>
-        ) : (
-          <>
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold uppercase tracking-wide text-muted-foreground">
-                {pending.length} pending · {assigned.length} assigned
-              </span>
-              <Button variant="outline" size="sm" onClick={() => setShowAssigned((v) => !v)}>
-                {showAssigned ? "Show pending only" : "Show all"}
-              </Button>
-            </div>
 
-            {shown.length === 0 ? (
-              <p className="text-sm text-muted-foreground">Every BOM is assigned.</p>
-            ) : (
-              shown.map((bom) => {
+          {shown.length === 0 ? (
+            <p className="text-sm text-muted-foreground">Every BOM is assigned.</p>
+          ) : (
+            <div className="space-y-3">
+              {shown.map((bom) => {
                 const d = draft[bom.id] ?? { lineId: "", machineId: "" };
                 const machinesForLine = lines.find((l) => String(l.id) === d.lineId)?.machines ?? [];
                 return (
                   <div
                     key={bom.id}
-                    className="flex flex-wrap items-center gap-2 rounded-sm border border-border bg-background px-3 py-2"
+                    className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-[#F8FAFC] px-3.5 py-3 dark:bg-muted/30"
                   >
-                    <span className="min-w-[10rem] font-bold text-sm">{bom.name}</span>
-                    {bom.lineId != null && (
-                      <span className="text-xs text-muted-foreground">
-                        {lineName(bom.lineId)} · {machineName(bom.machineId)}
-                      </span>
-                    )}
+                    <div className="min-w-[10rem] flex-1 basis-[min-content]">
+                      <div className="text-sm font-semibold text-foreground">{bom.name}</div>
+                      {bom.lineId != null && (
+                        <div className="text-xs text-muted-foreground">
+                          {lineName(bom.lineId)} · {machineName(bom.machineId)}
+                        </div>
+                      )}
+                    </div>
                     <select
-                      className="ml-auto h-8 rounded-sm border border-border bg-background px-2 text-xs"
+                      className="h-9 rounded-lg border border-input bg-card px-2 text-xs"
                       value={d.lineId}
                       disabled={busyId === bom.id}
+                      aria-label={`Line for ${bom.name}`}
                       onChange={(e) => setDraft((prev) => ({ ...prev, [bom.id]: { lineId: e.target.value, machineId: "" } }))}
                     >
                       <option value="">— pick line —</option>
@@ -650,9 +638,10 @@ function BomLineMachineSection() {
                       ))}
                     </select>
                     <select
-                      className="h-8 rounded-sm border border-border bg-background px-2 text-xs"
+                      className="h-9 rounded-lg border border-input bg-card px-2 text-xs"
                       value={d.machineId}
                       disabled={busyId === bom.id || !d.lineId || machinesForLine.length === 0}
+                      aria-label={`Machine for ${bom.name}`}
                       onChange={(e) => setDraft((prev) => ({ ...prev, [bom.id]: { lineId: d.lineId, machineId: e.target.value } }))}
                     >
                       <option value="">
@@ -667,11 +656,11 @@ function BomLineMachineSection() {
                     </Button>
                   </div>
                 );
-              })
-            )}
-          </>
-        )}
-      </CardContent>
-    </Card>
+              })}
+            </div>
+          )}
+        </>
+      )}
+    </section>
   );
 }

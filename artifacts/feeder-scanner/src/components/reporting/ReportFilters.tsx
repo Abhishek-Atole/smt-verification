@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { Button } from "@/components/ui/button";
 import { type ReportFilters } from "@/services/reportApi";
 
 interface ReportFiltersComponentProps {
@@ -9,16 +10,17 @@ interface ReportFiltersComponentProps {
 
 interface FilterOptions {
   lines: string[];
+  pcbs: string[];
   operators: string[];
   shifts: string[];
   partNumbers: string[];
 }
 
-const EMPTY_OPTIONS: FilterOptions = { lines: [], operators: [], shifts: [], partNumbers: [] };
+const EMPTY_OPTIONS: FilterOptions = { lines: [], pcbs: [], operators: [], shifts: [], partNumbers: [] };
 
 const inputClass =
-  "mt-1 p-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-500 focus:border-blue-500";
-const labelClass = "text-sm font-medium text-gray-700";
+  "mt-1.5 h-11 w-full rounded-lg border border-input bg-card px-3 text-sm text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25 disabled:cursor-not-allowed disabled:bg-muted disabled:text-muted-foreground";
+const labelClass = "text-[13px] font-medium text-foreground/80";
 
 export const ReportFiltersComponent: React.FC<ReportFiltersComponentProps> = ({
   reportType,
@@ -137,9 +139,9 @@ export const ReportFiltersComponent: React.FC<ReportFiltersComponentProps> = ({
   }, [reportType]);
 
   return (
-    <div className="bg-white rounded-lg shadow-md p-6">
-      <h2 className="text-xl font-semibold mb-4">Filters</h2>
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+    <section className="rounded-xl border border-border bg-card p-5 sm:p-6" aria-labelledby="report-filters-heading">
+      <h2 id="report-filters-heading" className="text-lg font-semibold">2 · Filters</h2>
+      <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {/* Date Filter */}
         <div className="flex flex-col">
           <label className={labelClass}>Date Range</label>
@@ -202,17 +204,23 @@ export const ReportFiltersComponent: React.FC<ReportFiltersComponentProps> = ({
           </datalist>
         </div>
 
-        {/* PCB Filter */}
+        {/* PCB Filter — partial, case-insensitive match (typing “bbl” finds RINDER_BBL…) */}
         <div className="flex flex-col">
           <label className={labelClass}>PCB</label>
           <input
             type="text"
+            list="report-pcb-options"
             value={pcb}
             onChange={(e) => setPcb(e.target.value)}
             disabled={loading}
             placeholder="All PCBs"
             className={inputClass}
           />
+          <datalist id="report-pcb-options">
+            {options.pcbs.map((v) => (
+              <option key={v} value={v} />
+            ))}
+          </datalist>
         </div>
 
         {/* Operator Filter */}
@@ -398,16 +406,11 @@ export const ReportFiltersComponent: React.FC<ReportFiltersComponentProps> = ({
         )}
       </div>
 
-      {/* Apply Filters Button */}
-      <div className="mt-4">
-        <button
-          onClick={() => handleApplyFilters()}
-          disabled={loading}
-          className="px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 disabled:bg-gray-400 transition"
-        >
-          {loading ? "Loading..." : "Apply Filters"}
-        </button>
+      <div className="mt-5">
+        <Button type="button" size="lg" className="px-5" onClick={() => handleApplyFilters()} disabled={loading}>
+          {loading ? "Loading..." : "Apply filters"}
+        </Button>
       </div>
-    </div>
+    </section>
   );
 };

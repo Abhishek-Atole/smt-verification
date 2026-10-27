@@ -32,7 +32,7 @@ function ElapsedBadge({ startedAt }: { startedAt: string }) {
   }, []);
   const mins = differenceInMinutes(now, new Date(startedAt));
   return (
-    <span className="inline-flex items-center gap-1 px-2 py-1 rounded-sm bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-400 text-xs font-mono font-semibold">
+    <span className="inline-flex items-center gap-1 px-2 py-1 rounded-sm bg-success/10 dark:bg-success/10 text-success dark:text-success text-xs font-mono font-semibold">
       <Clock className="w-3 h-3" />
       {mins < 1 ? "<1m" : mins < 60 ? `${mins}m` : `${Math.floor(mins / 60)}h ${mins % 60}m`}
     </span>
@@ -44,20 +44,22 @@ function ElapsedBadge({ startedAt }: { startedAt: string }) {
 function statusMeta(status: string): { label: string; className: string } {
   switch (status) {
     case "pending_qa":
-      return { label: "pending qa", className: "bg-amber-500/15 text-amber-700 dark:text-amber-400" };
+      return { label: "pending qa", className: "bg-[#FFF4E5]0/15 text-[#B8860B] dark:text-[#F1B25B]" };
     case "qa_confirmed":
     case "active_splicing":
-      return { label: "splicing", className: "bg-blue-500/15 text-blue-700 dark:text-blue-400" };
+      return { label: "splicing", className: "bg-accent0/15 text-accent-foreground dark:text-accent-foreground" };
     case "splicing_pending_qa":
-      return { label: "splice qa", className: "bg-amber-500/15 text-amber-700 dark:text-amber-400" };
+      return { label: "splice qa", className: "bg-[#FFF4E5]0/15 text-[#B8860B] dark:text-[#F1B25B]" };
     case "active":
-      return { label: "active", className: "bg-green-600/15 text-green-600 dark:bg-green-500/15 dark:text-green-400" };
+      return { label: "active", className: "bg-success/15 text-success dark:bg-success/100/15 dark:text-success" };
+    case "incomplete":
+      return { label: "incomplete", className: "bg-[#FFF4E5]0/15 text-[#B8860B] dark:text-[#F1B25B]" };
     default:
       return { label: status, className: "bg-slate-500/15 text-slate-700 dark:text-slate-300" };
   }
 }
 
-function StatusBadge({ status, className = "" }: { status: string; className?: string }) {
+export function StatusBadge({ status, className = "" }: { status: string; className?: string }) {
   const meta = statusMeta(status);
   return (
     <span className={`px-2.5 py-1 text-xs font-mono font-bold rounded-sm uppercase tracking-wider inline-block whitespace-nowrap ${meta.className} ${className}`}>
@@ -133,7 +135,7 @@ export default function ActiveSessions() {
           </div>
 
           {maxedOut && (
-            <div className="flex items-center gap-3 border border-amber-300 bg-amber-50 dark:bg-amber-950/20 dark:border-amber-800 rounded-sm p-4 text-sm text-amber-800 dark:text-amber-200 font-mono">
+            <div className="flex items-center gap-3 border border-[#B8860B]/50 bg-[#FFF4E5] dark:bg-[#FFF4E5]/10 dark:border-[#FFF4E5]/20 rounded-sm p-4 text-sm text-[#B8860B] dark:text-[#F1B25B] font-mono">
               <AlertCircle className="w-5 h-5 flex-shrink-0" />
               <span>Complete your previous active sessions before creating a new one. Maximum 2 active sessions allowed.</span>
             </div>
@@ -382,7 +384,7 @@ export default function ActiveSessions() {
 
             {trialSessions.length > 0 && (
               <section className="space-y-3">
-                <h2 className="text-sm font-mono font-bold uppercase tracking-wider text-amber-700 dark:text-amber-400">
+                <h2 className="text-sm font-mono font-bold uppercase tracking-wider text-[#B8860B] dark:text-[#F1B25B]">
                   Trial / Data Collection ({trialSessions.length})
                 </h2>
                 {renderSessionList(trialSessions)}

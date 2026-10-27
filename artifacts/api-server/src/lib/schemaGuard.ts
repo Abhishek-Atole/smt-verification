@@ -97,12 +97,14 @@ export function findMissingSchemaColumns(
  * and unmigrated are different problems with different fixes, and reporting one as the other sends
  * whoever is on call down the wrong path.
  */
-export async function assertRequiredSchema(): Promise<void> {
+type SchemaQueryable = Pick<typeof db, "execute">;
+
+export async function assertRequiredSchema(queryable: SchemaQueryable = db): Promise<void> {
   const tables = [...new Set(REQUIRED_COLUMNS.map((entry) => entry.table))];
 
   const presentColumns: string[] = [];
   for (const table of tables) {
-    const result = await db.execute<{ column_name: string }>(sql`
+    const result = await queryable.execute<{ column_name: string }>(sql`
       SELECT column_name FROM information_schema.columns WHERE table_name = ${table}
     `);
     // The pg driver wraps rows in `.rows`; drizzle's own tests sometimes hand back the array.

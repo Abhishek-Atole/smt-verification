@@ -14,6 +14,9 @@ import {
 export interface AuditIntegrity {
   total: number;
   brokenAt: { id: number; createdAt: string } | null;
+  chained?: number;
+  okCount?: number;
+  mismatches?: { id: number; action: string; createdAt: string }[];
 }
 
 export interface AdminDataState {

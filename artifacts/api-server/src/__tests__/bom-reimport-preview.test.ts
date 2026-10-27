@@ -172,26 +172,41 @@ describe("the customer's real CSV is readable at all", () => {
     expect(parsed.items).toHaveLength(2);
   });
 
-  test("KNOWN FINDING, awaiting a decision — the CSV's part numbers land in the wrong slot", async () => {
+  test("the CSV's RDEPL column is the internal P/N and each Part No. column its vendor's MPN", async () => {
     // The workbook names its three supplier part columns "SPOOL Part No. / MPN 1..3" and maps
     // correctly. The CSV repeats a bare "Part No." three times instead, and `mpn1..8` only accepts
-    // the NUMBERED forms ("Part No 1"), so none of the three reaches an MPN slot. The first one is
-    // claimed by `internalPartNumber`, whose alias list does include a bare "Part No"; the second
-    // and third are dropped entirely.
-    //
-    // Consequence: a CSV-imported BOM verifies a spool by its internal P/N but NOT by its MPN, so a
-    // label carrying the MPN 2 value will not match. Fixing it changes which column is stored where
-    // — a decision, not a silent fix — so it is pinned here with the evidence.
+    // the NUMBERED forms ("Part No 1"). The bare "Part No." was also claimed by `internalPartNumber`,
+    // so the KEMET MPN was filed as the internal P/N while the real UCAL number (RDEPL column) and
+    // the YAGEO MPN were dropped — scanning the UCAL internal P/N then never matched.
     const items = await csvItems();
-    expect(items[0].mpn1).toBe("");
-    expect(items[0].mpn2).toBe("");
-    // The KEMET part number, which is semantically MPN 1, has been filed as the internal P/N.
-    expect(items[0].internalPartNumber).toBe("C0603C472K5RACAUTO");
+    expect(items[0].internalPartNumber).toContain("RDSCAP0353");
+    expect(items[0].internalPartNumber).not.toContain("C0603C472K5RACAUTO");
+    expect(items[0].mpn1).toBe("C0603C472K5RACAUTO");
+    expect(items[0].mpn2).toBe("CC0603KRX7R9BB472");
 
-    // The workbook's twin gets all three right, which is the contrast that makes this visible.
+    // The workbook's twin must keep reading the same values.
     const xlsx = await xlsxItems();
+    expect(xlsx[0].internalPartNumber).toContain("RDSCAP0353");
     expect(xlsx[0].mpn1).toBe("C0603C472K5RACAUTO");
     expect(xlsx[0].mpn2).toBe("CC0603KRX7R9BB472");
+  });
+
+  test("a bare Part No. is the internal P/N only when no make column claims it", () => {
+    // Sheets with a lone "Part Number" column still import it as the internal P/N, as before.
+    const lone = sheetRowsToItems([
+      ["Feeder Number", "Part Number", "Qty"],
+      ["F1", "ABC123", "1"],
+    ]).items[0];
+    expect(lone.internalPartNumber).toBe("ABC123");
+
+    // A bare "Part No." next to a Make belongs to that make, never to the internal P/N.
+    const paired = sheetRowsToItems([
+      ["Feeder Number", "Make 1", "Part No.", "Make 2", "Part No."],
+      ["F1", "KEMET", "MPN-A", "YAGEO", "MPN-B"],
+    ]).items[0];
+    expect(paired.internalPartNumber).toBe("");
+    expect(paired.mpn1).toBe("MPN-A");
+    expect(paired.mpn2).toBe("MPN-B");
   });
 });
 

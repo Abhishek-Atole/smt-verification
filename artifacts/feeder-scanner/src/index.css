@@ -58,9 +58,9 @@
   --color-chart-4: hsl(var(--chart-4));
   --color-chart-5: hsl(var(--chart-5));
 
-  --font-sans: ui-sans-serif, system-ui, sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, monospace;
-  --font-mono-data: ui-monospace, SFMono-Regular, "JetBrains Mono", "Cascadia Code", monospace;
+  --font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-mono-data: "IBM Plex Mono", ui-monospace, SFMono-Regular, "JetBrains Mono", "Cascadia Code", monospace;
 
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
@@ -74,7 +74,7 @@
      therefore compiled to nothing — verified as 0 occurrences in the built
      bundle — which is what left the active BOM tab white-on-white and the
      "Create Manual BOM" button with no background at all. */
-  --color-navy: #1B3A6B;
+  --color-navy: #0F1B2D;
   --color-navy-50: #EFF3F9;
   --color-navy-400: #4A6FA0;
   --color-navy-600: #1B3A6B;
@@ -134,45 +134,45 @@
 }
 
 :root {
-  --background: 210 20% 98%;
-  --foreground: 222 47% 11%;
+  --background: 216 26% 96%;
+  --foreground: 216 50% 12%;
   --card: 0 0% 100%;
-  --card-foreground: 222 47% 11%;
-  --card-border: 214 32% 91%;
+  --card-foreground: 216 50% 12%;
+  --card-border: 215 27% 91%;
   --popover: 0 0% 100%;
-  --popover-foreground: 222 47% 11%;
-  --popover-border: 214 32% 91%;
-  --primary: 221 83% 53%;
+  --popover-foreground: 216 50% 12%;
+  --popover-border: 215 27% 91%;
+  --primary: 221 69% 46%;
   --primary-foreground: 0 0% 100%;
-  --secondary: 210 40% 96%;
-  --secondary-foreground: 222 47% 11%;
-  --muted: 210 40% 96%;
-  --muted-foreground: 215 16% 47%;
-  --accent: 221 83% 96%;
-  --accent-foreground: 221 83% 40%;
-  --destructive: 0 84% 60%;
+  --secondary: 216 33% 96%;
+  --secondary-foreground: 216 50% 12%;
+  --muted: 216 33% 96%;
+  --muted-foreground: 216 19% 41%;
+  --accent: 219 68% 95%;
+  --accent-foreground: 222 72% 33%;
+  --destructive: 4 76% 40%;
   --destructive-foreground: 0 0% 100%;
-  --border: 214 32% 91%;
-  --input: 214 32% 91%;
-  --ring: 221 83% 53%;
+  --border: 215 27% 91%;
+  --input: 216 27% 83%;
+  --ring: 221 69% 46%;
   --radius: 0.5rem;
 
-  --sidebar: 222 47% 11%;
-  --sidebar-foreground: 210 20% 90%;
-  --sidebar-border: 222 40% 20%;
-  --sidebar-primary: 221 83% 53%;
+  --sidebar: 215 51% 11%;
+  --sidebar-foreground: 216 27% 78%;
+  --sidebar-border: 215 45% 18%;
+  --sidebar-primary: 221 69% 46%;
   --sidebar-primary-foreground: 0 0% 100%;
-  --sidebar-accent: 222 40% 18%;
-  --sidebar-accent-foreground: 210 20% 90%;
-  --sidebar-ring: 221 83% 53%;
+  --sidebar-accent: 215 45% 17%;
+  --sidebar-accent-foreground: 0 0% 100%;
+  --sidebar-ring: 221 69% 46%;
 
-  --chart-1: 221 83% 53%;
-  --chart-2: 160 84% 39%;
-  --chart-3: 36 91% 65%;
-  --chart-4: 0 84% 60%;
+  --chart-1: 221 69% 46%;
+  --chart-2: 18 88% 40%;
+  --chart-3: 153 69% 28%;
+  --chart-4: 4 76% 40%;
   --chart-5: 262 83% 58%;
 
-  --success: 142 71% 45%;
+  --success: 153 69% 28%;
   --success-foreground: 0 0% 100%;
 }
 
@@ -195,6 +195,7 @@
   --accent-foreground: 221 83% 70%;
   --destructive: 0 70% 55%;
   --destructive-foreground: 0 0% 100%;
+  --success: 153 55% 50%;
   --border: 222 40% 18%;
   --input: 222 40% 18%;
   --ring: 221 83% 60%;
@@ -221,10 +222,8 @@
   }
   body {
     @apply font-sans antialiased bg-background text-foreground selection:bg-primary selection:text-primary-foreground;
-    background-image:
-      radial-gradient(circle at top left, hsl(var(--primary) / 0.08), transparent 28%),
-      radial-gradient(circle at bottom right, hsl(var(--success) / 0.08), transparent 24%),
-      linear-gradient(180deg, hsl(var(--background)), hsl(var(--background)));
+    font-size: 14px;
+    line-height: 1.45;
   }
 }
 
@@ -608,21 +607,6 @@ body,
 
 .completion-celebration {
   animation: completionPop 0.5s cubic-bezier(0.34, 1.56, 0.64, 1);
-}
-
-/* Input focus animation with subtle glow */
-@keyframes inputGlow {
-  0%, 100% {
-    box-shadow: 0 0 0 0 rgba(var(--primary-rgb, 59, 130, 246), 0.4);
-  }
-  50% {
-    box-shadow: 0 0 0 8px rgba(var(--primary-rgb, 59, 130, 246), 0);
-  }
-}
-
-input:focus,
-textarea:focus {
-  animation: inputGlow 1.5s ease-out;
 }
 
 /* Grid/dot background texture */

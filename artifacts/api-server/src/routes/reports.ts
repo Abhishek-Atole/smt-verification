@@ -147,7 +147,7 @@ router.get("/reports/filter-options", async (req, res) => {
   try {
     const sessions = executeRows(
       await db.execute(sql`
-        SELECT DISTINCT line_name, operator_name, shift_name
+        SELECT DISTINCT line_name, panel_name, operator_name, shift_name
         FROM sessions
         WHERE deleted_at IS NULL
       `)
@@ -167,6 +167,7 @@ router.get("/reports/filter-options", async (req, res) => {
 
     return res.json({
       lines: uniqueSorted(sessions.map((r) => r.line_name)),
+      pcbs: uniqueSorted(sessions.map((r) => r.panel_name)),
       operators: uniqueSorted(sessions.map((r) => r.operator_name)),
       shifts: uniqueSorted(sessions.map((r) => r.shift_name)),
       partNumbers: uniqueSorted(parts.map((r) => r.scanned_mpn)),

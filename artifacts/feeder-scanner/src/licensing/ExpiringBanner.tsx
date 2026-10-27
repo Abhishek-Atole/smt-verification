@@ -17,10 +17,10 @@ export function ExpiringBanner() {
       className={
         urgent
           ? 'bg-red-700 px-4 py-1.5 text-center text-white'
-          : 'bg-amber-50 dark:bg-amber-950/40 border-b border-amber-200 dark:border-amber-800 px-4 py-1.5 text-center'
+          : 'bg-[#FFF4E5] dark:bg-[#FFF4E5]/10 border-b border-[#B8860B]/40 dark:border-[#FFF4E5]/20 px-4 py-1.5 text-center'
       }
     >
-      <span className={`text-xs font-mono ${urgent ? 'text-white' : 'text-amber-700 dark:text-amber-300'}`}>
+      <span className={`text-xs font-mono ${urgent ? 'text-white' : 'text-[#B8860B] dark:text-[#F1B25B]'}`}>
         License expires in {daysRemaining} day(s){date}. Contact{' '}
         <span className="font-bold">Infizent Technology</span> to renew.
       </span>

@@ -232,11 +232,11 @@ export function ManualEntryForm({ onSuccess }: { onSuccess: () => void }) {
   return (
     <div className="space-y-6">
       {/* BOM Header Form */}
-      <div className="bg-white rounded-lg border border-gray-200 p-6">
-        <h2 className="text-xl font-bold text-navy mb-4">BOM Information</h2>
+      <div className="bg-card rounded-lg border border-border p-6">
+        <h2 className="text-xl font-bold text-primary mb-4">BOM Information</h2>
         <div className="grid grid-cols-2 gap-4">
           <div>
-            <label className="block text-sm font-semibold text-gray-700 mb-2">Name *</label>
+            <label className="block text-sm font-semibold text-foreground mb-2">Name *</label>
             <Input
               placeholder="e.g., SMT Assembly"
               value={bomForm.name}
@@ -244,7 +244,7 @@ export function ManualEntryForm({ onSuccess }: { onSuccess: () => void }) {
             />
           </div>
           <div>
-            <label className="block text-sm font-semibold text-gray-700 mb-2">Revision Label</label>
+            <label className="block text-sm font-semibold text-foreground mb-2">Revision Label</label>
             <Input
               placeholder="e.g., Rev A"
               value={bomForm.revisionLabel}
@@ -252,7 +252,7 @@ export function ManualEntryForm({ onSuccess }: { onSuccess: () => void }) {
             />
           </div>
           <div>
-            <label className="block text-sm font-semibold text-gray-700 mb-2">Cavity Count *</label>
+            <label className="block text-sm font-semibold text-foreground mb-2">Cavity Count *</label>
             <Input
               type="number"
               min={1}
@@ -263,7 +263,7 @@ export function ManualEntryForm({ onSuccess }: { onSuccess: () => void }) {
             />
           </div>
           <div className="col-span-2">
-            <label className="block text-sm font-semibold text-gray-700 mb-2">Description</label>
+            <label className="block text-sm font-semibold text-foreground mb-2">Description</label>
             <Input
               placeholder="Brief description"
               value={bomForm.description}
@@ -271,7 +271,7 @@ export function ManualEntryForm({ onSuccess }: { onSuccess: () => void }) {
             />
           </div>
           <div className="col-span-2">
-            <label className="block text-sm font-semibold text-gray-700 mb-2">Revision Notes</label>
+            <label className="block text-sm font-semibold text-foreground mb-2">Revision Notes</label>
             <Input
               placeholder="Notes for this BOM revision"
               value={bomForm.revisionNotes}
@@ -282,11 +282,11 @@ export function ManualEntryForm({ onSuccess }: { onSuccess: () => void }) {
       </div>
 
       {/* Add Component Form */}
-      <div className="bg-white rounded-lg border border-gray-200 p-6">
-        <h2 className="text-xl font-bold text-navy mb-4">Add Components</h2>
+      <div className="bg-card rounded-lg border border-border p-6">
+        <h2 className="text-xl font-bold text-primary mb-4">Add Components</h2>
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
           <div>
-            <label className="block text-xs font-semibold text-gray-700 mb-1">SR No</label>
+            <label className="block text-xs font-semibold text-foreground mb-1">SR No</label>
             <Input
               placeholder="Serial no"
               value={newItem.srNo}
@@ -294,7 +294,7 @@ export function ManualEntryForm({ onSuccess }: { onSuccess: () => void }) {
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-gray-700 mb-1">Feeder *</label>
+            <label className="block text-xs font-semibold text-foreground mb-1">Feeder *</label>
             <Input
               placeholder="1"
               value={newItem.feederNumber}
@@ -302,7 +302,7 @@ export function ManualEntryForm({ onSuccess }: { onSuccess: () => void }) {
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-gray-700 mb-1">Ref Loc</label>
+            <label className="block text-xs font-semibold text-foreground mb-1">Ref Loc</label>
             <Input
               placeholder="R1"
               value={newItem.referenceLocation}
@@ -310,7 +310,7 @@ export function ManualEntryForm({ onSuccess }: { onSuccess: () => void }) {
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-gray-700 mb-1">Desc *</label>
+            <label className="block text-xs font-semibold text-foreground mb-1">Desc *</label>
             <Input
               placeholder="10k Resistor"
               value={newItem.description}
@@ -318,7 +318,7 @@ export function ManualEntryForm({ onSuccess }: { onSuccess: () => void }) {
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-gray-700 mb-1">Values</label>
+            <label className="block text-xs font-semibold text-foreground mb-1">Values</label>
             <Input
               placeholder="10kΩ"
               value={newItem.values}
@@ -326,7 +326,7 @@ export function ManualEntryForm({ onSuccess }: { onSuccess: () => void }) {
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-gray-700 mb-1">Pkg *</label>
+            <label className="block text-xs font-semibold text-foreground mb-1">Pkg *</label>
             <Select value={newItem.packageDescription} onValueChange={(val) => handleNewItemChange("packageDescription", val)}>
               <SelectTrigger>
                 <SelectValue />
@@ -339,7 +339,7 @@ export function ManualEntryForm({ onSuccess }: { onSuccess: () => void }) {
             </Select>
           </div>
           <div>
-            <label className="block text-xs font-semibold text-gray-700 mb-1">Qty</label>
+            <label className="block text-xs font-semibold text-foreground mb-1">Qty</label>
             <Input
               type="number"
               placeholder="1"
@@ -348,7 +348,7 @@ export function ManualEntryForm({ onSuccess }: { onSuccess: () => void }) {
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-gray-700 mb-1">Internal PN</label>
+            <label className="block text-xs font-semibold text-foreground mb-1">Internal PN</label>
             <Input
               placeholder="INT-001"
               value={newItem.internalPartNumber}
@@ -356,7 +356,7 @@ export function ManualEntryForm({ onSuccess }: { onSuccess: () => void }) {
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-gray-700 mb-1">Make 1</label>
+            <label className="block text-xs font-semibold text-foreground mb-1">Make 1</label>
             <Input
               placeholder="Kemet"
               value={newItem.make1}
@@ -364,7 +364,7 @@ export function ManualEntryForm({ onSuccess }: { onSuccess: () => void }) {
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-gray-700 mb-1">MPN 1</label>
+            <label className="block text-xs font-semibold text-foreground mb-1">MPN 1</label>
             <Input
               placeholder="R0402100K"
               value={newItem.mpn1}
@@ -372,7 +372,7 @@ export function ManualEntryForm({ onSuccess }: { onSuccess: () => void }) {
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-gray-700 mb-1">Make 2</label>
+            <label className="block text-xs font-semibold text-foreground mb-1">Make 2</label>
             <Input
               placeholder="Yageo"
               value={newItem.make2}
@@ -380,7 +380,7 @@ export function ManualEntryForm({ onSuccess }: { onSuccess: () => void }) {
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-gray-700 mb-1">MPN 2</label>
+            <label className="block text-xs font-semibold text-foreground mb-1">MPN 2</label>
             <Input
               placeholder="RC0402FR"
               value={newItem.mpn2}
@@ -388,7 +388,7 @@ export function ManualEntryForm({ onSuccess }: { onSuccess: () => void }) {
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-gray-700 mb-1">Make 3</label>
+            <label className="block text-xs font-semibold text-foreground mb-1">Make 3</label>
             <Input
               placeholder="Make"
               value={newItem.make3}
@@ -396,7 +396,7 @@ export function ManualEntryForm({ onSuccess }: { onSuccess: () => void }) {
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-gray-700 mb-1">MPN 3</label>
+            <label className="block text-xs font-semibold text-foreground mb-1">MPN 3</label>
             <Input
               placeholder="MPN"
               value={newItem.mpn3}
@@ -404,7 +404,7 @@ export function ManualEntryForm({ onSuccess }: { onSuccess: () => void }) {
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-gray-700 mb-1">Make 4</label>
+            <label className="block text-xs font-semibold text-foreground mb-1">Make 4</label>
             <Input
               placeholder="Make"
               value={newItem.make4}
@@ -412,7 +412,7 @@ export function ManualEntryForm({ onSuccess }: { onSuccess: () => void }) {
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-gray-700 mb-1">MPN 4</label>
+            <label className="block text-xs font-semibold text-foreground mb-1">MPN 4</label>
             <Input
               placeholder="MPN"
               value={newItem.mpn4}
@@ -420,7 +420,7 @@ export function ManualEntryForm({ onSuccess }: { onSuccess: () => void }) {
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-gray-700 mb-1">Make 5</label>
+            <label className="block text-xs font-semibold text-foreground mb-1">Make 5</label>
             <Input
               placeholder="Make"
               value={newItem.make5}
@@ -428,7 +428,7 @@ export function ManualEntryForm({ onSuccess }: { onSuccess: () => void }) {
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-gray-700 mb-1">MPN 5</label>
+            <label className="block text-xs font-semibold text-foreground mb-1">MPN 5</label>
             <Input
               placeholder="MPN"
               value={newItem.mpn5}
@@ -436,7 +436,7 @@ export function ManualEntryForm({ onSuccess }: { onSuccess: () => void }) {
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-gray-700 mb-1">Make 6</label>
+            <label className="block text-xs font-semibold text-foreground mb-1">Make 6</label>
             <Input
               placeholder="Make"
               value={newItem.make6}
@@ -444,7 +444,7 @@ export function ManualEntryForm({ onSuccess }: { onSuccess: () => void }) {
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-gray-700 mb-1">MPN 6</label>
+            <label className="block text-xs font-semibold text-foreground mb-1">MPN 6</label>
             <Input
               placeholder="MPN"
               value={newItem.mpn6}
@@ -452,7 +452,7 @@ export function ManualEntryForm({ onSuccess }: { onSuccess: () => void }) {
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-gray-700 mb-1">Make 7</label>
+            <label className="block text-xs font-semibold text-foreground mb-1">Make 7</label>
             <Input
               placeholder="Make"
               value={newItem.make7}
@@ -460,7 +460,7 @@ export function ManualEntryForm({ onSuccess }: { onSuccess: () => void }) {
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-gray-700 mb-1">MPN 7</label>
+            <label className="block text-xs font-semibold text-foreground mb-1">MPN 7</label>
             <Input
               placeholder="MPN"
               value={newItem.mpn7}
@@ -468,7 +468,7 @@ export function ManualEntryForm({ onSuccess }: { onSuccess: () => void }) {
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-gray-700 mb-1">Make 8</label>
+            <label className="block text-xs font-semibold text-foreground mb-1">Make 8</label>
             <Input
               placeholder="Make"
               value={newItem.make8}
@@ -476,7 +476,7 @@ export function ManualEntryForm({ onSuccess }: { onSuccess: () => void }) {
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-gray-700 mb-1">MPN 8</label>
+            <label className="block text-xs font-semibold text-foreground mb-1">MPN 8</label>
             <Input
               placeholder="MPN"
               value={newItem.mpn8}
@@ -484,7 +484,7 @@ export function ManualEntryForm({ onSuccess }: { onSuccess: () => void }) {
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-gray-700 mb-1">Remarks</label>
+            <label className="block text-xs font-semibold text-foreground mb-1">Remarks</label>
             <Input
               placeholder="Notes"
               value={newItem.remarks}
@@ -493,7 +493,7 @@ export function ManualEntryForm({ onSuccess }: { onSuccess: () => void }) {
           </div>
         </div>
         <Button
-          className="w-full mt-3 bg-white text-navy border-navy border-2 hover:bg-gray-50 font-semibold shadow-md hover:shadow-lg transition-all duration-200 py-2.5"
+          className="w-full mt-3 bg-card text-primary border-primary border-2 hover:bg-muted/50 font-semibold shadow-md hover:shadow-lg transition-all duration-200 py-2.5"
           onClick={addItem}
         >
           <Plus className="w-5 h-5 mr-2" /> Add Component
@@ -502,36 +502,36 @@ export function ManualEntryForm({ onSuccess }: { onSuccess: () => void }) {
 
       {/* Components Table */}
       {items.length > 0 && (
-        <div className="bg-white rounded-lg border border-gray-200 overflow-hidden">
-          <div className="p-4 border-b bg-gray-50">
-            <h3 className="font-bold text-gray-800">{items.length} Components Added</h3>
+        <div className="bg-card rounded-lg border border-border overflow-hidden">
+          <div className="p-4 border-b bg-muted/50">
+            <h3 className="font-bold text-foreground">{items.length} Components Added</h3>
           </div>
           <Table>
-            <TableHeader className="bg-gray-100">
+            <TableHeader className="bg-muted">
               <TableRow>
-                <TableHead className="text-xs font-bold text-gray-700">Feeder</TableHead>
-                <TableHead className="text-xs font-bold text-gray-700">Ref</TableHead>
-                <TableHead className="text-xs font-bold text-gray-700">Description</TableHead>
-                <TableHead className="text-xs font-bold text-gray-700">Pkg</TableHead>
-                <TableHead className="text-xs font-bold text-gray-700">MPN 1</TableHead>
-                <TableHead className="text-xs font-bold text-gray-700">MPN 2</TableHead>
-                <TableHead className="text-xs font-bold text-gray-700">Actions</TableHead>
+                <TableHead className="text-xs font-bold text-foreground">Feeder</TableHead>
+                <TableHead className="text-xs font-bold text-foreground">Ref</TableHead>
+                <TableHead className="text-xs font-bold text-foreground">Description</TableHead>
+                <TableHead className="text-xs font-bold text-foreground">Pkg</TableHead>
+                <TableHead className="text-xs font-bold text-foreground">MPN 1</TableHead>
+                <TableHead className="text-xs font-bold text-foreground">MPN 2</TableHead>
+                <TableHead className="text-xs font-bold text-foreground">Actions</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {items.map((item, idx) => (
-                <TableRow key={item.id} className={idx % 2 === 0 ? "bg-white" : "bg-gray-50"}>
-                  <TableCell className="text-sm font-semibold text-gray-700">{item.feederNumber}</TableCell>
-                  <TableCell className="text-sm text-gray-600">{item.refLocation || "—"}</TableCell>
-                  <TableCell className="text-sm text-gray-600">{item.description}</TableCell>
-                  <TableCell className="text-sm text-gray-600">{item.packageType}</TableCell>
-                  <TableCell className="text-sm text-blue-600 font-semibold">{item.mpn1 || "—"}</TableCell>
-                  <TableCell className="text-sm text-amber-600">{item.mpn2 ? `${item.mpn2} ▲` : "—"}</TableCell>
+                <TableRow key={item.id} className={idx % 2 === 0 ? "bg-card" : "bg-muted/50"}>
+                  <TableCell className="text-sm font-semibold text-foreground">{item.feederNumber}</TableCell>
+                  <TableCell className="text-sm text-muted-foreground">{item.refLocation || "—"}</TableCell>
+                  <TableCell className="text-sm text-muted-foreground">{item.description}</TableCell>
+                  <TableCell className="text-sm text-muted-foreground">{item.packageType}</TableCell>
+                  <TableCell className="text-sm text-primary font-semibold">{item.mpn1 || "—"}</TableCell>
+                  <TableCell className="text-sm text-[#B8860B] dark:text-[#F1B25B]">{item.mpn2 ? `${item.mpn2} ▲` : "—"}</TableCell>
                   <TableCell>
                     <Button
                       size="sm"
                       variant="outline"
-                      className="bg-white text-navy border-navy border-2 hover:bg-gray-50"
+                      className="bg-card text-primary border-primary border-2 hover:bg-muted/50"
                       onClick={() => removeItem(item.id)}
                     >
                       <X className="w-4 h-4" />
@@ -551,12 +551,12 @@ export function ManualEntryForm({ onSuccess }: { onSuccess: () => void }) {
           variant="outline"
           onClick={() => requestSave(true)}
           disabled={isSaving}
-          className="font-semibold px-5 py-2.5 border-2 hover:bg-gray-50"
+          className="font-semibold px-5 py-2.5 border-2 hover:bg-muted/50"
         >
           Save as Draft
         </Button>
         <Button
-          className="bg-white text-navy border-navy border-2 hover:bg-gray-50 font-semibold shadow-md hover:shadow-lg transition-all duration-200 px-5 py-2.5"
+          className="bg-card text-primary border-primary border-2 hover:bg-muted/50 font-semibold shadow-md hover:shadow-lg transition-all duration-200 px-5 py-2.5"
           onClick={() => requestSave(false)}
           disabled={isSaving}
         >

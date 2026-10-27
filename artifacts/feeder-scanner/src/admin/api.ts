@@ -104,7 +104,13 @@ export const adminApi = {
 
   // ─── Audit chain integrity (U6) ─────────────────────────────────────
   auditIntegrity: () =>
-    call<{ total: number; brokenAt: { id: number; createdAt: string } | null }>("GET", "/admin/audit/integrity"),
+    call<{
+      total: number;
+      chained?: number;
+      okCount?: number;
+      brokenAt: { id: number; createdAt: string } | null;
+      mismatches?: { id: number; action: string; createdAt: string }[];
+    }>("GET", "/admin/audit/integrity"),
 
   // ─── Audit log viewer ────────────────────────────────────────────────
   auditLogs: (limit = 200) =>
@@ -161,17 +167,42 @@ export const adminApi = {
 
   // Module 15b — report output destinations.
   getReportOutputSettings: () =>
-    call<{ settings: ReportOutputSettings | null; envArchiveRoot: string | null; suggestedArchiveRoot: string | null }>(
-      "GET",
-      "/admin/report-output-settings",
-    ),
+    call<{
+      settings: ReportOutputSettings | null;
+      envArchiveRoot: string | null;
+      suggestedArchiveRoot: string | null;
+      lastBackup: BackupSummary | null;
+    }>("GET", "/admin/report-output-settings"),
   updateReportOutputSettings: (patch: {
-    clientFolderEnabled?: boolean;
-    folderLabel?: string | null;
-    organizeSubfolders?: boolean;
     archiveEnabled?: boolean;
     archiveRoot?: string | null;
+    mirrorEnabled?: boolean;
+    networkRoot?: string | null;
+    failPolicy?: "allow" | "block";
+    backupEnabled?: boolean;
+    backupFolder?: string | null;
+    backupSchedule?: string;
+    backupRetentionDays?: number;
+    backupIncludeArchiveIndex?: boolean;
   }) => call<{ settings: ReportOutputSettings }>("PATCH", "/admin/report-output-settings", patch),
+
+  testReportOutputDestinations: (body: {
+    archiveRoot?: string | null;
+    networkRoot?: string | null;
+    backupFolder?: string | null;
+  }) => call<{ results: ReportOutputDestinationTest[] }>("POST", "/admin/report-output-settings/test", body),
+
+  // Archive health + repair.
+  getArchiveHealth: () => call<ArchiveHealth>("GET", "/admin/report-archive/health"),
+  listIncompleteArchives: (limit = 50) =>
+    call<{ records: IncompleteArchive[] }>("GET", `/admin/report-archive/incomplete?limit=${limit}`),
+  retryArchive: (reportType: string, entityId: string) =>
+    call<{ found: boolean; retried: boolean; error?: string }>("POST", "/admin/report-archive/retry", { reportType, entityId }),
+  rearchiveMissing: (limit = 20) =>
+    call<{
+      matched: number; attempted: number; archived: number; failed: number; remaining: number;
+      errors: Array<{ sessionId: number; error: string }>;
+    }>("POST", "/admin/report-archive/rearchive", { limit }),
 
   // 200% QA verification — the splicing gate. Off auto-approves the splices instead of
   // skipping the step; the value is snapshotted per session, so flipping it never changes a
@@ -197,13 +228,65 @@ export interface QaVerificationSettings {
 }
 
 export interface ReportOutputSettings {
-  clientFolderEnabled: boolean;
-  folderLabel: string | null;
-  organizeSubfolders: boolean;
   archiveEnabled: boolean;
   archiveRoot: string | null;
+  mirrorEnabled: boolean;
+  networkRoot: string | null;
+  failPolicy: string;
+  backupEnabled: boolean;
+  backupFolder: string | null;
+  backupSchedule: string;
+  backupRetentionDays: number;
+  backupIncludeArchiveIndex: boolean;
   updatedBy: string | null;
   updatedAt: string;
+}
+
+export interface BackupSummary {
+  id: string;
+  status: "running" | "success" | "failed";
+  startedAt: string;
+  finishedAt: string | null;
+  sizeBytes: number | null;
+  errorMessage: string | null;
+}
+
+export interface ArchiveDestinationHealth {
+  field: "archiveRoot" | "networkRoot";
+  path: string | null;
+  ok: boolean;
+  error?: string;
+}
+
+export interface ArchiveHealth {
+  lastSuccessAt: string | null;
+  incompleteCount: number;
+  destinations: ArchiveDestinationHealth[];
+}
+
+export interface IncompleteArchive {
+  id: string;
+  reportType: string;
+  entityId: string;
+  fileName: string | null;
+  primaryStatus: string;
+  mirrorStatus: string;
+  filePath: string | null;
+  mirrorPath: string | null;
+  lastError: string | null;
+  attempts: number;
+  nextAttemptAt: string | null;
+  updatedAt: string;
+}
+
+export interface ReportOutputDestinationTest {
+  field: string;
+  path: string;
+  exists: boolean;
+  writable: boolean;
+  freeBytes: number | null;
+  sameDiskAsDatabase: boolean | null;
+  error?: string;
 }
 
 export type UserRole = "operator" | "qa" | "supervisor" | "admin" | "storekeeper";
@@ -276,9 +359,11 @@ export interface BackupStorage {
   sameDisk: boolean;
   allowSameDisk: boolean;
   reason: string | null;
+  enabled: boolean;
   retentionDays: number;
   scheduledHourLocal: number;
-  nextScheduledAt: string;
+  scheduledMinute: number;
+  nextScheduledAt: string | null;
 }
 
 export interface AuditLogRow {

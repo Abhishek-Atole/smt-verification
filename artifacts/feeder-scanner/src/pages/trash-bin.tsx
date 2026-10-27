@@ -31,7 +31,9 @@ import {
 } from "@/components/ui/alert-dialog";
 import { api } from "@/lib/api";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Trash2, RotateCcw, AlertTriangle } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { PasswordConfirmModal } from "@/components/PasswordConfirmModal";
+import { Trash2, RotateCcw, AlertTriangle, Search } from "lucide-react";
 
 interface TrashItem {
   id: number;
@@ -70,6 +72,11 @@ export default function TrashBin() {
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
   const [bulkAction, setBulkAction] = useState<"recover" | "delete" | null>(null);
   const [showBulkDialog, setShowBulkDialog] = useState(false);
+  // Permanent delete is irreversible, so it costs a password: the server returns
+  // 403 reauth_required without a fresh step-up proof.
+  const [pendingDelete, setPendingDelete] = useState<
+    { kind: "single"; item: TrashItem } | { kind: "bulk"; items: TrashItem[] } | null
+  >(null);
 
   // Fetch trash items
   const {
@@ -99,9 +106,6 @@ export default function TrashBin() {
       return response.data as TrashStats;
     },
   });
-
-  // Handle stats fetch errors
-  if (stats === undefined) {}
 
   // Recover item mutation
   const recoverMutation = useMutation({
@@ -148,6 +152,7 @@ export default function TrashBin() {
   const items = (trashData as any)?.items || [];
   const selectedItems: TrashItem[] = items.filter((item: TrashItem) => selectedKeys.has(keyOf(item)));
   const allSelected = items.length > 0 && selectedItems.length === items.length;
+  const rowBusy = recoverMutation.isPending || deleteMutation.isPending;
 
   const toggleOne = (item: TrashItem) => {
     setSelectedKeys((prev) => {
@@ -207,7 +212,12 @@ export default function TrashBin() {
 
   const handleConfirmBulk = () => {
     if (!bulkAction || selectedItems.length === 0) return;
-    bulkMutation.mutate({ action: bulkAction, items: selectedItems });
+    if (bulkAction === "recover") {
+      bulkMutation.mutate({ action: "recover", items: selectedItems });
+      return;
+    }
+    setShowBulkDialog(false);
+    setPendingDelete({ kind: "bulk", items: selectedItems });
   };
 
   const handlePermanentDelete = (item: TrashItem) => {
@@ -222,7 +232,8 @@ export default function TrashBin() {
     if (actionType === "recover") {
       recoverMutation.mutate(selectedItem);
     } else if (actionType === "delete") {
-      deleteMutation.mutate(selectedItem);
+      setShowConfirmDialog(false);
+      setPendingDelete({ kind: "single", item: selectedItem });
     }
   };
 
@@ -238,61 +249,47 @@ export default function TrashBin() {
   };
 
   return (
-    <div className="space-y-6 p-6">
+    <div className="mx-auto w-full max-w-[1440px] space-y-5 p-4 sm:p-6 lg:p-8">
       {/* Header */}
-      <div>
-        <h1 className="text-3xl font-bold text-gray-900">Trash Bin</h1>
-        <p className="text-gray-600 mt-1">
-          Manage deleted BOMs, items, and sessions. Items are permanently deleted
-          after 30 days.
-        </p>
-      </div>
+      <header>
+        <h1 className="text-2xl font-semibold tracking-tight text-foreground">Trash Bin</h1>
+        <p className="mt-0.5 text-[13px] text-muted-foreground">Manage deleted BOMs, items and sessions</p>
+      </header>
 
-      {/* Statistics */}
+      {/* Summary KPIs */}
       {stats && (
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-          <div className="bg-blue-50 p-4 rounded-lg border border-blue-200">
-            <div className="text-sm font-medium text-blue-800">Total Items</div>
-            <div className="text-2xl font-bold text-blue-900">
-              {(stats as any).totalCount || 0}
-            </div>
-          </div>
-          <div className="bg-purple-50 p-4 rounded-lg border border-purple-200">
-            <div className="text-sm font-medium text-purple-800">BOMs</div>
-            <div className="text-2xl font-bold text-purple-900">
-              {(stats as any).bomCount || 0}
-            </div>
-          </div>
-          <div className="bg-orange-50 p-4 rounded-lg border border-orange-200">
-            <div className="text-sm font-medium text-orange-800">BOM Items</div>
-            <div className="text-2xl font-bold text-orange-900">
-              {(stats as any).itemCount || 0}
-            </div>
-          </div>
-          <div className="bg-green-50 p-4 rounded-lg border border-green-200">
-            <div className="text-sm font-medium text-green-800">Sessions</div>
-            <div className="text-2xl font-bold text-green-900">
-              {(stats as any).sessionCount || 0}
-            </div>
-          </div>
-        </div>
+        <section className="flex flex-wrap gap-4" aria-label="Summary">
+          <StatTile label="Total items" value={stats.totalCount || 0} />
+          <StatTile label="BOMs" value={stats.bomCount || 0} />
+          <StatTile label="BOM items" value={stats.itemCount || 0} />
+          <StatTile label="Sessions" value={stats.sessionCount || 0} />
+        </section>
       )}
 
-      {/* Filters */}
-      <div className="flex gap-4 items-end">
-        <div className="flex-1">
-          <label className="text-sm font-medium text-gray-700">Search</label>
-          <Input
-            placeholder="Search by name, part number, panel..."
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            className="mt-1"
-          />
+      {/* Search / type / sort toolbar */}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_180px_180px] sm:items-end">
+        <div>
+          <label htmlFor="trash-search" className="text-[13px] font-medium text-foreground/80">
+            Search
+          </label>
+          <div className="relative mt-1.5">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              id="trash-search"
+              type="search"
+              placeholder="Search by name, part number, panel..."
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              className="h-11 pl-9"
+            />
+          </div>
         </div>
-        <div className="w-40">
-          <label className="text-sm font-medium text-gray-700">Type</label>
+        <div>
+          <label htmlFor="trash-type" className="text-[13px] font-medium text-foreground/80">
+            Type
+          </label>
           <Select value={itemType} onValueChange={setItemType}>
-            <SelectTrigger className="mt-1">
+            <SelectTrigger id="trash-type" className="mt-1.5 h-11">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -303,13 +300,12 @@ export default function TrashBin() {
             </SelectContent>
           </Select>
         </div>
-        <div className="w-40">
-          <label className="text-sm font-medium text-gray-700">Sort</label>
-          <Select
-            value={sortOrder}
-            onValueChange={(val) => setSortOrder(val as "asc" | "desc")}
-          >
-            <SelectTrigger className="mt-1">
+        <div>
+          <label htmlFor="trash-sort" className="text-[13px] font-medium text-foreground/80">
+            Sort
+          </label>
+          <Select value={sortOrder} onValueChange={(val) => setSortOrder(val as "asc" | "desc")}>
+            <SelectTrigger id="trash-sort" className="mt-1.5 h-11">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -320,55 +316,47 @@ export default function TrashBin() {
         </div>
       </div>
 
-      {/* Bulk action bar — only when something is ticked */}
-      {selectedItems.length > 0 && (
-        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-gray-200 bg-gray-50 px-4 py-3">
-          <span className="text-sm font-medium text-gray-700">
-            {selectedItems.length} selected
+      {/* Deleted items card */}
+      <section className="overflow-hidden rounded-xl border border-border bg-card" aria-label="Deleted items">
+        {/* Bulk bar — always visible, buttons idle until something is ticked */}
+        <div className="flex flex-wrap items-center gap-3 border-b border-border bg-[#F8FAFC] px-4 py-2.5 dark:bg-muted/30">
+          <span className="mr-auto text-[13px] text-muted-foreground">
+            <span className="font-semibold text-foreground">{selectedItems.length}</span> selected
           </span>
           <Button
-            size="sm"
             variant="outline"
+            size="sm"
             onClick={() => handleBulkAction("recover")}
-            disabled={bulkMutation.isPending}
+            disabled={selectedItems.length === 0 || bulkMutation.isPending}
           >
-            <RotateCcw className="w-4 h-4 mr-1" />
-            Recover Selected
+            <RotateCcw className="h-4 w-4" />
+            Recover selected
           </Button>
           <Button
+            variant="outline"
             size="sm"
-            variant="destructive"
+            className="text-destructive hover:bg-destructive/10 hover:text-destructive"
             onClick={() => handleBulkAction("delete")}
-            disabled={bulkMutation.isPending}
+            disabled={selectedItems.length === 0 || bulkMutation.isPending}
           >
-            <Trash2 className="w-4 h-4 mr-1" />
-            Delete Selected
+            <Trash2 className="h-4 w-4" />
+            Delete selected
           </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => setSelectedKeys(new Set())}
-            disabled={bulkMutation.isPending}
-          >
-            Clear
-          </Button>
+          {selectedItems.length > 0 && (
+            <Button variant="ghost" size="sm" onClick={() => setSelectedKeys(new Set())} disabled={bulkMutation.isPending}>
+              Clear
+            </Button>
+          )}
         </div>
-      )}
 
-      {/* Items Table */}
-      <div className="border rounded-lg overflow-hidden">
         {isLoadingItems ? (
-          <div className="p-8 text-center text-gray-500">Loading trash items...</div>
+          <div className="py-10 text-center text-sm text-muted-foreground">Loading trash items...</div>
         ) : itemsError ? (
           <div className="p-8">
-            <div className="text-center text-red-500 mb-4">
-              Error loading trash items. Please try again.
-            </div>
-            <details className="bg-red-50 p-3 rounded border border-red-200 text-xs text-red-700">
-              <summary className="cursor-pointer font-semibold">
-                Error Details (for debugging)
-              </summary>
-              <pre className="mt-2 overflow-auto max-h-32">
+            <p className="text-center text-sm text-destructive">Error loading trash items. Please try again.</p>
+            <details className="mt-4 rounded border border-destructive/30 bg-destructive/5 p-3 text-xs text-destructive">
+              <summary className="cursor-pointer font-semibold">Error details</summary>
+              <pre className="mt-2 max-h-32 overflow-auto">
                 {JSON.stringify(
                   {
                     error: itemsError?.message || itemsError,
@@ -382,81 +370,134 @@ export default function TrashBin() {
             </details>
           </div>
         ) : items.length === 0 ? (
-          <div className="p-8 text-center text-gray-500">
-            Your trash bin is empty
-          </div>
+          <div className="py-10 text-center text-sm text-muted-foreground">Your trash bin is empty</div>
         ) : (
-          <Table>
-            <TableHeader>
-              <TableRow className="bg-gray-50">
-                <TableHead className="w-10">
-                  <Checkbox
-                    checked={allSelected ? true : selectedItems.length > 0 ? "indeterminate" : false}
-                    onCheckedChange={toggleAll}
-                    disabled={bulkMutation.isPending}
-                    aria-label="Select all trash items"
-                  />
-                </TableHead>
-                <TableHead className="font-semibold">Name</TableHead>
-                <TableHead className="font-semibold">Type</TableHead>
-                <TableHead className="font-semibold">Deleted Date</TableHead>
-                <TableHead className="font-semibold">Deleted By</TableHead>
-                <TableHead className="font-semibold text-right">Actions</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
+          <>
+            {/* Desktop table */}
+            <div className="hidden md:block">
+              <Table>
+                <TableHeader>
+                  <TableRow className="border-border hover:bg-transparent">
+                    <TableHead className="w-12">
+                      <Checkbox
+                        checked={allSelected ? true : selectedItems.length > 0 ? "indeterminate" : false}
+                        onCheckedChange={toggleAll}
+                        disabled={bulkMutation.isPending}
+                        aria-label="Select all trash items"
+                      />
+                    </TableHead>
+                    <TableHead>Name</TableHead>
+                    <TableHead>Type</TableHead>
+                    <TableHead>Deleted</TableHead>
+                    <TableHead>Deleted by</TableHead>
+                    <TableHead className="text-right">Actions</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {items.map((item: TrashItem) => (
+                    <TableRow key={keyOf(item)}>
+                      <TableCell className="w-12">
+                        <Checkbox
+                          checked={selectedKeys.has(keyOf(item))}
+                          onCheckedChange={() => toggleOne(item)}
+                          disabled={bulkMutation.isPending}
+                          aria-label={`Select ${item.name}`}
+                        />
+                      </TableCell>
+                      <TableCell className="max-w-[420px] text-sm font-medium text-foreground">
+                        <span className="block break-words">{item.name}</span>
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant="secondary" className="uppercase">
+                          {item.type.replace("_", " ")}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap text-[13px] text-muted-foreground">
+                        {formatDate(item.deletedAt)}
+                      </TableCell>
+                      <TableCell className="text-sm">{item.deletedBy || "System"}</TableCell>
+                      <TableCell className="text-right">
+                        <div className="inline-flex items-center gap-1.5">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => handleRecover(item)}
+                            disabled={rowBusy}
+                          >
+                            <RotateCcw className="h-4 w-4" />
+                            Recover
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="destructive"
+                            onClick={() => handlePermanentDelete(item)}
+                            disabled={rowBusy}
+                            aria-label={`Delete ${item.name} permanently`}
+                          >
+                            <Trash2 className="h-4 w-4" />
+                            Delete
+                          </Button>
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+
+            {/* Mobile cards */}
+            <div className="md:hidden">
               {items.map((item: TrashItem) => (
-                <TableRow key={`${item.type}-${item.id}`}>
-                  <TableCell className="w-10">
-                    <Checkbox
-                      checked={selectedKeys.has(keyOf(item))}
-                      onCheckedChange={() => toggleOne(item)}
-                      disabled={bulkMutation.isPending}
-                      aria-label={`Select ${item.type} ${item.name}`}
-                    />
-                  </TableCell>
-                  <TableCell className="font-medium">{item.name}</TableCell>
-                  <TableCell>
-                    <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-800">
+                <div key={keyOf(item)} className="space-y-3 border-b border-border p-4 last:border-b-0">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-start gap-2.5">
+                      <Checkbox
+                        checked={selectedKeys.has(keyOf(item))}
+                        onCheckedChange={() => toggleOne(item)}
+                        disabled={bulkMutation.isPending}
+                        aria-label={`Select ${item.name}`}
+                      />
+                      <div className="break-words text-sm font-medium text-foreground">{item.name}</div>
+                    </div>
+                    <Badge variant="secondary" className="uppercase">
                       {item.type.replace("_", " ")}
-                    </span>
-                  </TableCell>
-                  <TableCell className="text-sm text-gray-600">
-                    {formatDate(item.deletedAt)}
-                  </TableCell>
-                  <TableCell className="text-sm text-gray-600">
-                    {item.deletedBy || "System"}
-                  </TableCell>
-                  <TableCell className="text-right space-x-2">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => handleRecover(item)}
-                      disabled={
-                        recoverMutation.isPending || deleteMutation.isPending
-                      }
-                    >
-                      <RotateCcw className="w-4 h-4 mr-1" />
+                    </Badge>
+                  </div>
+                  <div className="grid grid-cols-2 gap-x-4 gap-y-3">
+                    <div>
+                      <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+                        Deleted
+                      </div>
+                      <div className="mt-0.5 text-[13px] text-foreground">{formatDate(item.deletedAt)}</div>
+                    </div>
+                    <div>
+                      <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+                        Deleted by
+                      </div>
+                      <div className="mt-0.5 text-[13px] text-foreground">{item.deletedBy || "System"}</div>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <Button size="sm" variant="outline" onClick={() => handleRecover(item)} disabled={rowBusy}>
+                      <RotateCcw className="h-4 w-4" />
                       Recover
                     </Button>
-                    <Button
-                      size="sm"
-                      variant="destructive"
-                      onClick={() => handlePermanentDelete(item)}
-                      disabled={
-                        recoverMutation.isPending || deleteMutation.isPending
-                      }
-                    >
-                      <Trash2 className="w-4 h-4 mr-1" />
+                    <Button size="sm" variant="destructive" onClick={() => handlePermanentDelete(item)} disabled={rowBusy}>
+                      <Trash2 className="h-4 w-4" />
                       Delete
                     </Button>
-                  </TableCell>
-                </TableRow>
+                  </div>
+                </div>
               ))}
-            </TableBody>
-          </Table>
+            </div>
+          </>
         )}
-      </div>
+
+        {/* Card footer */}
+        <div className="border-t border-border px-4 py-3 text-[13px] text-muted-foreground sm:px-6">
+          Items are permanently deleted after 30 days.
+        </div>
+      </section>
 
       {/* Confirmation Dialog */}
       <AlertDialog open={showConfirmDialog} onOpenChange={setShowConfirmDialog}>
@@ -472,7 +513,7 @@ export default function TrashBin() {
                 : `Are you sure you want to permanently delete this ${selectedItem?.type}? This action cannot be undone.`}
             </AlertDialogDescription>
           </AlertDialogHeader>
-          <div className="mt-4 p-3 bg-gray-100 rounded text-sm">
+          <div className="mt-4 p-3 bg-muted rounded text-sm">
             <strong>Item:</strong> {selectedItem?.name}
           </div>
           <AlertDialogFooter>
@@ -507,7 +548,7 @@ export default function TrashBin() {
                 : `Permanently delete ${selectedItems.length} item${selectedItems.length === 1 ? "" : "s"}? This action cannot be undone. BOMs still linked to a session will be skipped.`}
             </AlertDialogDescription>
           </AlertDialogHeader>
-          <div className="mt-4 p-3 bg-gray-100 rounded text-sm max-h-40 overflow-auto">
+          <div className="mt-4 p-3 bg-muted rounded text-sm max-h-40 overflow-auto">
             {selectedItems.map((item) => (
               <div key={keyOf(item)}>
                 <strong>{item.type.replace("_", " ")}</strong>: {item.name}
@@ -528,6 +569,45 @@ export default function TrashBin() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      {/* Permanent delete needs the user's own password (server-enforced step-up). */}
+      <PasswordConfirmModal
+        open={pendingDelete !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingDelete(null);
+        }}
+        title="Confirm permanent delete"
+        description={
+          pendingDelete?.kind === "bulk"
+            ? `Permanently delete ${pendingDelete.items.length} selected item${
+                pendingDelete.items.length === 1 ? "" : "s"
+              }? This cannot be undone. BOMs still linked to a session will be skipped.`
+            : "This permanently deletes the item. This action cannot be undone."
+        }
+        confirmLabel="Permanently Delete"
+        destructive
+        onConfirmed={() => {
+          if (!pendingDelete) return;
+          if (pendingDelete.kind === "single") {
+            deleteMutation.mutate(pendingDelete.item);
+          } else {
+            bulkMutation.mutate({ action: "delete", items: pendingDelete.items });
+          }
+        }}
+      />
+    </div>
+  );
+}
+
+function StatTile({ label, value }: { label: string; value: string | number }) {
+  return (
+    <div className="min-w-0 flex-1 basis-[190px] rounded-xl border border-border bg-card px-5 py-4">
+      <div className="text-xs font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+        {label}
+      </div>
+      <div className="mt-1.5 font-mono text-[clamp(26px,3.4vw,32px)] font-medium leading-[1.1] tracking-tight text-foreground">
+        {value}
+      </div>
     </div>
   );
 }

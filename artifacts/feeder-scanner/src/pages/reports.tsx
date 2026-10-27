@@ -1,5 +1,7 @@
 
 import React, { useState, useCallback, useRef } from "react";
+import { Badge } from "@/components/ui/badge";
+import { cn } from "@/lib/utils";
 import { ReportApi, type ReportFilters } from "@/services/reportApi";
 import { ReportFiltersComponent } from "@/components/reporting/ReportFilters";
 import { ExportControls } from "@/components/reporting/ExportControls";
@@ -236,12 +238,14 @@ export default function Reports() {
             format: (v: string) => {
               const cls =
                 v === "critical"
-                  ? "bg-red-100 text-red-800"
+                  ? "bg-destructive/10 text-destructive"
                   : v === "warning"
-                    ? "bg-amber-100 text-amber-800"
-                    : "bg-blue-100 text-blue-800";
+                    ? "bg-[#B8860B]/10 text-[#B8860B]"
+                    : "bg-accent text-accent-foreground";
               return (
-                <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${cls}`}>{v}</span>
+                <Badge variant="secondary" className={cls}>
+                  {v}
+                </Badge>
               );
             },
           },
@@ -438,21 +442,23 @@ export default function Reports() {
   }, [handleLoadReport]);
 
   return (
-    <div className="min-h-screen bg-gray-100 p-4">
-      <div className="w-full space-y-6">
-        {/* Header */}
-        <div className="bg-white rounded-lg shadow-md p-6">
-          <h1 className="text-3xl font-bold text-gray-900">📊 Analytics & Reporting</h1>
-          <p className="text-gray-600 mt-2">Generate and export detailed reports</p>
-        </div>
+    <div className="mx-auto w-full max-w-[1440px] space-y-5 p-4 sm:p-6 lg:p-8">
+      <header>
+        <h1 className="text-2xl font-semibold tracking-tight text-foreground">Reports</h1>
+        <p className="mt-0.5 text-[13px] text-muted-foreground">Generate and export detailed reports</p>
+      </header>
 
-        {/* Report Selector */}
-        <div className="bg-white rounded-lg shadow-md p-6">
-          <h2 className="text-xl font-semibold mb-4">Select Report Type</h2>
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-4">
-            {REPORT_TYPES.map((report) => (
+      {/* 1 · Report type */}
+      <section className="rounded-xl border border-border bg-card p-5 sm:p-6" aria-labelledby="report-type-heading">
+        <h2 id="report-type-heading" className="text-lg font-semibold">1 · Report type</h2>
+        <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
+          {REPORT_TYPES.map((report) => {
+            const selected = selectedReport === report.id;
+            return (
               <button
                 key={report.id}
+                type="button"
+                aria-pressed={selected}
                 onClick={() => {
                   setSelectedReport(report.id);
                   // Clear synchronously with the switch: the effect that refetches runs after
@@ -460,59 +466,55 @@ export default function Reports() {
                   // against the new report's columns for one frame.
                   setReportData([]);
                 }}
-                className={`p-4 rounded-lg border-2 transition text-left ${
-                  selectedReport === report.id
-                    ? "border-blue-500 bg-blue-50"
-                    : "border-gray-200 bg-white hover:border-gray-300"
-                }`}
+                className={cn(
+                  "rounded-[10px] border p-4 text-left transition-colors",
+                  selected
+                    ? "border-primary bg-accent ring-1 ring-primary"
+                    : "border-input bg-card hover:border-primary/60 hover:bg-muted/40",
+                )}
               >
-                <h3 className="font-semibold">{report.name}</h3>
-                <p className="text-sm text-gray-600">{report.description}</p>
+                <span className="block text-sm font-semibold text-foreground">{report.name}</span>
+                <span className="mt-0.5 block text-[13px] leading-snug text-muted-foreground">
+                  {report.description}
+                </span>
               </button>
-            ))}
-          </div>
+            );
+          })}
         </div>
+      </section>
 
-        {/* Report Info */}
-        {currentReport && (
-          <div className="bg-blue-50 border border-blue-200 rounded-lg p-4">
-            <h3 className="font-semibold text-blue-900">{currentReport.name}</h3>
-            <p className="text-blue-700 text-sm">{currentReport.description}</p>
-            {queryTime > 0 && <p className="text-blue-600 text-xs mt-2">Query time: {queryTime}ms</p>}
-          </div>
-        )}
+      {/* 2 · Filters */}
+      <ReportFiltersComponent reportType={selectedReport} onFiltersChange={setFilters} loading={loading} />
 
-        {/* Filters */}
-        <ReportFiltersComponent reportType={selectedReport} onFiltersChange={setFilters} loading={loading} />
+      {/* 3 · Export */}
+      <ExportControls
+        reportType={selectedReport}
+        filters={filters}
+        onExport={handleExport}
+        loading={loading}
+        recordCount={reportData.length}
+        title={currentReport?.name}
+        description={currentReport?.description}
+        queryTime={queryTime}
+      />
 
-        {/* Export Controls */}
-        <ExportControls
-          reportType={selectedReport}
-          filters={filters}
-          onExport={handleExport}
-          loading={loading}
-          recordCount={reportData.length}
-        />
-
-        {/* Chart Visualization */}
-        {!error && !loading && reportData.length > 0 && (
-          <ReportChart
-            data={reportData}
-            reportType={selectedReport}
-            metric={filters.metric ?? "fpy"}
-            title={currentReport?.name || "Report"}
-          />
-        )}
-
-        {/* Report Display */}
-        <ReportDisplay
+      {/* Preview */}
+      {!error && !loading && reportData.length > 0 && (
+        <ReportChart
           data={reportData}
-          columns={getColumns(selectedReport)}
+          reportType={selectedReport}
+          metric={filters.metric ?? "fpy"}
           title={currentReport?.name || "Report"}
-          loading={loading}
-          error={error}
         />
-      </div>
+      )}
+
+      <ReportDisplay
+        data={reportData}
+        columns={getColumns(selectedReport)}
+        title={currentReport?.name || "Report"}
+        loading={loading}
+        error={error}
+      />
     </div>
   );
 }

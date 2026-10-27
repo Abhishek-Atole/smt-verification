@@ -44,7 +44,7 @@ export default function StoreLogin() {
         </CardHeader>
         <CardContent>
           {sessionExpired && (
-            <p role="status" className="mb-6 rounded-md border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm font-medium text-amber-700 dark:text-amber-400">
+            <p role="status" className="mb-6 rounded-md border border-[#FFF4E5] bg-[#FFF4E5] dark:bg-[#FFF4E5]/10 px-4 py-3 text-sm font-medium text-[#B8860B] dark:text-[#F1B25B]">
               {SESSION_EXPIRED_MESSAGE}
             </p>
           )}

@@ -10,10 +10,10 @@ const iconByType = {
 };
 
 const colorByType = {
-  success: "text-green-500",
+  success: "text-success",
   error: "text-red-500",
-  warning: "text-amber-500",
-  info: "text-blue-500",
+  warning: "text-[#B8860B]",
+  info: "text-accent-foreground",
 };
 
 export function LogPanel() {

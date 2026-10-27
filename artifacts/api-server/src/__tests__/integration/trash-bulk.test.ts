@@ -43,12 +43,12 @@ describe.runIf(runIntegration)("trash bulk act", () => {
   const bomIds: number[] = [];
   const sessionIds: number[] = [];
 
-  async function newBom(label: string, deleted = false): Promise<number> {
+  async function newBom(label: string, deleted = false, deletedAt?: Date): Promise<number> {
     const [row] = await db
       .insert(bomsTable)
       .values({
         name: `tb-bom-${label}-${stamp}`,
-        deletedAt: deleted ? new Date() : null,
+        deletedAt: deleted ? (deletedAt ?? new Date()) : null,
         deletedBy: deleted ? "TB Actor" : null,
       })
       .returning({ id: bomsTable.id });
@@ -56,21 +56,25 @@ describe.runIf(runIntegration)("trash bulk act", () => {
     return row.id;
   }
 
-  async function newBomItem(bomId: number, label: string, deleted = false): Promise<number> {
+  async function newBomItem(bomId: number, label: string, deleted = false, deletedAt?: Date): Promise<number> {
     const [row] = await db
       .insert(bomItemsTable)
       .values({
         bomId,
         feederNumber: `TB-${label}-${stamp}`,
+        partNumber: `tb-part-${label}-${stamp}`,
         quantity: 1,
-        deletedAt: deleted ? new Date() : null,
+        deletedAt: deleted ? (deletedAt ?? new Date()) : null,
         deletedBy: deleted ? "TB Actor" : null,
       })
       .returning({ id: bomItemsTable.id });
     return row.id;
   }
 
-  async function newSession(label: string, opts: { bomId?: number | null; deleted?: boolean } = {}): Promise<number> {
+  async function newSession(
+    label: string,
+    opts: { bomId?: number | null; deleted?: boolean; deletedAt?: Date } = {},
+  ): Promise<number> {
     const [row] = await db
       .insert(sessionsTable)
       .values({
@@ -82,7 +86,7 @@ describe.runIf(runIntegration)("trash bulk act", () => {
         shiftName: "A",
         shiftDate: "2026-09-24",
         status: "completed",
-        deletedAt: opts.deleted ? new Date() : null,
+        deletedAt: opts.deleted ? (opts.deletedAt ?? new Date()) : null,
         deletedBy: opts.deleted ? "TB Actor" : null,
       })
       .returning({ id: sessionsTable.id });
@@ -109,6 +113,25 @@ describe.runIf(runIntegration)("trash bulk act", () => {
       .set("Cookie", actorCookie)
       .set("X-Requested-With", csrf)
       .send(body as object);
+  }
+
+  function deleteOne(type: string, id: number) {
+    return request(app)
+      .delete(`/api/trash/${type}/${id}`)
+      .set("Cookie", actorCookie)
+      .set("X-Requested-With", csrf);
+  }
+
+  function getItems(query: string) {
+    return request(app).get(`/api/trash/items?${query}`).set("Cookie", actorCookie);
+  }
+
+  function emptyTrash(body: object) {
+    return request(app)
+      .post("/api/trash/empty")
+      .set("Cookie", actorCookie)
+      .set("X-Requested-With", csrf)
+      .send(body);
   }
 
   beforeAll(async () => {
@@ -149,7 +172,12 @@ describe.runIf(runIntegration)("trash bulk act", () => {
 
   afterAll(async () => {
     if (!db) return;
-    if (sessionIds.length > 0) await db.delete(sessionsTable).where(inArray(sessionsTable.id, sessionIds));
+    if (sessionIds.length > 0) {
+      // Scans can outlive a session when a test leaves the session LIVE (the
+      // trash-only delete guard does exactly that), so clear them first.
+      await db.delete(scanRecordsTable).where(inArray(scanRecordsTable.sessionId, sessionIds));
+      await db.delete(sessionsTable).where(inArray(sessionsTable.id, sessionIds));
+    }
     if (bomIds.length > 0) {
       await db.delete(bomItemsTable).where(inArray(bomItemsTable.bomId, bomIds));
       await db.delete(bomsTable).where(inArray(bomsTable.id, bomIds));
@@ -236,6 +264,132 @@ describe.runIf(runIntegration)("trash bulk act", () => {
     expect(res.body.succeeded).toBe(1);
     expect(res.body.failed).toEqual([{ type: "bom", id: missing, reason: "no longer in the trash" }]);
     expect(await bomExists(real)).toBe(false);
+  });
+
+  test("permanent delete refuses rows that are not in the trash", async () => {
+    // The UI only lists trashed rows, but the route takes an id. Without the
+    // guard, a reauth cookie was enough to hard-delete a LIVE BOM, item or
+    // session — the session case also destroyed its scan records.
+    const liveBom = await newBom("live-bom");
+    const holder = await newBom("live-holder");
+    const liveItem = await newBomItem(holder, "live-item");
+    const liveSession = await newSession("live-session");
+    await db.insert(scanRecordsTable).values({ sessionId: liveSession, feederNumber: "TB-LIVE", status: "ok" });
+
+    for (const [type, id] of [
+      ["bom", liveBom],
+      ["bom_item", liveItem],
+      ["session", liveSession],
+    ] as const) {
+      const res = await deleteOne(type, id);
+      expect(res.status, type).toBe(404);
+      expect(res.body.error, type).toBe("trash_item_not_found");
+    }
+
+    expect(await bomExists(liveBom)).toBe(true);
+    expect(await bomExists(holder)).toBe(true);
+    expect(
+      await db.select({ id: bomItemsTable.id }).from(bomItemsTable).where(eq(bomItemsTable.id, liveItem)),
+    ).toHaveLength(1);
+    expect(await deletionState(sessionsTable, liveSession)).toEqual({ deletedAt: null, deletedBy: null });
+    expect(
+      await db.select().from(scanRecordsTable).where(eq(scanRecordsTable.sessionId, liveSession)),
+    ).toHaveLength(1);
+  });
+
+  test("a single delete removes a trashed row once and 404s on the no-op retry", async () => {
+    const bom = await newBom("single-delete", true);
+
+    const first = await deleteOne("bom", bom);
+    expect(first.status).toBe(200);
+    expect(await bomExists(bom)).toBe(false);
+
+    const retry = await deleteOne("bom", bom);
+    expect(retry.status).toBe(404);
+    expect(retry.body.error).toBe("trash_item_not_found");
+
+    const missing = await deleteOne("bom", 999_999_997);
+    expect(missing.status).toBe(404);
+  });
+
+  test("recover refuses a row that is not currently in the trash", async () => {
+    const liveBom = await newBom("recover-live");
+    const res = await request(app)
+      .post(`/api/trash/bom/${liveBom}/recover`)
+      .set("Cookie", actorCookie)
+      .set("X-Requested-With", csrf);
+
+    expect(res.status).toBe(404);
+    expect(res.body.error).toBe("trash_item_not_found");
+    expect(await deletionState(bomsTable, liveBom)).toEqual({ deletedAt: null, deletedBy: null });
+  });
+
+  test("listing searches, paginates and globally sorts each row exactly once", async () => {
+    const token = `${stamp}-list`;
+    const now = Date.now();
+    const bom1 = await newBom(`list-a-${token}`, true, new Date(now - 60_000));
+    const bom2 = await newBom(`list-b-${token}`, true, new Date(now - 120_000));
+    const bom3 = await newBom(`list-c-${token}`, true, new Date(now - 180_000));
+    const holder = await newBom(`list-holder-${token}`);
+    const item = await newBomItem(holder, `list-${token}`, true, new Date(now - 30_000));
+    const session1 = await newSession(`list-a-${token}`, { deleted: true, deletedAt: new Date(now - 90_000) });
+    const session2 = await newSession(`list-b-${token}`, { deleted: true, deletedAt: new Date(now - 150_000) });
+
+    // Global newest-first: item, bom1, session1, bom2, session2, bom3.
+    const all = await getItems(`type=all&search=${token}&limit=2&offset=1&order=desc`);
+    expect(all.status).toBe(200);
+    expect(all.body.totalCount).toBe(6);
+    expect(all.body.items.map((i: any) => `${i.type}-${i.id}`)).toEqual([
+      `bom-${bom1}`,
+      `session-${session1}`,
+    ]);
+
+    const boms = await getItems(`type=bom&search=${token}&limit=2&offset=1&order=desc`);
+    expect(boms.body.totalCount).toBe(3); // counts must honour the search too
+    expect(boms.body.items.map((i: any) => i.id)).toEqual([bom2, bom3]);
+
+    const oldest = await getItems(`type=all&search=${token}&limit=3&offset=0&order=asc`);
+    expect(oldest.body.items.map((i: any) => `${i.type}-${i.id}`)).toEqual([
+      `bom-${bom3}`,
+      `session-${session2}`,
+      `bom-${bom2}`,
+    ]);
+
+    // The fixtures above must not leak into any other assertion in this file.
+    expect([bom1, bom2, bom3, item, session1, session2]).toHaveLength(6);
+  });
+
+  test("empty trash rejects an invalid retention before deleting anything", async () => {
+    const survivor = await newBom("empty-survivor", true);
+
+    for (const retentionDays of [-1, 0, 1.5, 3651, "abc", "0", {}]) {
+      const res = await emptyTrash({ retentionDays });
+      expect(res.status, JSON.stringify(retentionDays)).toBe(400);
+      expect(res.body.error).toBe("invalid_retention");
+    }
+
+    expect(await bomExists(survivor)).toBe(true);
+  });
+
+  test("empty trash deletes only rows past the cutoff and counts items", async () => {
+    const old = new Date(Date.now() - 3651 * 24 * 60 * 60 * 1000);
+    const recent = await newBom("empty-recent", true);
+    const oldBom = await newBom("empty-old-bom", true, old);
+    const holder = await newBom("empty-holder");
+    const oldItem = await newBomItem(holder, "empty-old-item", true, old);
+    const oldSession = await newSession("empty-old-session", { deleted: true, deletedAt: old });
+
+    const res = await emptyTrash({ retentionDays: 3650 });
+    expect(res.status).toBe(200);
+    expect(res.body.deletedCount).toBe(3); // BOM + item + session
+    expect(res.body.skippedLinkedBoms).toEqual([]);
+
+    expect(await bomExists(oldBom)).toBe(false);
+    expect(await bomExists(recent)).toBe(true);
+    expect(
+      await db.select({ id: bomItemsTable.id }).from(bomItemsTable).where(eq(bomItemsTable.id, oldItem)),
+    ).toHaveLength(0);
+    expect(await deletionState(sessionsTable, oldSession)).toBeUndefined();
   });
 
   test("one malformed entry rejects the whole batch without touching anything", async () => {

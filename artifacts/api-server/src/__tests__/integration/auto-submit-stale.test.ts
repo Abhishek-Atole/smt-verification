@@ -1,7 +1,7 @@
 import { randomUUID } from "crypto";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 
-// The stale-session job: a changeover nobody has touched for six hours submits itself
+// The stale-session job: a changeover nobody has touched for four hours submits itself
 // to QA, using the same transition the operator's END button uses.
 //
 // This is the counterpart to the loading interlock, not an unrelated tidy-up: the screen
@@ -15,8 +15,8 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 // Every fixture timestamp is set with SQL (`now() - make_interval(...)`) rather than a JS
 // Date. That is not tidiness — the whole reason the job computes its window DB-side is that
 // a JS Date against a defaultNow() column is skewed by the local offset (5h30m here). A
-// fixture that back-dated with a JS Date would misrepresent "5 hours ago" by that offset,
-// and the 5-hour row would be submitted, failing the test for a reason that has nothing to
+// fixture that back-dated with a JS Date would misrepresent "3 hours ago" by that offset,
+// and the 3-hour row would be submitted, failing the test for a reason that has nothing to
 // do with the code under test.
 const testDatabaseUrl = process.env.DATABASE_URL_TEST;
 const runIntegration = Boolean(testDatabaseUrl);
@@ -40,28 +40,37 @@ let sessionsTable: typeof import("@workspace/db/schema")["sessionsTable"];
 let scanRecordsTable: typeof import("@workspace/db/schema")["scanRecordsTable"];
 let notificationsTable: typeof import("@workspace/db/schema")["notificationsTable"];
 let auditLogsTable: typeof import("@workspace/db/schema")["auditLogsTable"];
+let usersTable: typeof import("@workspace/db/schema")["usersTable"];
+let changeoverOperatorsTable: typeof import("@workspace/db/schema")["changeoverOperatorsTable"];
 let autoSubmitStaleSessions: () => Promise<void>;
+let getQaRequired: (gate: "loadingQaRequired") => Promise<boolean>;
 
 const sessionIds: number[] = [];
 
-describe.runIf(runIntegration)("a session idle for six hours submits itself to QA", () => {
+describe.runIf(runIntegration)("a session idle for four hours submits itself to QA", () => {
   const stamp = Date.now();
   let staleId = 0;
   let freshId = 0;
   let recentlyScannedId = 0;
   let terminalId = 0;
   let justPastWindowId = 0;
+  let handoverAcceptedId = 0;
+  const handoverUserId = randomUUID();
+  let loadingGateAtRun = true;
 
   beforeAll(async () => {
     ({ db } = await import("@workspace/db"));
     ({ sql, eq, inArray } = await import("drizzle-orm"));
     ({ autoSubmitStaleSessions } = await import("../../services/admin-background-jobs"));
+    ({ getQaRequired } = await import("../../routes/verification-settings"));
 
     const schema = await import("@workspace/db/schema");
     sessionsTable = schema.sessionsTable;
     scanRecordsTable = schema.scanRecordsTable;
     notificationsTable = schema.notificationsTable;
     auditLogsTable = schema.auditLogsTable;
+    usersTable = schema.usersTable;
+    changeoverOperatorsTable = schema.changeoverOperatorsTable;
 
     // Free-scan (bomId null) throughout: the job keys purely on status and inactivity, and
     // leaving the BOM out keeps this file's fixtures to one table. BOM-related behaviour is
@@ -81,19 +90,40 @@ describe.runIf(runIntegration)("a session idle for six hours submits itself to Q
         })
         .returning({ id: sessionsTable.id });
       sessionIds.push(row.id);
+      // UTC wall clock, because that is what the API writes into start_time (Drizzle
+      // serialises a JS Date to UTC). A local `now()` fixture would be 5h30m ahead of the
+      // cutoff and mask the very mismatch this file exists to catch.
       await db.execute(
-        sql`UPDATE sessions SET start_time = now() - make_interval(mins => ${Math.round(hoursOld * 60)}::int) WHERE id = ${row.id}`,
+        sql`UPDATE sessions SET start_time = (now() AT TIME ZONE 'UTC') - make_interval(mins => ${Math.round(hoursOld * 60)}::int) WHERE id = ${row.id}`,
       );
       return row.id;
     };
 
     staleId = await makeSession(`AS-STALE-${stamp}`, 7);
-    freshId = await makeSession(`AS-FRESH-${stamp}`, 5);
+    freshId = await makeSession(`AS-FRESH-${stamp}`, 3);
     recentlyScannedId = await makeSession(`AS-SCANNED-${stamp}`, 7);
     terminalId = await makeSession(`AS-TERMINAL-${stamp}`, 7, "completed");
-    justPastWindowId = await makeSession(`AS-EDGE-${stamp}`, 6.5);
+    justPastWindowId = await makeSession(`AS-EDGE-${stamp}`, 4.5);
 
-    // The case a naive `start_time < now() - 6h` gets wrong, and the reason the signal is
+    // A handover accepted minutes ago means someone is now running the changeover, even
+    // though the last scan is older than the window. Without this the job would submit the
+    // session to QA minutes after the incoming operator accepted it.
+    await db.insert(usersTable).values({
+      id: handoverUserId,
+      name: "AS Incoming Operator",
+      role: "operator",
+      employee_id: `AS-HO-${stamp}`,
+    });
+    handoverAcceptedId = await makeSession(`AS-HANDOVER-${stamp}`, 7);
+    await db.insert(changeoverOperatorsTable).values({
+      sessionId: handoverAcceptedId,
+      operatorId: handoverUserId,
+      role: "handover",
+      status: "accepted",
+      acceptedAt: new Date(),
+    });
+
+    // The case a naive `start_time < now() - 4h` gets wrong, and the reason the signal is
     // composed: started 7 hours ago but actively scanned an hour ago, so it is not abandoned.
     await db.insert(scanRecordsTable).values({
       sessionId: recentlyScannedId,
@@ -101,9 +131,12 @@ describe.runIf(runIntegration)("a session idle for six hours submits itself to Q
       status: "ok",
     });
     await db.execute(
-      sql`UPDATE scan_records SET scanned_at = now() - make_interval(mins => 60::int) WHERE session_id = ${recentlyScannedId}`,
+      sql`UPDATE scan_records SET scanned_at = (now() AT TIME ZONE 'UTC') - make_interval(mins => 60::int) WHERE session_id = ${recentlyScannedId}`,
     );
 
+    // Capture the gate before the run: another suite may legally flip it while this file is in
+    // flight, and the assertion below must judge the job against the setting it actually saw.
+    loadingGateAtRun = await getQaRequired("loadingQaRequired");
     await autoSubmitStaleSessions();
   });
 
@@ -116,6 +149,10 @@ describe.runIf(runIntegration)("a session idle for six hours submits itself to Q
       );
       await db.delete(sessionsTable).where(inArray(sessionsTable.id, sessionIds));
     }
+    await db
+      .delete(changeoverOperatorsTable)
+      .where(eq(changeoverOperatorsTable.operatorId, handoverUserId));
+    await db.delete(usersTable).where(eq(usersTable.id, handoverUserId));
     await db
       .delete(auditLogsTable)
       .where(inArray(auditLogsTable.entityId, sessionIds.map(String)));
@@ -153,10 +190,10 @@ describe.runIf(runIntegration)("a session idle for six hours submits itself to Q
     // pending_qa when the loading QA gate is on, qa_confirmed when it is off — this test
     // does not care which, because the job calls completeLoadingStage and inherits that
     // decision rather than making its own.
-    expect(status).toBe("pending_qa");
+    expect(status).toBe(loadingGateAtRun ? "pending_qa" : "qa_confirmed");
   });
 
-  test("five hours idle is not enough", async () => {
+  test("three hours idle is not enough", async () => {
     expect(await statusOf(freshId)).toBe("active");
   });
 
@@ -164,6 +201,13 @@ describe.runIf(runIntegration)("a session idle for six hours submits itself to Q
     // The assertion that fails if the window is ever changed to compare against start_time
     // alone. Being promoted to QA mid-work would be a data-integrity fault, not a tidy-up.
     expect(await statusOf(recentlyScannedId)).toBe("active");
+  });
+
+  test("a handover accepted just now is activity, even when the last scan is 7h old", async () => {
+    // The handover row is the only record that B took the changeover over; sessions has no
+    // updated_at and the accept writes operator_name but no timestamp. If the idle window
+    // ignores it, B is submitted to QA minutes after accepting.
+    expect(await statusOf(handoverAcceptedId)).toBe("active");
   });
 
   test("a terminal session is never touched", async () => {

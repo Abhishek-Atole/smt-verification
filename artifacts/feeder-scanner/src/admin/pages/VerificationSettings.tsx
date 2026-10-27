@@ -146,9 +146,9 @@ export default function VerificationSettings() {
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
                 {on ? (
-                  <ShieldCheck className="h-5 w-5 text-emerald-600" />
+                  <ShieldCheck className="h-5 w-5 text-success" />
                 ) : (
-                  <ShieldAlert className="h-5 w-5 text-amber-600" />
+                  <ShieldAlert className="h-5 w-5 text-[#B8860B]" />
                 )}
                 {gate.title}
               </CardTitle>
@@ -158,14 +158,14 @@ export default function VerificationSettings() {
               <div
                 className={`rounded-sm border-2 px-4 py-3 ${
                   on
-                    ? "border-emerald-400 bg-emerald-50 dark:bg-emerald-950/30"
-                    : "border-amber-400 bg-amber-50 dark:bg-amber-950/30"
+                    ? "border-success/40 bg-success/10 dark:bg-success/10"
+                    : "border-[#B8860B]/50 bg-[#FFF4E5] dark:bg-[#FFF4E5]/10"
                 }`}
               >
-                <div className={`font-bold ${on ? "text-emerald-900 dark:text-emerald-200" : "text-amber-900 dark:text-amber-200"}`}>
+                <div className={`font-bold ${on ? "text-success dark:text-success" : "text-[#B8860B] dark:text-[#F1B25B]"}`}>
                   {on ? gate.onHeadline : gate.offHeadline}
                 </div>
-                <div className={`mt-1 text-sm ${on ? "text-emerald-800 dark:text-emerald-300" : "text-amber-800 dark:text-amber-300"}`}>
+                <div className={`mt-1 text-sm ${on ? "text-success dark:text-success" : "text-[#B8860B] dark:text-[#F1B25B]"}`}>
                   {on ? gate.onBody : gate.offBody}
                 </div>
               </div>
@@ -195,7 +195,7 @@ export default function VerificationSettings() {
       })}
 
       {notice && (
-        <div className="rounded-sm border border-emerald-400 bg-emerald-50 px-3 py-2 text-sm text-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-300">
+        <div className="rounded-sm border border-success/40 bg-success/10 px-3 py-2 text-sm text-success dark:bg-success/10 dark:text-success">
           {notice}
         </div>
       )}

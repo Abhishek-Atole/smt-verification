@@ -152,6 +152,45 @@ describe.runIf(runIntegration)("BOM re-import — replace in place", () => {
       .send(body);
   }
 
+  // The browser sends the FIRST reimport call (the diff preview) while the user is still at the
+  // file-picker — no step-up proof exists yet. This helper pins that exact shape.
+  function reimportNoStepUp(bomId: number, body: object) {
+    return request(app)
+      .post(`/api/bom/${bomId}/reimport`)
+      .set("Cookie", supervisorCookie)
+      .set("X-Requested-With", csrf)
+      .send(body);
+  }
+
+  test("the FIRST call — the preview, before any password prompt — works without a step-up proof", async () => {
+    const bomId = await newBom("preview-no-reauth", 1);
+    await insertItems(bomId, [row("F1"), row("F2")]);
+
+    const res = await reimportNoStepUp(bomId, {
+      preview: true,
+      items: [row("F1"), row("F3")],
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.body.preview).toBe(true);
+    expect(res.body.removed.map((r: any) => r.feederNumber)).toEqual(["F2"]);
+    // Still nothing written.
+    expect(feederNumbers(await liveItems(bomId))).toEqual(["F1", "F2"]);
+    expect(await revisionOf(bomId)).toBe(1);
+  });
+
+  test("the COMMIT without a step-up proof is refused with reauth_required, writes nothing", async () => {
+    const bomId = await newBom("commit-no-reauth", 1);
+    await insertItems(bomId, [row("F1")]);
+
+    const res = await reimportNoStepUp(bomId, { preview: false, items: [row("F9")] });
+
+    expect(res.status).toBe(403);
+    expect(res.body.error).toBe("reauth_required");
+    expect(feederNumbers(await liveItems(bomId))).toEqual(["F1"]);
+    expect(await revisionOf(bomId)).toBe(1);
+  });
+
   async function liveItems(bomId: number) {
     return db
       .select()
@@ -444,7 +483,6 @@ describe.runIf(runIntegration)("BOM re-import — replace in place", () => {
     "qa_in_review",
     "handed_over",
     "active_splicing",
-    "incomplete",
     "splicing_pending_qa",
   ])("a re-import is refused while a legacy session is %s", async (status) => {
     const bomId = await newBom(`guard-${status}`, 1);
@@ -532,6 +570,32 @@ describe.runIf(runIntegration)("BOM re-import — replace in place", () => {
 
     expect(res.status).toBe(200);
     expect(res.body.warnedSessions).toEqual([]);
+  });
+
+  test("an incomplete session with a snapshot is terminal and does not block", async () => {
+    const bomId = await newBom("guard-incomplete", 1);
+    await insertItems(bomId, [row("F1")]);
+    await legacySession(bomId, "incomplete", true);
+
+    const preview = await reimport(bomId, { preview: true, items: [row("F1"), row("F2")] });
+    expect(preview.status).toBe(200);
+    expect(preview.body.warnedSessions).toEqual([]);
+
+    const applied = await reimport(bomId, { preview: false, items: [row("F1"), row("F2")] });
+    expect(applied.status).toBe(200);
+    expect(feederNumbers(await liveItems(bomId))).toEqual(["F1", "F2"]);
+  });
+
+  test("an incomplete session without a snapshot is warned, not blocked", async () => {
+    const bomId = await newBom("guard-incomplete-nosnap", 1);
+    await insertItems(bomId, [row("F1")]);
+    const incompleteId = await legacySession(bomId, "incomplete", false);
+
+    const res = await reimport(bomId, { preview: true, items: [row("F1"), row("F2")] });
+
+    expect(res.status).toBe(200);
+    // It still reads live until a snapshot exists, so the caller is told whose history will move.
+    expect(res.body.warnedSessions.map((s: any) => s.id)).toEqual([String(incompleteId)]);
   });
 
   test("a completed session's frozen BOM is untouched by a re-import", async () => {

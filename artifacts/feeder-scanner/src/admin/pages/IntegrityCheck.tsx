@@ -16,6 +16,9 @@ export default function IntegrityCheckPage() {
 
   const broken = auditIntegrity?.brokenAt ?? null;
   const total = auditIntegrity?.total ?? 0;
+  const matches = auditIntegrity?.mismatches ?? [];
+  const chained = auditIntegrity?.chained;
+  const okCount = auditIntegrity?.okCount;
 
   return (
     <div>
@@ -32,7 +35,9 @@ export default function IntegrityCheckPage() {
       <p style={{ fontSize: 13, color: "#64748b", lineHeight: 1.6, margin: "0 0 1.5rem", maxWidth: 680 }}>
         The audit log is an append-only HMAC-SHA256 hash chain: each row's hash covers the
         previous row's hash, so any edit or deletion of historical rows breaks the chain from
-        that point forward. This check walks every row server-side and reports the first break.
+        that point forward. This check walks every row server-side and lists every row whose
+        stored hash no longer matches — not just the first one. Legacy rows written before the
+        chain existed carry no hash and are skipped.
       </p>
 
       {auditIntegrity === null ? (
@@ -61,7 +66,9 @@ export default function IntegrityCheckPage() {
                 {broken ? "Chain break detected" : "Chain intact"}
               </div>
               <div style={{ fontSize: 12, color: "#64748b" }}>
-                {total.toLocaleString()} audit rows verified
+                {chained !== undefined && okCount !== undefined
+                  ? `${okCount.toLocaleString()} of ${chained.toLocaleString()} chained rows verified · ${(total - chained).toLocaleString()} legacy rows skipped`
+                  : `${total.toLocaleString()} audit rows walked`}
               </div>
             </div>
           </div>
@@ -71,15 +78,33 @@ export default function IntegrityCheckPage() {
               padding: "0.75rem", borderRadius: 6, background: "rgba(255,170,0,0.08)",
               border: "1px solid rgba(255,170,0,0.25)", fontSize: 13, color: "#cbd5e1",
             }}>
-              First break at row <strong style={{ color: "#ffaa00" }}>#{broken.id}</strong>
-              {" "}({new Date(broken.createdAt).toLocaleString()}).
+              {matches.length > 0 ? (
+                <>
+                  <div style={{ fontWeight: 600, color: "#ffaa00", marginBottom: 6 }}>
+                    {matches.length} row{matches.length === 1 ? "" : "s"} whose stored hash no longer matches:
+                  </div>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                    {matches.map((m) => (
+                      <div key={m.id}>
+                        Row <strong style={{ color: "#ffaa00" }}>#{m.id}</strong> — {m.action} ·{" "}
+                        {new Date(m.createdAt).toLocaleString()}
+                      </div>
+                    ))}
+                  </div>
+                </>
+              ) : (
+                <>
+                  First break at row <strong style={{ color: "#ffaa00" }}>#{broken.id}</strong>
+                  {" "}({new Date(broken.createdAt).toLocaleString()}).
+                </>
+              )}
               <div style={{ fontSize: 12, color: "#64748b", marginTop: 6, lineHeight: 1.5 }}>
-                A break means this row's stored hash no longer matches the HMAC recomputed from
-                its contents and the prior row's hash. A break at the first (genesis) row usually
-                reflects a rotated AUDIT_HMAC_SECRET or seeded/imported rows rather than tampering —
-                editing a historical row breaks the chain at that row, not at the start. A break at
-                a later row means every row before it verified and something changed at or after it;
-                investigate that row.
+                A mismatch means this row's stored hash no longer matches the HMAC recomputed from
+                its contents and the prior row's hash today. Editing a historical row breaks it at
+                that row; rows signed before a rotated AUDIT_HMAC_SECRET (or by a second server
+                process with a different environment) also fail here without being tampering —
+                every other row still verifies, so check each listed row's date against its
+                expected history before assuming an edit.
               </div>
             </div>
           )}

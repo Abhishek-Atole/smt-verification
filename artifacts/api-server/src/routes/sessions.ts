@@ -1,7 +1,7 @@
 
 import { Router, type IRouter, type Response, type NextFunction } from "express";
 import { db } from "@workspace/db";
-import { sessionsTable, scanRecordsTable, spliceRecordsTable, bomItemsTable, bomsTable, auditLogsTable, usersTable, changeoverOperatorsTable, splicingLockStateTable, approversTable, masterListsTable, lineMachinesTable, programsTable, componentDeviationsTable, type BomItem } from "@workspace/db/schema";
+import { sessionsTable, scanRecordsTable, spliceRecordsTable, bomItemsTable, bomsTable, auditLogsTable, usersTable, changeoverOperatorsTable, splicingLockStateTable, approversTable, masterListsTable, lineMachinesTable, programsTable, componentDeviationsTable, reportArchiveRecordTable, type BomItem } from "@workspace/db/schema";
 import { eq, and, or, sql, desc, asc, isNull, isNotNull, count, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { attachActor, requireRole, requireAuth, type AuthRequest } from "../middleware/auth";
@@ -15,16 +15,25 @@ import { getQaRequired } from "./verification-settings";
 import { pushNotification } from "../lib/notify";
 import { isUniqueViolation } from "../lib/dbErrors";
 import { formatSmtSessionId } from "../lib/session-id";
-import { findBlockingSession, findEarlierUnfinished, hasOutgoingHandover, outgoingHandover } from "./session-guards";
+import { findBlockingSession, findEarlierUnfinished, hasOutgoingHandover, outgoingHandover, TERMINAL_STATUSES } from "./session-guards";
 import { countPendingDeviations } from "./deviations";
 import { getSplicingQaRequired } from "./verification-settings";
 import { TimestampService } from "../services/timestamp-service";
-import { beginReportArchive } from "../services/report-archive-service";
+import {
+  archiveReport,
+  blockReasonForArchive,
+  readArchivedReport,
+  registerArchiveSource,
+  retryArchiveRecord,
+  type ArchiveResult,
+} from "../services/report-archive-service";
 import PDFDocument from "pdfkit";
 import ExcelJS from "exceljs";
 import fs from "node:fs";
 import path from "node:path";
+import { Writable } from "node:stream";
 import { randomUUID } from "node:crypto";
+import { logger } from "../lib/logger";
 
 const router: IRouter = Router();
 
@@ -503,25 +512,34 @@ type SessionReportPayload = {
 
 // The BOM items a changeover ran against.
 //
-// A COMPLETED session reads its SNAPSHOT. That snapshot is the whole point of the column: BOM item
-// edits are in-place, so reading the live BOM meant renaming a feeder made a completed changeover
-// report it as missing, and trashing items shrank the denominator — sessions 12/17/19 ended up
-// reporting 300% (three verified feeders against a BOM now holding one item).
+// A COMPLETED or INCOMPLETE session reads its SNAPSHOT. That snapshot is the whole point of the
+// column: BOM item edits are in-place, so reading the live BOM meant renaming a feeder made a
+// closed changeover report it as missing, and trashing items shrank the denominator — sessions
+// 12/17/19 ended up reporting 300% (three verified feeders against a BOM now holding one item).
 //
-// A session that has NOT completed reads the LIVE BOM, snapshot or not. The snapshot is written at
-// close (see freezeBomSnapshot), not at creation, because a running changeover is allowed to be
-// corrected: the operator fixes a wrong feeder number, scans the corrected feeder, and the report
-// has to follow. Freezing at creation made exactly that correction invisible — the report kept
-// demanding the old feeder and called it missing, which is the bug this ordering fixes.
+// CANCELLED deliberately stays on the LIVE BOM, as it always has: it is a terminal status, but the
+// cancel path never froze a BOM at the moment of cancellation, so an after-the-fact snapshot would
+// be a worse record than the live rows. (The BOM re-import preview warns about cancelled sessions
+// for exactly that reason.)
 //
-// Falls back to the live BOM for a completed session with no snapshot — one that closed before the
+// A session that has NOT reached a terminal status reads the LIVE BOM, snapshot or not. The
+// snapshot is written at close (see freezeBomSnapshot), not at creation, because a running
+// changeover is allowed to be corrected: the operator fixes a wrong feeder number, scans the
+// corrected feeder, and the report has to follow. Freezing at creation made exactly that correction
+// invisible — the report kept demanding the old feeder and called it missing, which is the bug this
+// ordering fixes.
+//
+// Falls back to the live BOM for a closed session with no snapshot — one that closed before the
 // column was populated. That fallback keeps the change inert for existing data.
 async function sessionBomItems(session: {
   bomId: number | null;
   bomSnapshot?: unknown;
   status?: string | null;
 }): Promise<any[]> {
-  if (session.status === "completed" && Array.isArray(session.bomSnapshot)) {
+  if (
+    (session.status === "completed" || session.status === "incomplete") &&
+    Array.isArray(session.bomSnapshot)
+  ) {
     return session.bomSnapshot as any[];
   }
   if (session.bomId == null) return [];
@@ -1322,7 +1340,7 @@ router.post("/sessions/:sessionId/handover", requireAuth, async (req: AuthReques
       res.status(404).json({ error: "Changeover not found" });
       return;
     }
-    if (session.status === "completed" || session.status === "cancelled") {
+    if (TERMINAL_STATUSES.includes(session.status as (typeof TERMINAL_STATUSES)[number])) {
       res.status(409).json({ error: "Cannot hand over a closed changeover" });
       return;
     }
@@ -1361,12 +1379,19 @@ router.post("/sessions/:sessionId/handover", requireAuth, async (req: AuthReques
     // optional. Both become co-owners so the handover is visible immediately.
     const recipientIds = [toOperatorId, toSupervisorId].filter(Boolean);
     const recipients = await db
-      .select({ id: usersTable.id, name: usersTable.name })
+      .select({ id: usersTable.id, name: usersTable.name, role: usersTable.role, isActive: usersTable.is_active })
       .from(usersTable)
       .where(inArray(usersTable.id, recipientIds));
     const toOperator = recipients.find((r) => r.id === toOperatorId);
     if (!toOperator) {
       res.status(404).json({ error: "Incoming operator not found" });
+      return;
+    }
+    // The picker offers active operators only, but the route is the trust boundary. A
+    // deactivated account cannot log in to accept, and there is no withdraw route — the giver
+    // would stay read-only forever. The optional supervisor recipient is a separate field.
+    if (!toOperator.isActive || toOperator.role !== "operator") {
+      res.status(400).json({ error: "The incoming operator must be an active operator account." });
       return;
     }
 
@@ -1895,9 +1920,14 @@ router.patch("/sessions/:sessionId", requireRole("operator", "qa", "supervisor",
     // truthy. Storing it would give `bomSnapshot = []`, which `sessionBomItems` then returns in
     // preference to the live BOM, so the report would read an empty BOM instead of falling back.
     // Caught by operator-scope.test.ts, whose session has a BOM id and no items.
-    if (updates.status === "completed") {
+    if (updates.status === "completed" || updates.status === "incomplete") {
       const frozenBom = await freezeBomSnapshot(sessionId);
       if (frozenBom && frozenBom.length > 0) updates.bomSnapshot = frozenBom;
+    }
+    // `incomplete` is terminal, so it needs an end time even when the caller did not supply one —
+    // otherwise the row keeps reading as in-flight to any code that filters on end_time.
+    if (updates.status === "incomplete" && updates.endTime === undefined) {
+      updates.endTime = new Date();
     }
     if (logoUrl !== undefined) updates.logoUrl = logoUrl;
     if (verificationMode !== undefined) {
@@ -1962,6 +1992,17 @@ router.patch("/sessions/:sessionId", requireRole("operator", "qa", "supervisor",
 
     // Module 9.2: audit changeover closure when this update completes it.
     const actor = req.actor;
+    if (actor?.id && status === "incomplete") {
+      await db.insert(auditLogsTable).values({
+        entityType: "session",
+        entityId: String(sessionId),
+        action: "session_marked_incomplete",
+        changedBy: actor.id,
+        actorRole: actor.role,
+        newValue: JSON.stringify({ sessionId, status: "incomplete", markedBy: actor.id }),
+        description: `Session #${sessionId} marked as incomplete by ${actor.name}`,
+      });
+    }
     if (actor?.id && status === "completed") {
       await db.insert(auditLogsTable).values({
         entityType: "session",
@@ -2059,9 +2100,14 @@ export async function completeLoadingStage(
   // presence is what makes the row an auto-submission, and `missingCount` is frozen here as a
   // historical fact — QA working the queue afterwards must not be able to erase the reason it was
   // flagged.
-  autoSubmit?: { missingCount: number },
+  //
+  // `forceQa` is for a PARTIAL load (some feeders verified, some not). A partial load is not a
+  // clean submission, so it must reach a QA officer even when the loading gate is switched off —
+  // otherwise the auto-confirm branch would mark it qa_confirmed and hide the missing feeders
+  // behind a clean-looking row. A fully verified load keeps the gate's own behaviour.
+  autoSubmit?: { missingCount: number; forceQa?: boolean },
 ): Promise<"pending_qa" | "qa_confirmed" | null> {
-  const loadingQaRequired = await getQaRequired("loadingQaRequired");
+  const loadingQaRequired = (await getQaRequired("loadingQaRequired")) || autoSubmit?.forceQa === true;
 
   // The mark rides the SAME conditional UPDATE as the status change, so a session cannot be
   // promoted without it — and a promotion that loses the race to a status change writes neither.
@@ -2088,7 +2134,9 @@ export async function completeLoadingStage(
       })
       .where(and(eq(sessionsTable.id, sessionId), eq(sessionsTable.status, "active")))
       .returning({ id: sessionsTable.id });
-    return moved.length > 0 ? "pending_qa" : null;
+    if (moved.length === 0) return null;
+    queueSessionReportArchive(sessionId);
+    return "pending_qa";
   }
 
   const moved = await db
@@ -2128,6 +2176,8 @@ export async function completeLoadingStage(
     createdByUserId: actor?.id,
   });
 
+  // The submit is committed — file the report even if nobody downloads it.
+  queueSessionReportArchive(sessionId);
   return "qa_confirmed";
 }
 
@@ -2149,6 +2199,17 @@ router.post("/sessions/:sessionId/submit-qa", requireRole("operator", "qa", "sup
     if (session.status !== "active" && session.status !== "pending_qa") {
       res.status(409).json({ error: "Session is not awaiting QA submission", status: session.status });
       return;
+    }
+
+    // Fail policy 'block': do not commit the submit when the archive share is
+    // offline. Only the transition that archives is gated (active → pending_qa);
+    // re-submitting a pending_qa session archives nothing new.
+    if (session.status === "active") {
+      const blocked = await blockReasonForArchive();
+      if (blocked) {
+        res.status(503).json({ error: "archive_unavailable", message: blocked });
+        return;
+      }
     }
 
     if (session.status === "active") {
@@ -3003,7 +3064,10 @@ router.post("/sessions/:sessionId/splices", requireRole("operator", "qa", "super
     // Finish Splicing is a one-way lock: once the operator has submitted for QA
     // (or the session is closed) no further splices may be recorded. active /
     // qa_confirmed / active_splicing still accept inserts.
-    if (session.status === "splicing_pending_qa" || session.status === "completed" || session.status === "cancelled") {
+    if (
+      session.status === "splicing_pending_qa" ||
+      TERMINAL_STATUSES.includes(session.status as (typeof TERMINAL_STATUSES)[number])
+    ) {
       res.status(409).json({ error: "Splicing is closed for this session", status: session.status });
       return;
     }
@@ -3350,19 +3414,29 @@ router.get("/sessions/:sessionId/report", requireRole("operator", "qa", "supervi
   }
 });
 
-router.get("/sessions/:sessionId/report/pdf", requireRole("qa", "supervisor", "admin"), async (req: AuthRequest, res) => {
-  try {
-    const sessionId = Number(req.params.sessionId);
-    if (!Number.isFinite(sessionId)) {
-      res.status(400).json({ error: "Invalid sessionId" });
-      return;
-    }
+/** An HTTP-shaped failure raised from the shared renderer. */
+class HttpError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+    this.name = "HttpError";
+  }
+}
 
-    const reportPayload = await buildSessionReportPayload(sessionId);
-    if (!reportPayload) {
-      res.status(404).json({ error: "Session not found" });
-      return;
-    }
+/**
+ * Render the classic landscape report to memory. The HTTP download and the
+ * submit-time archive call this same function, so the operator's copy and the
+ * archived copy are the same bytes.
+ */
+export async function renderSessionReportPdf(
+  sessionId: number,
+  log: Pick<AuthRequest["log"], "warn" | "error">,
+  preloaded?: SessionReportPayload,
+): Promise<{ data: Buffer; fileName: string; csv: string }> {
+  try {
+    if (!Number.isFinite(sessionId)) throw new HttpError(400, "Invalid sessionId");
+
+    const reportPayload = preloaded ?? await buildSessionReportPayload(sessionId);
+    if (!reportPayload) throw new HttpError(404, "Session not found");
 
     const { session: reportSession, summary, reportRows, deviations, handovers } = reportPayload;
 
@@ -3378,7 +3452,7 @@ router.get("/sessions/:sessionId/report/pdf", requireRole("qa", "supervisor", "a
       const changeoverId = formatSmtSessionId(reportSession.startedAt ?? null, sessionId);
       rawSplices = await safeListSpliceRecords(changeoverId);
     } catch (e) {
-      req.log.warn({ err: e }, "Unable to list splice_records for session; continuing without splice rows");
+      log.warn({ err: e }, "Unable to list splice_records for session; continuing without splice rows");
       rawSplices = [];
     }
 
@@ -3539,20 +3613,22 @@ router.get("/sessions/:sessionId/report/pdf", requireRole("qa", "supervisor", "a
       white: "#FFFFFF",
     } as const;
 
-    res.setHeader("Content-Type", "application/pdf");
-    res.setHeader("Content-Disposition", `attachment; filename="SMT_Report_${reportSessionId}.pdf"`);
-
     const doc = new PDFDocument({
       size: "A4",
       layout: "landscape",
       margins: { top: 20, bottom: 32, left: 28, right: 28 },
       bufferPages: true,
     });
-    doc.pipe(res);
-    // Module 15 — tee the exact PDF to the fixed archive (best-effort; null when
-    // archival is disabled or this session is already archived).
-    const archive = await beginReportArchive("session", String(sessionId));
-    if (archive) doc.pipe(archive.stream);
+    // The renderer writes to memory, not to the response: the archive job and
+    // the download must produce the same bytes from the same code path.
+    const chunks: Buffer[] = [];
+    const sink = new Writable({
+      write(chunk: Buffer, _encoding, done) {
+        chunks.push(Buffer.from(chunk));
+        done();
+      },
+    });
+    doc.pipe(sink);
 
     const PAGE_W = doc.page.width;
     const PAGE_H = doc.page.height;
@@ -4208,11 +4284,207 @@ router.get("/sessions/:sessionId/report/pdf", requireRole("qa", "supervisor", "a
     drawApprovals();
     drawFooters();
     doc.end();
-    if (archive) await archive.finalize();
+    await new Promise<void>((resolve, reject) => {
+      sink.on("finish", () => resolve());
+      sink.on("error", reject);
+    });
+
+    // UTF-8 BOM + ISO timestamps: Excel opens it as UTF-8 and every column sorts.
+    const csvCell = (value: unknown): string => {
+      const text = value == null ? "" : String(value);
+      return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+    };
+    const isoTimestamp = (value: unknown): string => {
+      if (!value) return "";
+      const date = new Date(value as string);
+      return Number.isNaN(date.getTime()) ? "" : date.toISOString();
+    };
+    const csvHeader = [
+      "Changeover ID", "Session ID", "Started At", "Completed At", "Changeover Status",
+      "Customer", "Machine", "Line", "Shift", "Operator", "Supervisor", "QA",
+      "Feeder", "Ref / Des", "Description", "Value", "Package", "Internal P/N",
+      "Expected MPN", "Scanned Spool", "Matched As", "Verification Status", "Scanned At",
+    ];
+    const csvMeta = [
+      reportSessionId, sessionId, isoTimestamp(reportSession.startedAt), isoTimestamp(reportSession.completedAt),
+      reportSession.status ?? "", reportSession.customer ?? "", reportSession.machine ?? "",
+      reportSession.line ?? "", reportSession.shift ?? "",
+      reportSession.operatorName ?? "", reportSession.supervisorName ?? "", reportSession.qaName ?? "",
+    ];
+    const csvLines = [
+      csvHeader,
+      ...verifRows.map((row) => [
+        ...csvMeta,
+        row.feederNumber, row.refDes, row.description, row.value, row.pkgSize, row.internalPartNo,
+        row.expectedMpns.join(" | "), row.scannedSpool, row.matchedAs, row.status,
+        isoTimestamp(reportRows[row.rowIndex]?.scannedAt),
+      ]),
+    ].map((cells) => cells.map(csvCell).join(",")).join("\r\n");
+
+    return {
+      data: Buffer.concat(chunks),
+      fileName: `SMT_Report_${reportSessionId}.pdf`,
+      csv: `\uFEFF${csvLines}\r\n`,
+    };
   } catch (err) {
+    log.error(err);
+    throw err;
+  }
+}
+
+/** Everything the archive writes for one session, in one place. */
+export async function buildSessionReportFiles(sessionId: number): Promise<{
+  pdf: Buffer; csv: Buffer; baseName: string;
+}> {
+  const rendered = await renderSessionReportPdf(sessionId, logger);
+  return {
+    pdf: rendered.data,
+    csv: Buffer.from(rendered.csv, "utf8"),
+    baseName: rendered.fileName.replace(/\.pdf$/i, ""),
+  };
+}
+
+/** Archive one session report to the primary root and the mirror. */
+export async function archiveSessionReport(sessionId: number): Promise<ArchiveResult> {
+  const files = await buildSessionReportFiles(sessionId);
+  return archiveReport({
+    reportType: "session-report",
+    entityId: String(sessionId),
+    baseName: files.baseName,
+    files: [
+      { name: `${files.baseName}.pdf`, data: files.pdf },
+      { name: `${files.baseName}.csv`, data: files.csv },
+    ],
+  });
+}
+
+/**
+ * Fire the archive after a submit has committed. The request does not wait for
+ * a NAS: a failed copy is retried by the background sweeper.
+ */
+export function queueSessionReportArchive(sessionId: number): void {
+  setImmediate(() => {
+    void archiveSessionReport(sessionId).catch((err) => {
+      logger.error({ err, sessionId }, "submit-time report archive failed");
+    });
+  });
+}
+
+// The retry job rebuilds a failed report through the same renderer.
+registerArchiveSource(async (entityId) => {
+  const sessionId = Number(entityId);
+  if (!Number.isFinite(sessionId)) return null;
+  const files = await buildSessionReportFiles(sessionId);
+  return {
+    reportType: "session-report",
+    entityId,
+    baseName: files.baseName,
+    files: [
+      { name: `${files.baseName}.pdf`, data: files.pdf },
+      { name: `${files.baseName}.csv`, data: files.csv },
+    ],
+  };
+});
+
+router.get("/sessions/:sessionId/report/pdf", requireRole("qa", "supervisor", "admin"), async (req: AuthRequest, res) => {
+  try {
+    const sessionId = Number(req.params.sessionId);
+    if (!Number.isFinite(sessionId)) {
+      res.status(400).json({ error: "Invalid sessionId" });
+      return;
+    }
+
+    // The archive is canonical: serve its bytes so a download can never drift
+    // from what was filed at submit time.
+    const archived = await readArchivedReport("session-report", String(sessionId), "pdf");
+    if (archived) {
+      res.setHeader("Content-Type", "application/pdf");
+      res.setHeader("Content-Disposition", `attachment; filename="${archived.fileName}"`);
+      res.end(archived.data);
+      return;
+    }
+
+    const rendered = await renderSessionReportPdf(sessionId, req.log);
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", `attachment; filename="${rendered.fileName}"`);
+    res.end(rendered.data);
+  } catch (err) {
+    if (err instanceof HttpError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
     req.log.error(err);
     res.status(500).json({ error: "Failed to generate session report PDF" });
   }
+});
+
+router.get("/sessions/:sessionId/report/csv", requireRole("qa", "supervisor", "admin"), async (req: AuthRequest, res) => {
+  try {
+    const sessionId = Number(req.params.sessionId);
+    if (!Number.isFinite(sessionId)) {
+      res.status(400).json({ error: "Invalid sessionId" });
+      return;
+    }
+
+    const archived = await readArchivedReport("session-report", String(sessionId), "csv");
+    if (archived) {
+      res.setHeader("Content-Type", "text/csv; charset=utf-8");
+      res.setHeader("Content-Disposition", `attachment; filename="${archived.fileName}"`);
+      res.end(archived.data);
+      return;
+    }
+
+    const rendered = await renderSessionReportPdf(sessionId, req.log);
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader("Content-Disposition", `attachment; filename="${rendered.fileName.replace(/\.pdf$/i, ".csv")}"`);
+    res.end(rendered.csv);
+  } catch (err) {
+    if (err instanceof HttpError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    req.log.error(err);
+    res.status(500).json({ error: "Failed to generate session report CSV" });
+  }
+});
+
+// ─── Per-report archive status + retry ─────────────────────────────────
+// The admin report page shows exactly where this report was filed (primary and
+// mirror), its checksum and attempt state; a supervisor can retry a missing
+// copy without touching the settings page.
+router.get("/sessions/:sessionId/report/archive", requireRole("qa", "supervisor", "admin"), async (req: AuthRequest, res) => {
+  const sessionId = Number(req.params.sessionId);
+  if (!Number.isInteger(sessionId)) {
+    res.status(400).json({ error: "Invalid session id" });
+    return;
+  }
+  const [row] = await db
+    .select()
+    .from(reportArchiveRecordTable)
+    .where(and(
+      eq(reportArchiveRecordTable.reportType, "session-report"),
+      eq(reportArchiveRecordTable.relatedEntityId, String(sessionId)),
+    ))
+    .limit(1);
+  res.json({ archive: row ?? null });
+});
+
+router.post("/sessions/:sessionId/report/archive/retry", requireRole("supervisor", "admin"), async (req: AuthRequest, res) => {
+  const sessionId = Number(req.params.sessionId);
+  if (!Number.isInteger(sessionId)) {
+    res.status(400).json({ error: "Invalid session id" });
+    return;
+  }
+  const result = await retryArchiveRecord("session-report", String(sessionId));
+  if (!result.found) {
+    res.status(404).json({ error: "archive_record_not_found" });
+    return;
+  }
+  if (!result.retried) {
+    res.status(409).json({ error: "archive_retry_failed", message: result.error ?? "Archive could not be rebuilt." });
+    return;
+  }
+  res.json(result);
 });
 
 // Module 6: Excel export of the final changeover report. Two sheets — a

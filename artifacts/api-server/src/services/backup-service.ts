@@ -1,33 +1,104 @@
 import { spawn } from "node:child_process";
-import { mkdir, stat, readdir, unlink } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { createReadStream, existsSync } from "node:fs";
+import { mkdir, stat, readdir, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { desc, eq, sql } from "drizzle-orm";
 import { db } from "@workspace/db";
-import { backupRunsTable } from "@workspace/db/schema";
+import { backupRunsTable, reportArchiveRecordTable } from "@workspace/db/schema";
 import { logger } from "../lib/logger";
 import { auditLog } from "../lib/auditLogger";
+import { pushNotification } from "../lib/notify";
+import { getReportOutputSettings } from "../lib/reportOutputStore";
 
-// Backup service uses pg_dump to write a plain-SQL file into BACKUP_DIR.
-// On success, the row's status flips to 'success' and file_path/size_bytes are filled.
-// On failure, status='failed' with error_message captured.
+// Backup service uses pg_dump to write a plain-SQL file into the configured
+// backup folder. On success, the row's status flips to 'success' and
+// file_path/size_bytes are filled. On failure, status='failed' with
+// error_message captured and an admin alert raised.
 //
 // Restore is intentionally NOT exposed via API (per PRD §8 — manual psql only).
 //
 // Module 12 hardening (2026-08-30):
-//   • BACKUP_DIR has NO implicit ./backups default — an unset value is a hard
-//     error, because ./backups sits on the same disk as the live DB (spec §12.1).
-//   • verifyBackupStorage() refuses to schedule backups when BACKUP_DIR resolves
+//   • No implicit ./backups default — an unset folder is a hard error, because
+//     ./backups sits on the same disk as the live DB (spec §12.1).
+//   • verifyBackupStorage() refuses to schedule backups when the folder resolves
 //     to the same physical disk as the Postgres data directory, unless the
 //     operator sets BACKUP_ALLOW_SAME_DISK=true (which only downgrades to a warn).
 //   • pruneOldBackups() never deletes the most-recent successful snapshot (§12.2).
 //   • Every run (start/success/failure) and every prune deletion is audit-logged (§12.3).
+//
+// The folder, schedule and retention are editable from Settings → Report Output
+// and stored in report_output_settings; the environment (BACKUP_DIR etc.) is the
+// fallback for installs that predate the card.
+
+export interface BackupConfig {
+  enabled: boolean;
+  dir: string | null;
+  hour: number;
+  minute: number;
+  retentionDays: number;
+  includeArchiveIndex: boolean;
+}
+
+function envHour(): number {
+  const hour = Number(process.env.BACKUP_HOUR_LOCAL ?? 2);
+  return Number.isFinite(hour) ? Math.max(0, Math.min(23, Math.trunc(hour))) : 2;
+}
+
+let backupConfig: BackupConfig = {
+  enabled: true,
+  dir: process.env.BACKUP_DIR?.trim() || null,
+  hour: envHour(),
+  minute: 0,
+  retentionDays: Number(process.env.BACKUP_RETENTION_DAYS ?? 30) || 30,
+  includeArchiveIndex: false,
+};
+
+export function getBackupConfig(): BackupConfig {
+  // The environment stays a live fallback: installs that predate the settings
+  // card set BACKUP_DIR and expect the scheduler to see it without a settings row.
+  return { ...backupConfig, dir: backupConfig.dir ?? process.env.BACKUP_DIR?.trim() ?? null };
+}
+
+/** "HH:MM" → hour/minute; anything malformed falls back to 02:00. */
+export function parseBackupSchedule(value: string | null | undefined): { hour: number; minute: number } {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(String(value ?? "").trim());
+  if (!match) return { hour: 2, minute: 0 };
+  const hour = Number(match[1]);
+  const minute = Number(match[2]);
+  if (hour > 23 || minute > 59) return { hour: 2, minute: 0 };
+  return { hour, minute };
+}
+
+/**
+ * Refresh the in-memory config from the settings row. Called at boot and after
+ * the settings PATCH so the scheduler and the run path see the new values
+ * without a restart.
+ */
+export async function configureBackupFromSettings(): Promise<BackupConfig> {
+  try {
+    const settings = await getReportOutputSettings();
+    const schedule = parseBackupSchedule(settings.backupSchedule);
+    backupConfig = {
+      enabled: settings.backupEnabled,
+      dir: settings.backupFolder?.trim() || null,
+      hour: schedule.hour,
+      minute: schedule.minute,
+      retentionDays: settings.backupRetentionDays > 0 ? settings.backupRetentionDays : 30,
+      includeArchiveIndex: settings.backupIncludeArchiveIndex,
+    };
+  } catch (err) {
+    logger.warn({ err }, "could not load backup settings; keeping environment defaults");
+  }
+  return backupConfig;
+}
 
 export function backupDir(): string {
-  const dir = process.env.BACKUP_DIR;
+  const dir = getBackupConfig().dir;
   if (!dir || !dir.trim()) {
     // No silent ./backups fallback: that would put snapshots on the same disk
     // as the DB they are meant to survive. Force an explicit, off-disk path.
-    throw new Error("BACKUP_DIR must be set (no implicit ./backups; backups must live off the DB's disk)");
+    throw new Error("Backup folder must be set (no implicit ./backups; backups must live off the DB's disk)");
   }
   return dir;
 }
@@ -141,16 +212,18 @@ export async function pruneOldBackups(retentionDays: number): Promise<void> {
 
   try {
     const cutoff = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
-    const files = await readdir(dir);
-    for (const f of files) {
-      if (!f.startsWith("backup-") || !f.endsWith(".sql")) continue;
-      const full = path.join(dir, f);
-      if (protectedPath && path.resolve(full) === protectedPath) continue; // retention floor
+    const files = await listFilesRecursive(dir);
+    for (const full of files) {
+      const base = path.basename(full);
+      // Both the pre-card flat names and the dated ucal_db_ names, plus sidecars.
+      if (!/^(backup-|ucal_db_).*\.sql(\.sha256)?$/.test(base)) continue;
+      const resolved = path.resolve(full);
+      if (protectedPath && (resolved === protectedPath || resolved === `${protectedPath}.sha256`)) continue;
       const st = await stat(full).catch(() => null);
       if (st && st.mtimeMs < cutoff) {
         try {
           await unlink(full);
-          void auditLog({ event: "BACKUP_PRUNED", detail: `Pruned expired backup ${f} (retention ${retentionDays}d)` });
+          void auditLog({ event: "BACKUP_PRUNED", detail: `Pruned expired backup ${base} (retention ${retentionDays}d)` });
         } catch {
           /* best-effort; a failed unlink just leaves the file for the next run */
         }
@@ -161,6 +234,21 @@ export async function pruneOldBackups(retentionDays: number): Promise<void> {
   }
 }
 
+/** Dumps now live under YYYY/MM/DD, so the prune has to walk the tree. */
+async function listFilesRecursive(dir: string): Promise<string[]> {
+  const out: string[] = [];
+  const walk = async (at: string): Promise<void> => {
+    const entries = await readdir(at, { withFileTypes: true });
+    for (const entry of entries) {
+      const full = path.join(at, entry.name);
+      if (entry.isDirectory()) await walk(full);
+      else out.push(full);
+    }
+  };
+  await walk(dir);
+  return out;
+}
+
 export interface BackupRunResult {
   id: string;
   status: "running" | "success" | "failed";
@@ -168,11 +256,61 @@ export interface BackupRunResult {
   sizeBytes: number | null;
 }
 
+function two(n: number): string {
+  return String(n).padStart(2, "0");
+}
+
+/** `<folder>/<YYYY>/<MM>/<DD>` — one day per directory, as the spec asks. */
+export function backupDayDir(dir: string, date: Date): string {
+  return path.join(dir, String(date.getFullYear()), two(date.getMonth() + 1), two(date.getDate()));
+}
+
+function backupStamp(date: Date): string {
+  return `${date.getFullYear()}${two(date.getMonth() + 1)}${two(date.getDate())}_${two(date.getHours())}${two(date.getMinutes())}`;
+}
+
+function sha256File(file: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const hash = createHash("sha256");
+    createReadStream(file)
+      .on("data", (chunk) => hash.update(chunk))
+      .on("error", reject)
+      .on("end", () => resolve(hash.digest("hex")));
+  });
+}
+
+function csvCell(value: unknown): string {
+  const text = value == null ? "" : String(value);
+  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+/** Optional CSV snapshot of report_archive_record, written beside the dump. */
+async function writeArchiveIndex(dir: string, date: Date): Promise<void> {
+  const rows = await db.select().from(reportArchiveRecordTable).limit(100_000);
+  const header = [
+    "report_type", "entity_id", "file_name", "sha256",
+    "primary_path", "primary_status", "mirror_path", "mirror_status",
+  ];
+  const lines = rows.map((row) => [
+    row.reportType, row.relatedEntityId, row.fileName, row.checksum,
+    row.filePath, row.primaryStatus, row.mirrorPath, row.mirrorStatus,
+  ].map(csvCell).join(","));
+  const target = path.join(dir, `report_archive_index_${backupStamp(date)}.csv`);
+  await writeFile(target, `\uFEFF${header.join(",")}\r\n${lines.join("\r\n")}\r\n`, "utf8");
+}
+
 export async function runBackupNow(input: { triggeredBy?: string } = {}): Promise<BackupRunResult> {
   const dir = backupDir();
-  await mkdir(dir, { recursive: true });
-  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-  const file = path.join(dir, `backup-${stamp}.sql`);
+  const now = new Date();
+  const dayDir = backupDayDir(dir, now);
+  await mkdir(dayDir, { recursive: true });
+
+  // Same-minute manual + scheduled run must not overwrite: ucal_db_..._v2.sql.
+  // ponytail: plain .sql (restore is a documented manual psql), switch to .gz if dumps outgrow the backup disk.
+  let file = path.join(dayDir, `ucal_db_${backupStamp(now)}.sql`);
+  for (let version = 2; existsSync(file); version += 1) {
+    file = path.join(dayDir, `ucal_db_${backupStamp(now)}_v${version}.sql`);
+  }
 
   const [run] = await db.insert(backupRunsTable).values({
     triggeredBy: input.triggeredBy,
@@ -196,19 +334,39 @@ export async function runBackupNow(input: { triggeredBy?: string } = {}): Promis
       errorMessage: result.ok ? null : result.error,
     }).where(eq(backupRunsTable.id, run.id));
     if (result.ok) {
+      // Checksum sidecar, same convention as the report archive.
+      try {
+        const hash = await sha256File(file);
+        await writeFile(`${file}.sha256`, `${hash}  ${path.basename(file)}\n`, "utf8");
+      } catch (err) {
+        logger.warn({ err, file }, "backup checksum sidecar failed");
+      }
+      if (backupConfig.includeArchiveIndex) {
+        try {
+          await writeArchiveIndex(dayDir, now);
+        } catch (err) {
+          logger.warn({ err }, "report archive index snapshot failed");
+        }
+      }
       void auditLog({
         event: "BACKUP_SUCCEEDED",
         operatorId: input.triggeredBy,
         detail: `Backup succeeded → ${file} (${result.sizeBytes} bytes)`,
       });
-      const retention = Number(process.env.BACKUP_RETENTION_DAYS ?? 30);
-      await pruneOldBackups(retention);
+      await pruneOldBackups(backupConfig.retentionDays);
     } else {
       void auditLog({
         event: "BACKUP_FAILED",
         operatorId: input.triggeredBy,
         detail: `Backup failed: ${result.error}`,
       });
+      await pushNotification({
+        type: "error",
+        message: "Database backup failed",
+        detail: result.error,
+        eventClass: "backup_failed",
+        targetRole: "admin",
+      }).catch(() => undefined);
     }
   }).catch((err) => logger.error({ err }, "backup post-processing failed"));
 
@@ -283,9 +441,14 @@ export async function getBackupStorageStatus(): Promise<BackupStorageStatus> {
 }
 
 /** Next occurrence of the configured scheduled hour (local), from `from`. */
-export function estimateNextBackupAt(scheduledHourLocal: number, from: number = Date.now()): Date {
+export function estimateNextBackupAt(scheduledHourLocal: number, scheduledMinute = 0, from: number = Date.now()): Date {
   const next = new Date(from);
-  next.setHours(Math.max(0, Math.min(23, Math.trunc(scheduledHourLocal))), 0, 0, 0);
+  next.setHours(
+    Math.max(0, Math.min(23, Math.trunc(scheduledHourLocal))),
+    Math.max(0, Math.min(59, Math.trunc(scheduledMinute))),
+    0,
+    0,
+  );
   if (next.getTime() <= from) next.setTime(next.getTime() + 24 * 60 * 60 * 1000);
   return next;
 }

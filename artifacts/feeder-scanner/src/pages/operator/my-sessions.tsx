@@ -39,27 +39,27 @@ import {
 const STATUS_STYLE: Record<string, { label: string; className: string; icon: ReactNode }> = {
   active: {
     label: "In Progress",
-    className: "bg-blue-500/10 text-blue-600 dark:text-blue-400",
+    className: "bg-accent text-accent-foreground dark:text-accent-foreground",
     icon: <Play size={11} />,
   },
   completed: {
     label: "Completed",
-    className: "bg-green-500/10 text-green-600 dark:text-green-400",
+    className: "bg-success/10 text-success",
     icon: <CheckCircle2 size={11} />,
   },
   qa_confirmed: {
     label: "QA Confirmed",
-    className: "bg-green-500/10 text-green-600 dark:text-green-400",
+    className: "bg-success/10 text-success",
     icon: <CheckCircle2 size={11} />,
   },
   pending_qa: {
     label: "Pending QA",
-    className: "bg-amber-500/10 text-amber-600 dark:text-amber-400",
+    className: "bg-[#FFF4E5] dark:bg-[#FFF4E5]/10 text-[#B8860B] dark:text-[#F1B25B]",
     icon: <Clock size={11} />,
   },
   qa_in_review: {
     label: "QA In Review",
-    className: "bg-amber-500/10 text-amber-600 dark:text-amber-400",
+    className: "bg-[#FFF4E5] dark:bg-[#FFF4E5]/10 text-[#B8860B] dark:text-[#F1B25B]",
     icon: <Clock size={11} />,
   },
   active_splicing: {
@@ -173,8 +173,8 @@ export default function MySessionsToday() {
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
           {[
             { label: "Total", value: counts.total, className: "text-primary" },
-            { label: "Complete", value: counts.complete, className: "text-green-600 dark:text-green-400" },
-            { label: "In Progress", value: counts.inProgress, className: "text-amber-600 dark:text-amber-400" },
+            { label: "Complete", value: counts.complete, className: "text-success" },
+            { label: "In Progress", value: counts.inProgress, className: "text-[#B8860B] dark:text-[#F1B25B]" },
             { label: "Cancelled", value: counts.cancelled, className: "text-red-600 dark:text-red-400" },
           ].map((s) => (
             <div

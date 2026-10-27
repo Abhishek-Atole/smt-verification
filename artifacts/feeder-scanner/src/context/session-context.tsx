@@ -8,7 +8,7 @@ export interface ActiveSession {
   bomId: number;
   bomName: string;
   operatorId: string;
-  status: "active" | "completed" | "cancelled" | "qa_confirmed" | "pending_qa" | "active_splicing" | "splicing_pending_qa";
+  status: "active" | "completed" | "cancelled" | "incomplete" | "qa_confirmed" | "pending_qa" | "active_splicing" | "splicing_pending_qa";
   startedAt: string;
 }
 

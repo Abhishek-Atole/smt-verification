@@ -1,4 +1,6 @@
 import React, { useState } from "react";
+import { Download } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { type ReportFilters } from "@/services/reportApi";
 
 interface ExportControlsProps {
@@ -7,14 +9,18 @@ interface ExportControlsProps {
   onExport: (format: "pdf" | "xlsx" | "csv") => Promise<void>;
   loading?: boolean;
   recordCount?: number;
+  title?: string;
+  description?: string;
+  queryTime?: number;
 }
 
 export const ExportControls: React.FC<ExportControlsProps> = ({
-  reportType,
-  filters,
   onExport,
   loading = false,
   recordCount = 0,
+  title,
+  description,
+  queryTime = 0,
 }) => {
   const [selectedFormat, setSelectedFormat] = useState<"pdf" | "xlsx" | "csv">("csv");
   const [exporting, setExporting] = useState(false);
@@ -29,15 +35,31 @@ export const ExportControls: React.FC<ExportControlsProps> = ({
   };
 
   return (
-    <div className="bg-white rounded-lg shadow-md p-6">
-      <h2 className="text-xl font-semibold mb-4">Export Report</h2>
-      <div className="flex flex-col md:flex-row items-start md:items-center gap-6">
-        {/* Format Selection */}
-        <div className="flex items-center gap-4">
-          <label className="text-sm font-medium text-gray-700">Format:</label>
-          <div className="flex gap-4">
+    <section className="rounded-xl border border-border bg-card" aria-labelledby="export-heading">
+      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border px-5 py-4 sm:px-6">
+        <div>
+          <h2 id="export-heading" className="text-lg font-semibold">3 · Export</h2>
+          {title && (
+            <p className="mt-0.5 text-[13px] text-muted-foreground">
+              <span className="font-semibold text-foreground">{title}</span>
+              {description ? ` · ${description}` : ""}
+            </p>
+          )}
+        </div>
+        <div className="font-mono text-xs text-muted-foreground">
+          {loading ? "Loading..." : `${recordCount} record${recordCount === 1 ? "" : "s"}`}
+          {!loading && queryTime > 0 ? ` · query time ${queryTime} ms` : ""}
+        </div>
+      </div>
+      <div className="flex flex-wrap items-center gap-4 px-5 py-4 sm:px-6">
+        <fieldset className="m-0 flex flex-wrap items-center gap-3 border-0 p-0">
+          <legend className="sr-only">Export format</legend>
+          <span className="text-[13px] font-medium text-foreground/80" aria-hidden="true">
+            Format
+          </span>
+          <div className="inline-flex gap-0.5 rounded-[10px] bg-muted p-1" role="radiogroup" aria-label="Export format">
             {(["pdf", "xlsx", "csv"] as const).map((format) => (
-              <label key={format} className="flex items-center gap-2">
+              <label key={format} className="relative">
                 <input
                   type="radio"
                   name="export-format"
@@ -45,30 +67,27 @@ export const ExportControls: React.FC<ExportControlsProps> = ({
                   checked={selectedFormat === format}
                   onChange={(e) => setSelectedFormat(e.target.value as "pdf" | "xlsx" | "csv")}
                   disabled={exporting || loading}
-                  className="w-4 h-4"
+                  className="peer sr-only"
                 />
-                <span className="text-sm">{format.toUpperCase()}</span>
+                <span className="flex min-h-9 cursor-pointer items-center rounded-lg px-4 text-sm font-medium text-muted-foreground transition-colors peer-checked:bg-card peer-checked:text-foreground peer-checked:shadow-sm peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-primary peer-disabled:cursor-not-allowed peer-disabled:opacity-50">
+                  {format.toUpperCase()}
+                </span>
               </label>
             ))}
           </div>
-        </div>
-
-        {/* Export Button */}
-        <button
+        </fieldset>
+        <Button
+          type="button"
+          variant="outline"
+          size="lg"
+          className="px-5"
           onClick={handleExport}
           disabled={exporting || loading}
-          className="flex items-center gap-2 px-4 py-2 bg-white text-navy border-navy border-2 rounded-md hover:bg-gray-50 disabled:bg-gray-100 transition"
         >
-          {exporting ? "Exporting..." : "📥 Export"}
-        </button>
-
-        {/* Record Count */}
-        {recordCount > 0 && (
-          <span className="text-sm text-gray-600">
-            {recordCount} record{recordCount !== 1 ? "s" : ""}
-          </span>
-        )}
+          <Download className="h-4 w-4" />
+          {exporting ? "Exporting..." : "Export"}
+        </Button>
       </div>
-    </div>
+    </section>
   );
 };

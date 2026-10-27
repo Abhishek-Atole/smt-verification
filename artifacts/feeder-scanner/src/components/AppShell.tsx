@@ -7,6 +7,7 @@ import { useFloorMode, useFloorModeShortcut } from "@/components/operator/floor-
 import { AppLogo } from "@/components/AppLogo";
 import { appConfig } from "@/lib/appConfig";
 import { formatSmtSessionCode } from "@/lib/session-code";
+import { NotificationBell } from "@/components/NotificationBell";
 
 interface AppShellProps {
   children: React.ReactNode;
@@ -186,37 +187,38 @@ export function AppShell({ children }: AppShellProps) {
   }, []);
 
   return (
-    <div className="flex flex-col h-screen bg-neutral-50">
+    <div className="flex flex-col h-screen bg-background">
       {/* Floor mode hides this header along with the sidebar — see Layout. */}
       {!isFloorMode && (
-      <header className="border-b border-neutral-200 bg-white shadow-sm sticky top-0 z-50">
+      <header className="border-b border-border bg-card sticky top-0 z-50">
         <div className="flex items-center justify-between gap-2 px-4 sm:px-6 py-3 sm:py-4">
           <div className="flex items-center gap-3 min-w-0">
             <AppLogo className="h-10 w-10 shrink-0" />
             <div className="flex flex-col min-w-0">
-              <h1 className="text-base sm:text-lg font-bold text-neutral-900 truncate">{appConfig.companyShort} — {appConfig.systemTitle}</h1>
-              <p className="hidden sm:block text-xs text-neutral-500 truncate">{appConfig.companyName}</p>
+              <h1 className="text-base sm:text-lg font-bold text-foreground truncate">{appConfig.companyShort} — {appConfig.systemTitle}</h1>
+              <p className="hidden sm:block text-xs text-muted-foreground truncate">{appConfig.companyName}</p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-8 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            <div className="flex items-center gap-2 sm:gap-8 shrink-0">
             {/* Clock */}
             <div className="hidden sm:flex items-center gap-2">
-              <Clock className="w-4 h-4 text-neutral-600" />
-              <time className="font-mono text-sm font-semibold text-neutral-700">{time}</time>
+              <Clock className="w-4 h-4 text-muted-foreground" />
+              <time className="font-mono text-sm font-semibold text-foreground">{time}</time>
             </div>
 
             {/* Changeover ID Badge */}
             {displayLoading || sessionLoading ? (
-              <div className="px-3 py-1.5 rounded-full bg-neutral-100 border border-neutral-300">
-                <p className="text-xs font-medium text-neutral-600">Session: Loading...</p>
+              <div className="px-3 py-1.5 rounded-full bg-muted border border-border">
+                <p className="text-xs font-medium text-muted-foreground">Session: Loading...</p>
               </div>
             ) : displaySessionId ? (
               <div
                 className={
                   isOnSessionPage && isRunningSession
                     ? "px-3 py-1.5 rounded-full bg-teal-100 border border-teal-300"
-                    : "px-3 py-1.5 rounded-full bg-blue-50 border border-blue-300"
+                    : "px-3 py-1.5 rounded-full bg-accent border border-accent-foreground/20"
                 }
                 title={
                   isOnSessionPage
@@ -228,7 +230,7 @@ export function AppShell({ children }: AppShellProps) {
                   className={
                     (isOnSessionPage && isRunningSession
                       ? "text-xs font-medium text-teal-900"
-                      : "text-xs font-medium text-blue-900") + " truncate max-w-[42vw] sm:max-w-none"
+                      : "text-xs font-medium text-accent-foreground") + " truncate max-w-[42vw] sm:max-w-none"
                   }
                 >
                   {isOnSessionPage
@@ -237,10 +239,15 @@ export function AppShell({ children }: AppShellProps) {
                 </p>
               </div>
             ) : (
-              <div className="px-3 py-1.5 rounded-full bg-amber-100 border border-amber-300">
-                <p className="text-xs font-medium text-amber-900">No active session</p>
+              <div className="px-3 py-1.5 rounded-full bg-[#FFF4E5] border border-[#B8860B]/50">
+                <p className="text-xs font-medium text-[#B8860B]">No active session</p>
               </div>
             )}
+            </div>
+
+            {/* Relocated from the sidebar header — top-right is the conventional
+                bell spot, and the old dropdown opened over the left nav. */}
+            <NotificationBell />
           </div>
         </div>
       </header>
@@ -250,7 +257,7 @@ export function AppShell({ children }: AppShellProps) {
       <main className="flex-1 overflow-auto">{children}</main>
 
       {/* Bottom Status Bar */}
-      <footer className="border-t border-neutral-200 bg-white px-4 sm:px-6 py-3 shadow-md">
+      <footer className="border-t border-neutral-200 bg-card px-4 sm:px-6 py-3 shadow-md">
         <div className="flex items-center justify-between gap-3 text-sm">
           <div className="flex items-center gap-3 sm:gap-6 min-w-0">
             {/* Operator Mode */}
@@ -270,7 +277,7 @@ export function AppShell({ children }: AppShellProps) {
           <div className="flex items-center gap-2 shrink-0">
             {bomLoaded ? (
               <>
-                <div className="w-2 h-2 rounded-full bg-green-500" />
+                <div className="w-2 h-2 rounded-full bg-success/100" />
                 <span className="hidden sm:inline text-neutral-700">BOM Loaded</span>
                 <span className="sm:hidden text-neutral-700">BOM OK</span>
               </>

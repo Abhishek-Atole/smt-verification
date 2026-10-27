@@ -1,4 +1,5 @@
 import { mkdtemp, writeFile, readdir, utimes, mkdir, rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -97,6 +98,25 @@ describe("pruneOldBackups — retention floor (§12.2)", () => {
 
     expect((await readdir(dir)).sort()).toEqual(["backup-fresh.sql", "notes.txt"]);
     expect(mocks.auditLog).not.toHaveBeenCalled();
+  });
+
+  test("walks dated subfolders — stale ucal_db_ dumps and their sidecars are pruned", async () => {
+    const newest = await makeBackup("backup-newest.sql", true);
+    const dayDir = path.join(dir, "2020", "01", "02");
+    await mkdir(dayDir, { recursive: true });
+    const nested = path.join(dayDir, "ucal_db_20200102_0200.sql");
+    await writeFile(nested, "-- dump");
+    await utimes(nested, OLD, OLD);
+    const sidecar = `${nested}.sha256`;
+    await writeFile(sidecar, `${"0".repeat(64)}  ucal_db_20200102_0200.sql\n`);
+    await utimes(sidecar, OLD, OLD);
+    mocks.selectResult = [{ filePath: newest }];
+
+    await pruneOldBackups(30);
+
+    expect(existsSync(nested)).toBe(false);
+    expect(existsSync(sidecar)).toBe(false);
+    expect(existsSync(newest)).toBe(true);
   });
 
   test("retentionDays<=0 is a no-op", async () => {

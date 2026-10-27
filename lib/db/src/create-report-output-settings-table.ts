@@ -12,21 +12,50 @@ async function createReportOutputSettingsTable() {
   await db.execute(sql`
     CREATE TABLE IF NOT EXISTS "report_output_settings" (
       "id" boolean PRIMARY KEY DEFAULT true NOT NULL,
-      "client_folder_enabled" boolean DEFAULT false NOT NULL,
-      "folder_label" text,
-      "organize_subfolders" boolean DEFAULT true NOT NULL,
-      "archive_enabled" boolean DEFAULT false NOT NULL,
+      "archive_enabled" boolean DEFAULT true NOT NULL,
       "archive_root" text,
+      "mirror_enabled" boolean DEFAULT false NOT NULL,
+      "network_root" text,
+      "fail_policy" text DEFAULT 'allow' NOT NULL,
+      "backup_enabled" boolean DEFAULT true NOT NULL,
+      "backup_folder" text,
+      "backup_schedule" text DEFAULT '02:00' NOT NULL,
+      "backup_retention_days" integer DEFAULT 30 NOT NULL,
+      "backup_include_archive_index" boolean DEFAULT false NOT NULL,
       "updated_by" text,
       "updated_at" timestamp with time zone DEFAULT now() NOT NULL,
       CONSTRAINT "report_output_settings_single_row" CHECK ("id" = true)
     );
   `);
 
+  // Client-folder policy was removed: a browser cannot be handed a path, so the
+  // per-PC folder picker never was a server concern. Drop the columns on
+  // installs that were created before the removal (idempotent).
+  await db.execute(sql`
+    ALTER TABLE "report_output_settings"
+      DROP COLUMN IF EXISTS "client_folder_enabled",
+      DROP COLUMN IF EXISTS "folder_label",
+      DROP COLUMN IF EXISTS "organize_subfolders";
+  `);
+
+  // Mirror + fail policy arrived with the server-side archive. Add them for
+  // installs whose table predates the feature.
+  await db.execute(sql`
+    ALTER TABLE "report_output_settings"
+      ADD COLUMN IF NOT EXISTS "mirror_enabled" boolean DEFAULT false NOT NULL,
+      ADD COLUMN IF NOT EXISTS "network_root" text,
+      ADD COLUMN IF NOT EXISTS "fail_policy" text DEFAULT 'allow' NOT NULL,
+      ADD COLUMN IF NOT EXISTS "backup_enabled" boolean DEFAULT true NOT NULL,
+      ADD COLUMN IF NOT EXISTS "backup_folder" text,
+      ADD COLUMN IF NOT EXISTS "backup_schedule" text DEFAULT '02:00' NOT NULL,
+      ADD COLUMN IF NOT EXISTS "backup_retention_days" integer DEFAULT 30 NOT NULL,
+      ADD COLUMN IF NOT EXISTS "backup_include_archive_index" boolean DEFAULT false NOT NULL;
+  `);
+
   const envRoot = process.env.REPORT_ARCHIVE_ROOT?.trim() || null;
   await db.execute(sql`
     INSERT INTO "report_output_settings" ("id", "archive_root", "archive_enabled")
-    VALUES (true, ${envRoot}, ${envRoot !== null})
+    VALUES (true, ${envRoot}, true)
     ON CONFLICT ("id") DO NOTHING;
   `);
 }

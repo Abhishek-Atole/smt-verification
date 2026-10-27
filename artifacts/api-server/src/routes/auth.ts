@@ -47,10 +47,15 @@ function roleAllowedOnDevice(role: UserRole, deviceType: DeviceType | undefined)
 }
 
 // Module 10.3 — access-token TTL (session timeout) per device type.
+// The admin-portal device buckets are settable in Access Control; the host
+// itself ("server", loopback or a server-typed LAN IP) used to fall back to the
+// global access TTL, so testing auto-logout on the server box never reflected
+// the admin value. The host's main-app sessions are ordinary logins — they now
+// follow the end-device window (admin 403s from non-admin devices above, and
+// the admin portal carries sessionTimeoutAdminDeviceSec regardless of type).
 async function sessionTtlForDevice(deviceType: DeviceType | undefined): Promise<number | undefined> {
-  if (!deviceType || deviceType === "server") return undefined; // use default
   const s = await getSecuritySettings();
-  if (deviceType === "end_device") return s.sessionTimeoutEndDeviceSec;
+  if (!deviceType || deviceType === "server" || deviceType === "end_device") return s.sessionTimeoutEndDeviceSec;
   if (deviceType === "store_device") return s.sessionTimeoutStoreDeviceSec;
   if (deviceType === "admin_device") return s.sessionTimeoutAdminDeviceSec;
   return undefined;

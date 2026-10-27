@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRoute } from "wouter";
 import {
   useGetSessionReport, useListSplices,
@@ -18,7 +18,7 @@ import { appConfig } from "@/lib/appConfig";
 import { formatSmtSessionCode } from "@/lib/session-code";
 import { useAuth } from "@/context/auth-context";
 import { useToast } from "@/hooks/use-toast";
-import { saveReportFile } from "@/lib/reportFolder";
+import { saveReportFile } from "@/lib/download";
 import { logger } from "../lib/logger";
 import { C_NAVY, C_WHITE, C_GREY_LIGHT, C_GREY, C_BLUE_LIGHT, C_GREEN, C_AMBER, C_RED, toRgb, dash } from "@/utils/colors";
 
@@ -34,6 +34,11 @@ function formatTimeOnly(value: unknown): string {
   const date = new Date(String(value));
   if (Number.isNaN(date.getTime())) return "N/A";
   return format(date, "HH:mm:ss");
+}
+
+function formatFileSize(bytes: number | null | undefined): string {
+  if (bytes == null) return "unknown size";
+  return bytes >= 1024 * 1024 ? `${(bytes / 1024 ** 2).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
 function formatDiffHHMMSS(start: unknown, end: unknown): string {
@@ -52,6 +57,20 @@ function formatDiffHHMMSS(start: unknown, end: unknown): string {
   return `${String(h).padStart(2, "0")}:${String(min).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
 }
 
+interface SessionArchive {
+  filePath: string | null;
+  fileName: string | null;
+  fileSizeBytes: number | null;
+  contentSha256: string | null;
+  primaryStatus: string;
+  primaryAt: string | null;
+  mirrorPath: string | null;
+  mirrorStatus: string;
+  mirrorAt: string | null;
+  attempts: number;
+  lastError: string | null;
+}
+
 export default function SessionReport() {
   const [, params] = useRoute("/session/:id/report");
   const sessionId = Number(params?.id);
@@ -60,6 +79,7 @@ export default function SessionReport() {
   // Operators may view the report on-screen but not export it — the PDF/Excel
   // endpoints are qa/supervisor/admin only, so hide those buttons for operators.
   const canExport = user?.role !== "operator";
+  const canRetryArchive = user?.role === "supervisor" || user?.role === "admin";
 
   const { data: report, isLoading } = useGetSessionReport(sessionId, {
     query: { enabled: !!sessionId, queryKey: getGetSessionReportQueryKey(sessionId) },
@@ -72,6 +92,54 @@ export default function SessionReport() {
   const [showReject, setShowReject] = useState(true);
   const [showSpoolBarcode, setShowSpoolBarcode] = useState(true);
   const [showSplices, setShowSplices] = useState(true);
+  const [archive, setArchive] = useState<SessionArchive | null>(null);
+  const [archiveLoaded, setArchiveLoaded] = useState(false);
+  const [archiveBusy, setArchiveBusy] = useState(false);
+  const [archiveError, setArchiveError] = useState("");
+  const [archiveTick, setArchiveTick] = useState(0);
+
+  // The archive is written at submit time; the panel shows where this report
+  // actually landed (primary + mirror), so nobody has to guess from the disk.
+  useEffect(() => {
+    if (!Number.isFinite(sessionId) || !canExport) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetch(`/api/sessions/${sessionId}/report/archive`, { credentials: "include" });
+        if (res.ok) {
+          const body = (await res.json()) as { archive: SessionArchive | null };
+          if (!cancelled) setArchive(body.archive);
+        }
+      } catch {
+        // Informational only — the PDF/CSV buttons work without it.
+      } finally {
+        if (!cancelled) setArchiveLoaded(true);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [sessionId, canExport, archiveTick]);
+
+  const retryArchive = async () => {
+    setArchiveBusy(true);
+    setArchiveError("");
+    try {
+      const res = await fetch(`/api/sessions/${sessionId}/report/archive/retry`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "X-Requested-With": "XMLHttpRequest" },
+      });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { message?: string; error?: string };
+        throw new Error(body.message ?? body.error ?? `Retry failed (${res.status})`);
+      }
+      setArchiveTick((tick) => tick + 1);
+    } catch (error) {
+      setArchiveError(error instanceof Error ? error.message : "Retry failed");
+    } finally {
+      setArchiveBusy(false);
+    }
+  };
+
   // The deviation record — what was substituted for what, why, and what everybody wrote about it.
   // ON by default: a changeover that used a non-BOM part should say so unless someone deliberately
   // takes it off the sheet.
@@ -271,26 +339,33 @@ export default function SessionReport() {
   };
 
 
-  // Module 15b — the server-rendered PDF. Was window.open(), which hands the
-  // stream straight to the browser's download manager and can't be redirected.
-  // Fetching it as a blob lets the same bytes go to the chosen folder instead.
-  // The server still tees its own archive copy independently.
+  // Module 15b — the server-rendered PDF. The server archives the canonical
+  // copy at submit time; this is the operator's convenience download of the
+  // same bytes.
   const exportServerPdf = async () => {
     try {
       const response = await fetch(`/api/sessions/${sessionId}/report/pdf`, {
         credentials: "include",
       });
       if (!response.ok) throw new Error(`Export failed (${response.status})`);
-      const outcome = await saveReportFile(
-        await response.blob(),
-        `SMT_Report_${displaySessionCode}.pdf`,
-      );
-      if (outcome === "folder") {
-        toast({ title: "Report saved", description: "Written to the configured report folder." });
-      }
+      saveReportFile(await response.blob(), `SMT_Report_${displaySessionCode}.pdf`);
     } catch (error) {
       logger.error({ error }, "Server PDF export failed");
       toast({ title: "Export failed", description: "Could not download the report PDF.", variant: "destructive" });
+    }
+  };
+
+  // The archived CSV: same canonical bytes filed at submit time, not a re-render.
+  const exportServerCsv = async () => {
+    try {
+      const response = await fetch(`/api/sessions/${sessionId}/report/csv`, {
+        credentials: "include",
+      });
+      if (!response.ok) throw new Error(`Export failed (${response.status})`);
+      saveReportFile(await response.blob(), `SMT_Report_${displaySessionCode}.csv`);
+    } catch (error) {
+      logger.error({ error }, "Server CSV export failed");
+      toast({ title: "Export failed", description: "Could not download the report CSV.", variant: "destructive" });
     }
   };
 
@@ -317,6 +392,10 @@ export default function SessionReport() {
   const passCount = [...bestScanMap.values()].filter((s) => s.status === "ok").length;
   const failCount = [...bestScanMap.values()].filter((s) => s.status === "reject").length;
   const isComplete = passCount === report.bomItems.length;
+  const archiveComplete = Boolean(
+    archive && archive.primaryStatus === "ok" &&
+    (archive.mirrorStatus === "ok" || archive.mirrorStatus === "skipped"),
+  );
   
   // Detect Free Scan Mode
   return (
@@ -347,6 +426,14 @@ export default function SessionReport() {
               >
                 <FileText className="w-3 h-3 sm:w-4 sm:h-4 mr-1 sm:mr-2" /> <span className="hidden sm:inline">PDF</span>
               </Button>
+              <Button
+                onClick={() => void exportServerCsv()}
+                variant="secondary"
+                className="font-mono rounded-sm text-xs sm:text-sm py-1 sm:py-2 px-2 sm:px-3 h-auto"
+                data-testid="btn-export-csv"
+              >
+                <Download className="w-3 h-3 sm:w-4 sm:h-4 mr-1 sm:mr-2" /> <span className="hidden sm:inline">CSV</span>
+              </Button>
               <Button onClick={() => exportExcel()} variant="secondary" className="font-mono rounded-sm text-xs sm:text-sm py-1 sm:py-2 px-2 sm:px-3 h-auto" data-testid="btn-export-excel">
                 <Download className="w-3 h-3 sm:w-4 sm:h-4 mr-1 sm:mr-2" /> <span className="hidden sm:inline">EXCEL</span>
               </Button>
@@ -354,6 +441,58 @@ export default function SessionReport() {
           )}
         </div>
       </div>
+
+      {canExport && archiveLoaded && (
+        <div className="bg-card border border-border p-3 sm:p-5 rounded-sm font-mono text-xs">
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            <h3 className="font-bold text-[10px] tracking-wider text-muted-foreground">SERVER ARCHIVE</h3>
+            <div className="flex items-center gap-2">
+              {archive ? (
+                <span className={archiveComplete ? "text-success font-bold" : "text-[#B8860B] font-bold"}>
+                  {archiveComplete ? "COMPLETE" : "INCOMPLETE"}
+                </span>
+              ) : (
+                <span className="text-muted-foreground">NO ARCHIVE RECORD</span>
+              )}
+              {canRetryArchive && archive && !archiveComplete && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void retryArchive()}
+                  disabled={archiveBusy}
+                  className="font-mono rounded-sm h-auto py-1 px-2 text-xs"
+                >
+                  {archiveBusy ? "Retrying…" : "Retry archive"}
+                </Button>
+              )}
+            </div>
+          </div>
+
+          {archive ? (
+            <div className="mt-2 grid gap-1 sm:grid-cols-2 text-[11px] text-muted-foreground">
+              <div className="sm:col-span-2 break-all">Primary: {archive.filePath ?? "—"}</div>
+              <div>
+                Size: {formatFileSize(archive.fileSizeBytes)} · Filed: {formatDateOnly(archive.primaryAt)}{" "}
+                {formatTimeOnly(archive.primaryAt)}
+              </div>
+              <div>Attempts: {archive.attempts}</div>
+              <div className="sm:col-span-2 break-all">
+                Mirror: {archive.mirrorStatus === "skipped" ? "disabled" : archive.mirrorPath ?? "—"}
+              </div>
+              <div>Mirror filed: {formatDateOnly(archive.mirrorAt)} {formatTimeOnly(archive.mirrorAt)}</div>
+              <div className="sm:col-span-2 break-all">SHA-256: {archive.contentSha256 ?? "—"}</div>
+              {archive.lastError && (
+                <div className="sm:col-span-2 text-destructive break-all">Last error: {archive.lastError}</div>
+              )}
+            </div>
+          ) : (
+            <p className="mt-1 text-[11px] text-muted-foreground">
+              No archive record for this report. Use Admin → Report Output → Re-archive missing reports.
+            </p>
+          )}
+          {archiveError && <p className="mt-1 text-[11px] text-destructive">{archiveError}</p>}
+        </div>
+      )}
 
       {/* Customize Panel - Responsive Grid */}
       {showCustomize && (
@@ -374,15 +513,15 @@ export default function SessionReport() {
             </div>
             <div className="flex items-center gap-2">
               <Checkbox id="chk-splice" checked={showSplices} onCheckedChange={(v) => setShowSplices(Boolean(v))} />
-              <Label htmlFor="chk-splice" className="cursor-pointer text-amber-600 font-bold text-xs sm:text-sm">Splices</Label>
+              <Label htmlFor="chk-splice" className="cursor-pointer text-[#B8860B] font-bold text-xs sm:text-sm">Splices</Label>
             </div>
             <div className="flex items-center gap-2">
               <Checkbox id="chk-deviations" checked={showDeviations} onCheckedChange={(v) => setShowDeviations(Boolean(v))} />
-              <Label htmlFor="chk-deviations" className="cursor-pointer text-amber-700 dark:text-amber-400 font-bold text-xs sm:text-sm">Deviations</Label>
+              <Label htmlFor="chk-deviations" className="cursor-pointer text-[#B8860B] dark:text-[#F1B25B] font-bold text-xs sm:text-sm">Deviations</Label>
             </div>
             <div className="flex items-center gap-2">
               <Checkbox id="chk-alternates" checked={showAlternates} onCheckedChange={(v) => setShowAlternates(Boolean(v))} />
-              <Label htmlFor="chk-alternates" className="cursor-pointer text-orange-600 font-bold text-xs sm:text-sm">Alts</Label>
+              <Label htmlFor="chk-alternates" className="cursor-pointer text-[#B8860B] font-bold text-xs sm:text-sm">Alts</Label>
             </div>
             <div className="flex items-center gap-2">
               <Checkbox id="chk-latest" checked={latestOnly} onCheckedChange={(v) => setLatestOnly(Boolean(v))} />
@@ -434,7 +573,7 @@ export default function SessionReport() {
               <div className="text-[0.625rem] sm:text-xs font-bold text-muted-foreground uppercase tracking-wide truncate">
                 {label}
               </div>
-              <div className={`mt-1 text-xs sm:text-sm font-bold truncate ${label === "BOM" && isFreeScanMode ? "text-amber-600" : "text-foreground"}`}>
+              <div className={`mt-1 text-xs sm:text-sm font-bold truncate ${label === "BOM" && isFreeScanMode ? "text-[#B8860B]" : "text-foreground"}`}>
                 {value}
               </div>
             </div>
@@ -448,7 +587,7 @@ export default function SessionReport() {
           { label: "FEEDERS", value: summary.totalBomItems, color: "text-foreground" },
           { label: "PASS", value: passCount, color: "text-success" },
           { label: "FAIL", value: failCount, color: "text-destructive" },
-          { label: "WARN", value: 0, color: "text-amber-500" },
+          { label: "WARN", value: 0, color: "text-[#B8860B]" },
           { label: "RATE", value: `${summary.completionPercent}%`, color: "text-primary" },
           { label: "STATUS", value: isComplete ? "OK" : "INCOMPLETE", color: isComplete ? "text-success" : "text-destructive" },
         ].map(({ label, value, color }) => (
@@ -467,10 +606,10 @@ export default function SessionReport() {
         <div className="overflow-x-auto">
           <Table>
             <TableHeader>
-              <TableRow style={{ backgroundColor: "rgb(0,51,102)" }} className="hover:bg-transparent border-0">
+              <TableRow className="bg-primary hover:bg-transparent border-0">
                 {["Feeder No.", "Ref / Des", "Qty", "Component", "Value", "Pkg Size", "Internal PN", "Matched MPN (Make)", "Scanned Spool", "Matched Field", "Lot Code", "Status", "Time"]
                   .map((h) => (
-                  <TableHead key={h} className="font-mono font-bold text-white text-center border-r border-blue-800 last:border-0 text-xs sm:text-sm p-2 sm:p-3">{h}</TableHead>
+                  <TableHead key={h} className="font-mono font-bold text-white text-center border-r border-primary-foreground/20 last:border-0 text-xs sm:text-sm p-2 sm:p-3">{h}</TableHead>
                 ))}
               </TableRow>
             </TableHeader>
@@ -487,15 +626,15 @@ export default function SessionReport() {
                   const matchedAs = buildMatchedAs(scan);
                   
                   // Color code scanned spool based on match type
-                  let scannedSpoolClass = "text-red-600 font-semibold";
+                  let scannedSpoolClass = "text-destructive font-semibold";
                   if (matchedAs.includes("MPN 1")) {
-                    scannedSpoolClass = "text-green-600 font-semibold";
+                    scannedSpoolClass = "text-success font-semibold";
                   } else if (matchedAs.includes("MPN 2") || matchedAs.includes("MPN 3")) {
-                    scannedSpoolClass = "text-amber-600 font-semibold";
+                    scannedSpoolClass = "text-[#B8860B] font-semibold";
                   }
 
                   return (
-                    <TableRow key={`${scan.feederNumber}-${idx}`} className={idx % 2 === 1 ? "bg-blue-50 dark:bg-blue-950/20" : ""}>
+                    <TableRow key={`${scan.feederNumber}-${idx}`} className={idx % 2 === 1 ? "bg-accent dark:bg-accent/20" : ""}>
                       <TableCell className="font-mono font-bold text-center text-xs sm:text-sm p-2 sm:p-3">{scan.feederNumber}</TableCell>
                       <TableCell className="font-mono text-center text-xs p-2 sm:p-3">{scan.referenceLocation ?? "\u2014"}</TableCell>
                       <TableCell className="font-mono text-center text-xs sm:text-sm p-2 sm:p-3">{scan.quantity ?? "\u2014"}</TableCell>
@@ -503,11 +642,11 @@ export default function SessionReport() {
                       <TableCell className="font-mono text-center text-xs sm:text-sm p-2 sm:p-3">{scan.value ?? "\u2014"}</TableCell>
                       <TableCell className="font-mono text-center text-xs sm:text-sm p-2 sm:p-3">{scan.packageType ?? "\u2014"}</TableCell>
                       <TableCell className="font-mono text-center text-xs p-2 sm:p-3">{scan.internalPartNumber ?? "\u2014"}</TableCell>
-                      <TableCell className="font-mono text-blue-600 text-xs sm:text-sm p-2 sm:p-3 truncate">{buildMatchedMpn(scan)}</TableCell>
+                      <TableCell className="font-mono text-accent-foreground/80 text-xs sm:text-sm p-2 sm:p-3 truncate">{buildMatchedMpn(scan)}</TableCell>
                       <TableCell className={`font-mono text-center text-xs p-2 sm:p-3 truncate ${scannedSpoolClass}`}>{scan.scannedValue ?? "\u2014"}{matchedAs.includes("MPN 2") || matchedAs.includes("MPN 3") ? " ▲" : ""}</TableCell>
                       <TableCell className="font-mono text-center text-xs p-2 sm:p-3">{matchedAs}</TableCell>
                       <TableCell className="font-mono text-center text-muted-foreground text-xs p-2 sm:p-3">{scan.lotCode ?? "\u2014"}</TableCell>
-                      <TableCell className={`font-mono font-black text-center text-xs sm:text-sm p-2 sm:p-3 ${status === "PASS" ? "text-success" : status === "FAIL" ? "text-destructive" : "text-amber-600"}`}>{status}</TableCell>
+                      <TableCell className={`font-mono font-black text-center text-xs sm:text-sm p-2 sm:p-3 ${status === "PASS" ? "text-success" : status === "FAIL" ? "text-destructive" : "text-[#B8860B]"}`}>{status}</TableCell>
                       <TableCell className="font-mono text-center text-muted-foreground text-xs p-2 sm:p-3">{scan.scannedAt ? format(new Date(scan.scannedAt), "HH:mm:ss") : "\u2014"}</TableCell>
                     </TableRow>
                   );
@@ -601,19 +740,19 @@ export default function SessionReport() {
                   {
                     label: "ALTERNATES USED",
                     value: totalAlternatesUsed,
-                    color: "text-orange-600",
+                    color: "text-[#B8860B]",
                     icon: "⚡",
                   },
                   {
                     label: "COST SAVED",
                     value: `$${totalCostSavings.toFixed(2)}`,
-                    color: "text-green-600",
+                    color: "text-success",
                     icon: "💰",
                   },
                   {
                     label: "LEAD TIME IMPROVED",
                     value: `${totalLeadTimeImproved} days`,
-                    color: "text-blue-600",
+                    color: "text-accent-foreground/80",
                     icon: "⏱️",
                   },
                   {
@@ -638,32 +777,32 @@ export default function SessionReport() {
               </div>
 
               {/* Alternate Usage Details Table */}
-              <div className="bg-card border border-orange-200 dark:border-orange-800 rounded-sm overflow-hidden">
-                <div className="bg-orange-50/70 dark:bg-orange-950/30 p-3 border-b border-orange-200 dark:border-orange-800 font-mono font-bold text-sm flex items-center gap-2">
-                  <span className="text-orange-700 dark:text-orange-400">
+              <div className="bg-card border border-[#FFF4E5] dark:border-[#FFF4E5]/20 rounded-sm overflow-hidden">
+                <div className="bg-[#FFF4E5]/70 dark:bg-[#FFF4E5]/10 p-3 border-b border-[#FFF4E5] dark:border-[#FFF4E5]/20 font-mono font-bold text-sm flex items-center gap-2">
+                  <span className="text-[#B8860B] dark:text-[#F1B25B]">
                     ALTERNATE COMPONENT USAGE ANALYSIS
                   </span>
                 </div>
                 <div className="overflow-x-auto">
                   <Table>
                     <TableHeader>
-                      <TableRow className="bg-orange-50 dark:bg-orange-950/20">
-                        <TableHead className="font-mono text-orange-900 dark:text-orange-300">
+                      <TableRow className="bg-[#FFF4E5]/70 dark:bg-[#FFF4E5]/10">
+                        <TableHead className="font-mono text-[#B8860B] dark:text-[#F1B25B]">
                           FEEDER
                         </TableHead>
-                        <TableHead className="font-mono text-orange-900 dark:text-orange-300">
+                        <TableHead className="font-mono text-[#B8860B] dark:text-[#F1B25B]">
                           PRIMARY
                         </TableHead>
-                        <TableHead className="font-mono text-orange-900 dark:text-orange-300">
+                        <TableHead className="font-mono text-[#B8860B] dark:text-[#F1B25B]">
                           ALTERNATE
                         </TableHead>
-                        <TableHead className="font-mono text-orange-900 dark:text-orange-300">
+                        <TableHead className="font-mono text-[#B8860B] dark:text-[#F1B25B]">
                           USED
                         </TableHead>
-                        <TableHead className="font-mono text-orange-900 dark:text-orange-300">
+                        <TableHead className="font-mono text-[#B8860B] dark:text-[#F1B25B]">
                           COST SAVING
                         </TableHead>
-                        <TableHead className="font-mono text-orange-900 dark:text-orange-300">
+                        <TableHead className="font-mono text-[#B8860B] dark:text-[#F1B25B]">
                           LEAD TIME
                         </TableHead>
                       </TableRow>
@@ -672,9 +811,9 @@ export default function SessionReport() {
                       {alternateUsageData.map((row, idx) => (
                         <TableRow
                           key={idx}
-                          className="border-orange-100 dark:border-orange-900"
+                          className="border-[#FFF4E5] dark:border-[#FFF4E5]/20"
                         >
-                          <TableCell className="font-mono font-bold text-orange-600 dark:text-orange-400">
+                          <TableCell className="font-mono font-bold text-[#B8860B] dark:text-[#F1B25B]">
                             {row.feederNumber}
                           </TableCell>
                           <TableCell className="font-mono text-sm">
@@ -692,12 +831,12 @@ export default function SessionReport() {
                           <TableCell className="font-mono font-bold text-center">
                             {row.usageCount}x
                           </TableCell>
-                          <TableCell className="font-mono text-green-600 dark:text-green-400 font-bold">
+                          <TableCell className="font-mono text-success dark:text-success font-bold">
                             {row.costSavings > 0
                               ? `${(row.costSavings * row.usageCount).toFixed(2)}`
                               : "—"}
                           </TableCell>
-                          <TableCell className="font-mono text-blue-600 dark:text-blue-400 font-bold">
+                          <TableCell className="font-mono text-accent-foreground/80 font-bold">
                             {row.leadTimeImproved > 0
                               ? `−${row.leadTimeImproved}d`
                               : "—"}
@@ -756,10 +895,10 @@ export default function SessionReport() {
 
       {/* Splice Log — only when there are splices to show */}
       {showSplices && (splices ?? []).length > 0 && (
-        <div className="bg-card border border-amber-200 dark:border-amber-800 rounded-sm overflow-hidden">
-          <div className="bg-amber-50/70 dark:bg-amber-950/30 p-3 border-b border-amber-200 dark:border-amber-800 font-mono font-bold text-sm flex items-center gap-2">
-            <Scissors className="w-4 h-4 text-amber-600" />
-            <span className="text-amber-700 dark:text-amber-400">SPLICE LOG — {(splices ?? []).length} splice(s)</span>
+        <div className="bg-card border border-[#FFF4E5] dark:border-[#FFF4E5]/20 rounded-sm overflow-hidden">
+          <div className="bg-[#FFF4E5]/70 dark:bg-[#FFF4E5]/10 p-3 border-b border-[#FFF4E5] dark:border-[#FFF4E5]/20 font-mono font-bold text-sm flex items-center gap-2">
+            <Scissors className="w-4 h-4 text-[#B8860B]" />
+            <span className="text-[#B8860B] dark:text-[#F1B25B]">SPLICE LOG — {(splices ?? []).length} splice(s)</span>
           </div>
           <div className="overflow-x-auto">
             <Table>
@@ -777,15 +916,15 @@ export default function SessionReport() {
               </TableHeader>
               <TableBody>
                 {(splices ?? []).map((sp: any) => (
-                    <TableRow key={sp.id} className="bg-amber-50/30 dark:bg-amber-950/10">
+                    <TableRow key={sp.id} className="bg-[#FFF4E5]/30 dark:bg-[#FFF4E5]/10">
                       <TableCell className="font-mono text-muted-foreground text-sm">{format(new Date(sp.splicedAt), "HH:mm:ss")}</TableCell>
                       <TableCell className="font-mono font-bold">{sp.feederNumber}</TableCell>
                       <TableCell className="font-mono text-muted-foreground text-xs">{sp.oldSpoolBarcode}</TableCell>
                       <TableCell className="font-mono text-muted-foreground text-xs">{sp.newSpoolBarcode}</TableCell>
                       <TableCell className="font-mono text-muted-foreground text-xs">{sp.lotCode || "-"}</TableCell>
                       <TableCell className="font-mono text-muted-foreground text-xs">{sp.matchedAs || "-"}</TableCell>
-                      <TableCell className={`font-mono font-bold text-xs ${sp.status === "verified" ? "text-green-600" : sp.status === "alternate" ? "text-amber-600" : sp.status === "failed" ? "text-red-600" : ""}`}>{sp.status ? sp.status.toUpperCase() : "-"}</TableCell>
-                      <TableCell className="font-mono text-amber-600 font-bold">{sp.durationSeconds != null ? `${sp.durationSeconds}s` : "-"}</TableCell>
+                      <TableCell className={`font-mono font-bold text-xs ${sp.status === "verified" ? "text-success" : sp.status === "alternate" ? "text-[#B8860B]" : sp.status === "failed" ? "text-destructive" : ""}`}>{sp.status ? sp.status.toUpperCase() : "-"}</TableCell>
+                      <TableCell className="font-mono text-[#B8860B] font-bold">{sp.durationSeconds != null ? `${sp.durationSeconds}s` : "-"}</TableCell>
                     </TableRow>
                   ))}
               </TableBody>
@@ -797,10 +936,10 @@ export default function SessionReport() {
       {/* Component Deviations — every non-BOM part used on this changeover, with what was written
           about it. Rendered from the report payload; `remarks` is the operator's, `qaRemarks` QA's. */}
       {showDeviations && ((report as any).deviations ?? []).length > 0 && (
-        <div className="bg-card border border-amber-300 dark:border-amber-800 rounded-sm overflow-hidden">
-          <div className="bg-amber-50/70 dark:bg-amber-950/30 p-3 border-b border-amber-200 dark:border-amber-800 font-mono font-bold text-sm flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 text-amber-600" />
-            <span className="text-amber-700 dark:text-amber-400">
+        <div className="bg-card border border-[#B8860B]/50 dark:border-[#FFF4E5]/20 rounded-sm overflow-hidden">
+          <div className="bg-[#FFF4E5]/70 dark:bg-[#FFF4E5]/10 p-3 border-b border-[#FFF4E5] dark:border-[#FFF4E5]/20 font-mono font-bold text-sm flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-[#B8860B]" />
+            <span className="text-[#B8860B] dark:text-[#F1B25B]">
               COMPONENT DEVIATIONS — {((report as any).deviations ?? []).length} substituted part(s)
             </span>
           </div>
@@ -821,10 +960,10 @@ export default function SessionReport() {
               </TableHeader>
               <TableBody>
                 {((report as any).deviations ?? []).map((d: any, idx: number) => (
-                  <TableRow key={d.id ?? idx} className="bg-amber-50/30 dark:bg-amber-950/10">
+                  <TableRow key={d.id ?? idx} className="bg-[#FFF4E5]/30 dark:bg-[#FFF4E5]/10">
                     <TableCell className="font-mono font-bold">{d.feederNumber}</TableCell>
                     <TableCell className="font-mono text-muted-foreground text-xs">{d.standardComponent || "—"}</TableCell>
-                    <TableCell className="font-mono font-bold text-amber-700 dark:text-amber-400 text-xs">{d.deviationComponent}</TableCell>
+                    <TableCell className="font-mono font-bold text-[#B8860B] dark:text-[#F1B25B] text-xs">{d.deviationComponent}</TableCell>
                     <TableCell className="font-mono text-xs">{d.reason || "—"}</TableCell>
                     <TableCell className="font-mono text-xs whitespace-pre-wrap">
                       {d.remarks || "—"}
@@ -835,7 +974,7 @@ export default function SessionReport() {
                     <TableCell className="font-mono text-muted-foreground text-xs">{d.referenceNumber || "—"}</TableCell>
                     <TableCell className="font-mono text-muted-foreground text-xs">{d.raisedByName || "—"}</TableCell>
                     <TableCell className={`font-mono font-bold text-xs ${
-                      d.qaStatus === "approved" ? "text-green-600" : d.qaStatus === "rejected" ? "text-red-600" : "text-amber-600"
+                      d.qaStatus === "approved" ? "text-success" : d.qaStatus === "rejected" ? "text-destructive" : "text-[#B8860B]"
                     }`}>{(d.qaStatus || "").toUpperCase()}</TableCell>
                     <TableCell className="font-mono text-muted-foreground text-xs whitespace-pre-wrap">{d.qaDetail || "—"}</TableCell>
                   </TableRow>

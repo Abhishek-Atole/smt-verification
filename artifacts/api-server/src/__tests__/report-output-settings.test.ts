@@ -5,17 +5,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
-// Module 15b — the two report-output endpoints, through the real Express
+// Module 15b — the report-output settings endpoint, through the real Express
 // pipeline (CSRF header, device guard, auth) with a mocked DB.
 //
-// What matters here is the split between them:
-//   • /api/admin/report-output-settings — admin cookie, reads AND writes
-//     everything including archiveRoot (a server filesystem path).
-//   • /api/report-output-settings — any authenticated role, policy only.
-//     It must NOT leak archiveRoot to the shop floor.
-// Plus the archiveRoot validator: absolute-only, because a relative root
-// resolves against the API's cwd, which differs between systemd and a dev
-// shell — the same setting would mean two different folders.
+// Admin cookie only: reads AND writes everything including archiveRoot (a
+// server filesystem path). Plus the archiveRoot validator: absolute-only,
+// because a relative root resolves against the API's cwd, which differs
+// between systemd and a dev shell — the same setting would mean two different
+// folders.
 
 process.env.DATABASE_URL = process.env.DATABASE_URL ?? "postgresql://test:test@localhost:5432/test";
 process.env.JWT_SECRET = "api-server-report-output-test-secret-0123456789";
@@ -66,9 +63,6 @@ function userCookie(role = "operator"): string {
 function row(over: Record<string, unknown> = {}) {
   return {
     id: true,
-    clientFolderEnabled: false,
-    folderLabel: null,
-    organizeSubfolders: true,
     archiveEnabled: false,
     archiveRoot: null,
     updatedBy: null,
@@ -77,10 +71,13 @@ function row(over: Record<string, unknown> = {}) {
   };
 }
 
-/** Both GETs read db.select().from().where(). */
+/** Both GETs read db.select().from(); the latest-backup lookup adds orderBy. */
 function stubSettingsRow(r: unknown | null) {
   mocks.select.mockImplementation(() => ({
-    from: () => ({ where: () => Promise.resolve(r === null ? [] : [r]) }),
+    from: () => ({
+      where: () => Promise.resolve(r === null ? [] : [r]),
+      orderBy: () => ({ limit: () => Promise.resolve([]) }),
+    }),
   }));
 }
 
@@ -152,20 +149,19 @@ describe("GET /api/admin/report-output-settings", () => {
 });
 
 describe("PATCH /api/admin/report-output-settings", () => {
-  test("saves the policy fields, stamps updatedBy, and audits the change", async () => {
-    stubUpsert(row({ clientFolderEnabled: true, organizeSubfolders: false }));
+  test("saves the archive fields, stamps updatedBy, and audits the change", async () => {
+    stubUpsert(row({ archiveEnabled: true, archiveRoot: "/var/lib/reports" }));
 
     const res = await request(app)
       .patch("/api/admin/report-output-settings")
       .set("Cookie", adminCookie())
       .set("X-Requested-With", csrf)
-      .send({ clientFolderEnabled: true, organizeSubfolders: false });
+      .send({ archiveEnabled: true });
 
     expect(res.status).toBe(200);
-    expect(res.body.settings.clientFolderEnabled).toBe(true);
+    expect(res.body.settings.archiveEnabled).toBe(true);
     const set = mocks.conflictSet as Record<string, unknown>;
-    expect(set.clientFolderEnabled).toBe(true);
-    expect(set.organizeSubfolders).toBe(false);
+    expect(set.archiveEnabled).toBe(true);
     expect(set.updatedBy).toBeTruthy();
     expect(mocks.auditLog).toHaveBeenCalledWith(
       expect.objectContaining({ event: "REPORT_OUTPUT_SETTINGS_UPDATED" }),
@@ -237,17 +233,6 @@ describe("PATCH /api/admin/report-output-settings", () => {
     expect((mocks.conflictSet as Record<string, unknown>).archiveRoot).toBeNull();
   });
 
-  test("rejects a folderLabel over 200 chars", async () => {
-    const res = await request(app)
-      .patch("/api/admin/report-output-settings")
-      .set("Cookie", adminCookie())
-      .set("X-Requested-With", csrf)
-      .send({ folderLabel: "x".repeat(201) });
-
-    expect(res.status).toBe(400);
-    expect(res.body.error).toBe("invalid_folder_label");
-  });
-
   test("a body with no recognised field is a 400, not a silent no-op upsert", async () => {
     const res = await request(app)
       .patch("/api/admin/report-output-settings")
@@ -263,52 +248,10 @@ describe("PATCH /api/admin/report-output-settings", () => {
     const res = await request(app)
       .patch("/api/admin/report-output-settings")
       .set("Cookie", adminCookie())
-      .send({ clientFolderEnabled: true });
+      .send({ archiveEnabled: true });
 
     expect(res.status).toBe(403);
     expect(mocks.insert).not.toHaveBeenCalled();
   });
 });
 
-describe("GET /api/report-output-settings (any authenticated role)", () => {
-  test("returns the policy an operator needs and nothing else — no archiveRoot", async () => {
-    stubSettingsRow(row({
-      clientFolderEnabled: true, folderLabel: "D:\\SMT Reports",
-      organizeSubfolders: true, archiveEnabled: true, archiveRoot: "/var/lib/secret-path",
-    }));
-
-    const res = await request(app)
-      .get("/api/report-output-settings")
-      .set("Cookie", userCookie("operator"))
-      .set("X-Requested-With", csrf);
-
-    expect(res.status).toBe(200);
-    expect(res.body.settings).toEqual({
-      clientFolderEnabled: true,
-      folderLabel: "D:\\SMT Reports",
-      organizeSubfolders: true,
-    });
-    expect(JSON.stringify(res.body)).not.toContain("secret-path");
-  });
-
-  test("no cookie → 401 (the policy is not public)", async () => {
-    const res = await request(app)
-      .get("/api/report-output-settings")
-      .set("X-Requested-With", csrf);
-    expect(res.status).toBe(401);
-  });
-
-  test("a DB failure degrades to folder-off instead of failing the request", async () => {
-    mocks.select.mockImplementation(() => ({
-      from: () => ({ where: () => Promise.reject(new Error("relation does not exist")) }),
-    }));
-
-    const res = await request(app)
-      .get("/api/report-output-settings")
-      .set("Cookie", userCookie("operator"))
-      .set("X-Requested-With", csrf);
-
-    expect(res.status).toBe(200);
-    expect(res.body.settings.clientFolderEnabled).toBe(false);
-  });
-});

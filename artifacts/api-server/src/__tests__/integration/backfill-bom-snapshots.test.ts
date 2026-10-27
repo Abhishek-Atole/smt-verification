@@ -39,6 +39,7 @@ let bomId = 0;
 const seededSessionIds: number[] = [];
 let completedId = 0;
 let cancelledId = 0;
+let incompleteId = 0;
 const runningIds: Record<string, number> = {};
 
 describe.runIf(runIntegration)("backfill:bom-snapshots — terminal statuses only", () => {
@@ -98,6 +99,7 @@ describe.runIf(runIntegration)("backfill:bom-snapshots — terminal statuses onl
       seededSessionIds.push(inserted.id);
       if (row.status === "completed") completedId = inserted.id;
       else if (row.status === "cancelled") cancelledId = inserted.id;
+      else if (row.status === "incomplete") incompleteId = inserted.id;
       else runningIds[row.status] = inserted.id;
     }
   });
@@ -129,6 +131,8 @@ describe.runIf(runIntegration)("backfill:bom-snapshots — terminal statuses onl
     // Finished, so frozen with the BOM as it stands now.
     expect(byId.get(completedId)?.bomSnapshot).toHaveLength(3);
     expect(byId.get(cancelledId)?.bomSnapshot).toHaveLength(3);
+    // An abandoned load is an end state too — its report must keep the BOM it was abandoned against.
+    expect(byId.get(incompleteId)?.bomSnapshot).toHaveLength(3);
 
     // Still running (or not yet an end state): must carry NO snapshot, so the session keeps reading
     // the live BOM and a mid-changeover correction still takes effect.
@@ -144,8 +148,8 @@ describe.runIf(runIntegration)("backfill:bom-snapshots — terminal statuses onl
       { cwd: API_SERVER_ROOT, env: { ...process.env, DATABASE_URL: testDatabaseUrl } }
     );
 
-    // The two finished sessions are already snapshotted; the four running ones are excluded by
-    // status. So this BOM contributes nothing on a second pass.
+    // The three finished sessions are already snapshotted; the three running ones are excluded
+    // by status. So this BOM contributes nothing on a second pass.
     expect(stdout).not.toContain(`bom ${bomId}:`);
   }, 180_000);
 });

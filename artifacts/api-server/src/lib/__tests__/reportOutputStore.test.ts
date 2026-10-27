@@ -37,9 +37,6 @@ const { getEffectiveArchiveRoot, getReportOutputSettings, invalidateReportOutput
 function row(over: Partial<Record<string, unknown>> = {}) {
   return {
     id: true,
-    clientFolderEnabled: false,
-    folderLabel: null,
-    organizeSubfolders: true,
     archiveEnabled: false,
     archiveRoot: null,
     updatedBy: null,
@@ -101,8 +98,9 @@ describe("getReportOutputSettings", () => {
   test("a failed lookup warns and degrades to defaults rather than throwing", async () => {
     mocks.selectError = new Error("relation does not exist");
     const settings = await getReportOutputSettings();
-    expect(settings.clientFolderEnabled).toBe(false);
-    expect(settings.archiveEnabled).toBe(false);
+    // The switch defaults ON, but with no root configured the writer is a no-op.
+    expect(settings.archiveEnabled).toBe(true);
+    expect(settings.archiveRoot).toBeNull();
     expect(mocks.warn).toHaveBeenCalled();
   });
 
@@ -110,19 +108,19 @@ describe("getReportOutputSettings", () => {
     mocks.selectError = new Error("blip");
     await getReportOutputSettings();
     mocks.selectError = null;
-    mocks.selectResult = [row({ clientFolderEnabled: true })];
-    expect((await getReportOutputSettings()).clientFolderEnabled).toBe(true);
+    mocks.selectResult = [row({ archiveEnabled: true, archiveRoot: "/db/root" })];
+    expect((await getReportOutputSettings()).archiveRoot).toBe("/db/root");
   });
 
   test("a successful read is cached until invalidated", async () => {
-    mocks.selectResult = [row({ clientFolderEnabled: true })];
-    expect((await getReportOutputSettings()).clientFolderEnabled).toBe(true);
+    mocks.selectResult = [row({ archiveEnabled: true, archiveRoot: "/db/root" })];
+    expect((await getReportOutputSettings()).archiveRoot).toBe("/db/root");
 
     // Row changes underneath us; the cache should still answer.
-    mocks.selectResult = [row({ clientFolderEnabled: false })];
-    expect((await getReportOutputSettings()).clientFolderEnabled).toBe(true);
+    mocks.selectResult = [row({ archiveEnabled: true, archiveRoot: "/new/root" })];
+    expect((await getReportOutputSettings()).archiveRoot).toBe("/db/root");
 
     invalidateReportOutputSettingsCache();
-    expect((await getReportOutputSettings()).clientFolderEnabled).toBe(false);
+    expect((await getReportOutputSettings()).archiveRoot).toBe("/new/root");
   });
 });

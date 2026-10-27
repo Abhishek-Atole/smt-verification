@@ -107,7 +107,7 @@ describe.runIf(runIntegration)("auto-submitted changeovers are marked, and visib
   }
 
   /**
-   * An `active` session, backdated past the 6h idle window so the job will select it.
+   * An `active` session, backdated past the 4h idle window so the job will select it.
    * `scannedCount` of its feeders have a scan — the rest are the "missing" ones.
    */
   async function staleSession(bomId: number, scannedCount: number): Promise<number> {
@@ -122,8 +122,9 @@ describe.runIf(runIntegration)("auto-submitted changeovers are marked, and visib
         operatorName: "AS Op",
         shiftName: "A",
         shiftDate: "2026-10-12",
-        // Well past AUTO_SUBMIT_IDLE_MS (6h), in the database's own clock domain.
-        startTime: sql`now() - interval '8 hours'` as never,
+        // Well past AUTO_SUBMIT_IDLE_MS (4h), in the clock domain the API writes (UTC wall
+        // clock) — the job's cutoff is `(now() AT TIME ZONE 'UTC')`.
+        startTime: sql`(now() AT TIME ZONE 'UTC') - interval '8 hours'` as never,
       })
       .returning({ id: sessionsTable.id });
 
@@ -133,10 +134,10 @@ describe.runIf(runIntegration)("auto-submitted changeovers are marked, and visib
       await db.insert(scanRecordsTable).values({
         sessionId: session.id,
         feederNumber: `AS-${i}`,
-        status: "verified",
+        status: "ok",
         // Backdated alongside start_time: the job takes GREATEST(start_time, max(scanned_at)), so a
         // scan stamped "now" would make the session look busy and it would never be selected.
-        scannedAt: sql`now() - interval '8 hours'` as never,
+        scannedAt: sql`(now() AT TIME ZONE 'UTC') - interval '8 hours'` as never,
       } as never);
     }
 
@@ -158,6 +159,131 @@ describe.runIf(runIntegration)("auto-submitted changeovers are marked, and visib
     expect(row.status).toBe("pending_qa");
     expect(row.autoSubmittedAt).not.toBeNull();
     expect(row.autoSubmittedMissingCount).toBe(2);
+  });
+
+  test("31 minutes of inactivity is not four hours — the UTC/local cutoff regression", async () => {
+    const bomId = await newBom(1);
+    const [session] = await db
+      .insert(sessionsTable)
+      .values({
+        bomId,
+        status: "active",
+        companyName: "AutoSubmit Co",
+        panelName: "AS-31MIN",
+        supervisorName: "AS Sup",
+        operatorName: "AS Op",
+        shiftName: "A",
+        shiftDate: "2026-10-12",
+        // Stored the way the API stores it: UTC wall clock. Under the old local-domain cutoff
+        // (with the window then 6h) this landed just past the window after ~31 real minutes.
+        startTime: sql`(now() AT TIME ZONE 'UTC') - interval '31 minutes'` as never,
+      })
+      .returning({ id: sessionsTable.id });
+    sessionIds.push(session.id);
+
+    await autoSubmitStaleSessions();
+
+    expect((await sessionRow(session.id)).status).toBe("active");
+  });
+
+  test("zero verified feeders is closed as incomplete, not sent to QA", async () => {
+    const bomId = await newBom(2);
+    const sessionId = await staleSession(bomId, 0); // 0 of 2 verified
+
+    await autoSubmitStaleSessions();
+
+    const row = await sessionRow(sessionId);
+    expect(row.status).toBe("incomplete");
+    expect(row.endTime).not.toBeNull();
+    expect(row.autoSubmittedAt).not.toBeNull();
+    expect(row.autoSubmittedMissingCount).toBe(2);
+    // The BOM is frozen at close, so the report keeps naming the feeders that were missing.
+    expect(row.bomSnapshot).toHaveLength(2);
+
+    const board = await request(app)
+      .get("/api/verification/qa-queue")
+      .set("Cookie", qaCookie)
+      .set("X-Requested-With", "XMLHttpRequest");
+    expect(board.status).toBe(200);
+    expect(board.body.data.some((r: any) => Number(r.id) === sessionId)).toBe(false);
+  });
+
+  test("a legacy pending_qa session can be marked incomplete, and the end time is the submit time", async () => {
+    const bomId = await newBom(2);
+    const sessionId = await staleSession(bomId, 1); // 1 of 2 -> forced pending_qa
+    await autoSubmitStaleSessions();
+
+    const pending = await sessionRow(sessionId);
+    expect(pending.status).toBe("pending_qa");
+    expect(pending.autoSubmittedAt).not.toBeNull();
+
+    const res = await request(app)
+      .post(`/api/verification/sessions/${sessionId}/mark-incomplete`)
+      .set("Cookie", qaCookie)
+      .set("X-Requested-With", "XMLHttpRequest");
+    expect(res.status).toBe(200);
+
+    const closed = await sessionRow(sessionId);
+    expect(closed.status).toBe("incomplete");
+    // The row is a historical record: QA closing it today must not pretend the load ran today.
+    expect(new Date(closed.endTime as Date).getTime()).toBe(
+      new Date(pending.autoSubmittedAt as Date).getTime(),
+    );
+    expect(closed.bomSnapshot).toHaveLength(2);
+
+    // A second call is refused: incomplete is terminal, not a status QA can toggle.
+    const again = await request(app)
+      .post(`/api/verification/sessions/${sessionId}/mark-incomplete`)
+      .set("Cookie", qaCookie)
+      .set("X-Requested-With", "XMLHttpRequest");
+    expect(again.status).toBe(409);
+  });
+
+  test("with the loading gate OFF, partial goes to QA and fully verified auto-confirms", async () => {
+    const { getQaRequired, setQaRequired } = await import("../../routes/verification-settings");
+    const before = await getQaRequired("loadingQaRequired");
+    await setQaRequired("loadingQaRequired", false, "auto-submit-marking test");
+
+    try {
+      const partialBomId = await newBom(2);
+      const partialId = await staleSession(partialBomId, 1); // 1 of 2 -> partial
+      const fullBomId = await newBom(2);
+      const fullId = await staleSession(fullBomId, 2); // 2 of 2 -> complete
+
+      await autoSubmitStaleSessions();
+
+      const partial = await sessionRow(partialId);
+      expect(partial.status).toBe("pending_qa");
+      expect(partial.loadingQaRequired).toBe(true);
+      expect(partial.autoSubmittedMissingCount).toBe(1);
+
+      const full = await sessionRow(fullId);
+      expect(full.status).toBe("qa_confirmed");
+      expect(full.loadingQaMode).toBe("auto");
+      expect(full.autoSubmittedMissingCount).toBe(0);
+    } finally {
+      // The gate is global config and other suites read it; put it back exactly as found.
+      await setQaRequired("loadingQaRequired", before, "auto-submit-marking test");
+    }
+  });
+
+  test("a rejected feeder does not count as verified", async () => {
+    const bomId = await newBom(1);
+    const sessionId = await staleSession(bomId, 0);
+    // A scan exists, but it failed validation. The old countMissingFeeders counted ANY scan, so
+    // this session looked complete and skipped the incomplete branch.
+    await db.insert(scanRecordsTable).values({
+      sessionId,
+      feederNumber: "AS-1",
+      status: "reject",
+      scannedAt: sql`(now() AT TIME ZONE 'UTC') - interval '8 hours'` as never,
+    } as never);
+
+    await autoSubmitStaleSessions();
+
+    const row = await sessionRow(sessionId);
+    expect(row.status).toBe("incomplete");
+    expect(row.autoSubmittedMissingCount).toBe(1);
   });
 
   test("it appears flagged on the QA board, and the board can filter to it", async () => {
@@ -473,7 +599,7 @@ describe.runIf(runIntegration)("auto-submitted changeovers are marked, and visib
       await db.insert(scanRecordsTable).values({
         sessionId: sessionId,
         feederNumber: feeder,
-        status: "verified",
+        status: "ok",
       } as never);
     }
 

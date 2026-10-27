@@ -240,6 +240,13 @@ describe("backup storage + file download endpoints", () => {
     expect(res.status).toBe(404);
   });
 
+  test("file download 404 for a malformed id without querying", async () => {
+    const res = await authed("get", "/api/admin/backups/not-a-uuid/file");
+    expect(res.status).toBe(404);
+    expect(res.body.error).toBe("backup_file_not_found");
+    expect(mocks.queue.length).toBe(0);
+  });
+
   test("file download 404 while the run is not a completed success", async () => {
     mocks.queue.push([{ status: "running", filePath: null }]);
     const res = await authed("get", `/api/admin/backups/${randomUUID()}/file`);
@@ -251,13 +258,26 @@ describe("estimateNextBackupAt", () => {
   test("returns tomorrow when today's scheduled hour has already passed", async () => {
     const { estimateNextBackupAt } = await import("../services/backup-service");
     const from = new Date(2026, 8, 9, 10, 0, 0).getTime(); // 10:00 local
-    expect(estimateNextBackupAt(2, from).getDate()).toBe(10);
+    expect(estimateNextBackupAt(2, 0, from).getDate()).toBe(10);
   });
 
   test("returns today when the scheduled hour is still ahead", async () => {
     const { estimateNextBackupAt } = await import("../services/backup-service");
     const from = new Date(2026, 8, 9, 1, 59, 0).getTime(); // just before 02:00
-    expect(estimateNextBackupAt(2, from).getDate()).toBe(9);
-    expect(estimateNextBackupAt(2, from).getHours()).toBe(2);
+    expect(estimateNextBackupAt(2, 0, from).getDate()).toBe(9);
+    expect(estimateNextBackupAt(2, 0, from).getHours()).toBe(2);
+  });
+
+  test("honours the minute and falls back on malformed schedules", async () => {
+    const { estimateNextBackupAt, parseBackupSchedule } = await import("../services/backup-service");
+    expect(parseBackupSchedule("02:30")).toEqual({ hour: 2, minute: 30 });
+    expect(parseBackupSchedule("2:05")).toEqual({ hour: 2, minute: 5 });
+    expect(parseBackupSchedule("24:00")).toEqual({ hour: 2, minute: 0 });
+    expect(parseBackupSchedule("not-a-time")).toEqual({ hour: 2, minute: 0 });
+
+    const from = new Date(2026, 8, 9, 2, 29, 0).getTime();
+    expect(estimateNextBackupAt(2, 30, from).getHours()).toBe(2);
+    expect(estimateNextBackupAt(2, 30, from).getMinutes()).toBe(30);
+    expect(estimateNextBackupAt(2, 30, from).getDate()).toBe(9);
   });
 });

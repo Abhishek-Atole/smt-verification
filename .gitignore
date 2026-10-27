@@ -235,6 +235,8 @@ release/
 /report-archive/
 # …and the dev DB's configured archive root, which lives inside the artifact.
 /artifacts/api-server/report-archive/
+# Export source files (the archived copy under report-archive/ is the record).
+/artifacts/api-server/exports/
 
 # Stale compiled twins accidentally committed under the TS source tree
 artifacts/api-server/src/**/*.js

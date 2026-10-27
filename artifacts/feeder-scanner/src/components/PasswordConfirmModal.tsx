@@ -62,7 +62,9 @@ export function PasswordConfirmModal({
       const res = await fetch("/api/auth/verify-password", {
         method: "POST",
         credentials: "include",
-        headers: { "Content-Type": "application/json" },
+        // The server's CSRF gate applies to every non-GET /api route, including
+        // verify-password. Without this header every step-up prompt 403s.
+        headers: { "Content-Type": "application/json", "X-Requested-With": "XMLHttpRequest" },
         body: JSON.stringify({ password }),
       });
       if (res.ok) {
@@ -92,7 +94,7 @@ export function PasswordConfirmModal({
             handleConfirm();
           }}
         >
-          <label className="text-sm font-medium text-gray-700">Confirm your password</label>
+          <label className="text-sm font-medium text-foreground">Confirm your password</label>
           <Input
             type="password"
             autoFocus

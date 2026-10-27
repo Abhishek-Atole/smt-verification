@@ -269,14 +269,14 @@ export function BomReimportDialog({
 
           <div className="space-y-5">
             <div
-              className="cursor-pointer rounded-lg border-2 border-dashed border-gray-300 p-6 text-center transition hover:border-navy hover:bg-blue-50"
+              className="cursor-pointer rounded-lg border-2 border-dashed border-border p-6 text-center transition hover:border-primary hover:bg-accent"
               onClick={() => fileInputRef.current?.click()}
             >
-              <Upload className="mx-auto mb-2 h-8 w-8 text-gray-400" />
-              <div className="font-semibold text-gray-700">
+              <Upload className="mx-auto mb-2 h-8 w-8 text-muted-foreground" />
+              <div className="font-semibold text-foreground">
                 {fileName || "Click to select the updated BOM file"}
               </div>
-              <div className="text-sm text-gray-600">.xlsx or .csv</div>
+              <div className="text-sm text-muted-foreground">.xlsx or .csv</div>
               <input
                 ref={fileInputRef}
                 type="file"
@@ -286,26 +286,26 @@ export function BomReimportDialog({
               />
             </div>
 
-            {isReading && <div className="text-sm text-gray-600">Reading the file…</div>}
+            {isReading && <div className="text-sm text-muted-foreground">Reading the file…</div>}
 
             {blockedReason && (
-              <div className="flex gap-2 rounded-lg border border-red-200 bg-red-50 p-4">
-                <AlertCircle className="mt-0.5 h-5 w-5 flex-shrink-0 text-red-600" />
+              <div className="flex gap-2 rounded-lg border border-[#FEE4E2] dark:border-[#FEE4E2]/20 bg-[#FEE4E2] dark:bg-[#FEE4E2]/10 p-4">
+                <AlertCircle className="mt-0.5 h-5 w-5 flex-shrink-0 text-destructive" />
                 <div>
-                  <div className="font-semibold text-red-900">This BOM is in use — cannot re-import</div>
-                  <div className="text-sm text-red-800">{blockedReason}</div>
-                  <div className="text-sm text-red-800">Nothing has been changed.</div>
+                  <div className="font-semibold text-[#B42318] dark:text-[#F7716B]">This BOM is in use — cannot re-import</div>
+                  <div className="text-sm text-[#B42318] dark:text-[#F7716B]">{blockedReason}</div>
+                  <div className="text-sm text-[#B42318] dark:text-[#F7716B]">Nothing has been changed.</div>
                 </div>
               </div>
             )}
 
             {parseError && (
-              <div className="flex gap-2 rounded-lg border border-red-200 bg-red-50 p-4">
-                <AlertCircle className="mt-0.5 h-5 w-5 flex-shrink-0 text-red-600" />
+              <div className="flex gap-2 rounded-lg border border-[#FEE4E2] dark:border-[#FEE4E2]/20 bg-[#FEE4E2] dark:bg-[#FEE4E2]/10 p-4">
+                <AlertCircle className="mt-0.5 h-5 w-5 flex-shrink-0 text-destructive" />
                 <div>
-                  <div className="font-semibold text-red-900">That file cannot be used</div>
-                  <div className="text-sm text-red-800">{parseError}</div>
-                  <div className="text-sm text-red-800">Nothing has been changed.</div>
+                  <div className="font-semibold text-[#B42318] dark:text-[#F7716B]">That file cannot be used</div>
+                  <div className="text-sm text-[#B42318] dark:text-[#F7716B]">{parseError}</div>
+                  <div className="text-sm text-[#B42318] dark:text-[#F7716B]">Nothing has been changed.</div>
                 </div>
               </div>
             )}
@@ -319,14 +319,14 @@ export function BomReimportDialog({
                     { label: "Added", value: preview.added.length },
                     { label: "Removed", value: preview.removed.length },
                   ].map((stat) => (
-                    <div key={stat.label} className="rounded-lg border border-gray-200 p-3 text-center">
-                      <div className="text-2xl font-bold text-navy">{stat.value}</div>
-                      <div className="text-xs uppercase tracking-wide text-gray-600">{stat.label}</div>
+                    <div key={stat.label} className="rounded-lg border border-border p-3 text-center">
+                      <div className="text-2xl font-bold text-primary">{stat.value}</div>
+                      <div className="text-xs uppercase tracking-wide text-muted-foreground">{stat.label}</div>
                     </div>
                   ))}
                 </div>
 
-                <div className="text-sm text-gray-700">
+                <div className="text-sm text-foreground">
                   {preview.unchanged} unchanged · {preview.changed.length} changed · revision{" "}
                   {preview.currentRevision} → <span className="font-semibold">{preview.nextRevision}</span>
                 </div>
@@ -334,9 +334,9 @@ export function BomReimportDialog({
                 {warnings.length > 0 && (
                   <div className="space-y-2">
                     {warnings.map((warning) => (
-                      <div key={warning} className="flex gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3">
-                        <AlertCircle className="mt-0.5 h-4 w-4 flex-shrink-0 text-amber-600" />
-                        <div className="text-sm text-amber-900">{warning}</div>
+                      <div key={warning} className="flex gap-2 rounded-lg border border-[#FFF4E5] dark:border-[#FFF4E5]/20 bg-[#FFF4E5] dark:bg-[#FFF4E5]/10 p-3">
+                        <AlertCircle className="mt-0.5 h-4 w-4 flex-shrink-0 text-[#B8860B] dark:text-[#F1B25B]" />
+                        <div className="text-sm text-[#B8860B] dark:text-[#F1B25B]">{warning}</div>
                       </div>
                     ))}
                   </div>
@@ -344,24 +344,24 @@ export function BomReimportDialog({
 
                 {preview.changed.length > 0 && (
                   <div>
-                    <div className="mb-2 font-semibold text-gray-700">Changed rows</div>
-                    <div className="max-h-72 space-y-2 overflow-y-auto rounded-lg border border-gray-200 p-2">
+                    <div className="mb-2 font-semibold text-foreground">Changed rows</div>
+                    <div className="max-h-72 space-y-2 overflow-y-auto rounded-lg border border-border p-2">
                       {preview.changed.map((row) => (
-                        <div key={row.key} className="rounded-md bg-gray-50 p-3">
-                          <div className="mb-1 font-mono text-xs font-semibold text-gray-800">
+                        <div key={row.key} className="rounded-md bg-muted/50 p-3">
+                          <div className="mb-1 font-mono text-xs font-semibold text-foreground">
                             {row.feederNumber || row.srNo || row.key}
                           </div>
                           <table className="w-full text-xs">
                             <tbody>
                               {row.fields.map((change) => (
                                 <tr key={change.field}>
-                                  <td className="w-28 py-0.5 pr-2 align-top font-medium text-gray-600">
+                                  <td className="w-28 py-0.5 pr-2 align-top font-medium text-muted-foreground">
                                     {fieldLabel(change.field)}
                                   </td>
-                                  <td className="py-0.5 pr-2 align-top text-red-700 line-through">
+                                  <td className="py-0.5 pr-2 align-top text-destructive line-through">
                                     {change.from || "—"}
                                   </td>
-                                  <td className="py-0.5 align-top font-semibold text-green-700">
+                                  <td className="py-0.5 align-top font-semibold text-success">
                                     {change.to || "—"}
                                   </td>
                                 </tr>
@@ -376,8 +376,8 @@ export function BomReimportDialog({
 
                 {preview.added.length > 0 && (
                   <div>
-                    <div className="mb-1 font-semibold text-gray-700">Added</div>
-                    <div className="font-mono text-xs text-green-800">
+                    <div className="mb-1 font-semibold text-foreground">Added</div>
+                    <div className="font-mono text-xs text-success">
                       {preview.added.map((row) => row.feederNumber).filter(Boolean).join(", ")}
                     </div>
                   </div>
@@ -385,27 +385,27 @@ export function BomReimportDialog({
 
                 {preview.removed.length > 0 && (
                   <div>
-                    <div className="mb-1 font-semibold text-gray-700">Removed</div>
-                    <div className="font-mono text-xs text-red-800">
+                    <div className="mb-1 font-semibold text-foreground">Removed</div>
+                    <div className="font-mono text-xs text-[#B42318] dark:text-[#F7716B]">
                       {preview.removed.map((row) => row.feederNumber).filter(Boolean).join(", ")}
                     </div>
                   </div>
                 )}
 
-                <div className="flex gap-2 rounded-lg border border-red-200 bg-red-50 p-3">
-                  <AlertCircle className="mt-0.5 h-4 w-4 flex-shrink-0 text-red-600" />
-                  <div className="text-sm text-red-900">{preview.irreversibleNote}</div>
+                <div className="flex gap-2 rounded-lg border border-[#FEE4E2] dark:border-[#FEE4E2]/20 bg-[#FEE4E2] dark:bg-[#FEE4E2]/10 p-3">
+                  <AlertCircle className="mt-0.5 h-4 w-4 flex-shrink-0 text-destructive" />
+                  <div className="text-sm text-[#B42318] dark:text-[#F7716B]">{preview.irreversibleNote}</div>
                 </div>
               </>
             )}
 
             {commitError && (
-              <div className="flex gap-2 rounded-lg border border-red-200 bg-red-50 p-4">
-                <AlertCircle className="mt-0.5 h-5 w-5 flex-shrink-0 text-red-600" />
+              <div className="flex gap-2 rounded-lg border border-[#FEE4E2] dark:border-[#FEE4E2]/20 bg-[#FEE4E2] dark:bg-[#FEE4E2]/10 p-4">
+                <AlertCircle className="mt-0.5 h-5 w-5 flex-shrink-0 text-destructive" />
                 <div>
-                  <div className="font-semibold text-red-900">The replace did not go through</div>
-                  <div className="text-sm text-red-800">{commitError}</div>
-                  <div className="text-sm text-red-800">
+                  <div className="font-semibold text-[#B42318] dark:text-[#F7716B]">The replace did not go through</div>
+                  <div className="text-sm text-[#B42318] dark:text-[#F7716B]">{commitError}</div>
+                  <div className="text-sm text-[#B42318] dark:text-[#F7716B]">
                     This BOM is unchanged. Fix the file and try again.
                   </div>
                 </div>
@@ -417,7 +417,7 @@ export function BomReimportDialog({
                 Cancel
               </Button>
               <Button
-                className="bg-navy text-white hover:bg-sky-800"
+                className="bg-primary text-white hover:bg-sky-800"
                 disabled={!preview}
                 onClick={() => setConfirmOpen(true)}
               >

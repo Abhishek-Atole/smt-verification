@@ -78,13 +78,13 @@ export default function MyStats() {
       label: "First-Pass Rate",
       value: stats?.firstPassRate ?? 0,
       unit: "%",
-      tone: (stats?.firstPassRate ?? 100) >= 90 ? "text-green-600 dark:text-green-400" : "text-amber-600 dark:text-amber-400",
+      tone: (stats?.firstPassRate ?? 100) >= 90 ? "text-success" : "text-[#B8860B] dark:text-[#F1B25B]",
     },
     {
       label: "Scan Accuracy",
       value: stats?.accuracyRate ?? 0,
       unit: "%",
-      tone: (stats?.accuracyRate ?? 100) >= ACCURACY_TARGET ? "text-green-600 dark:text-green-400" : "text-amber-600 dark:text-amber-400",
+      tone: (stats?.accuracyRate ?? 100) >= ACCURACY_TARGET ? "text-success" : "text-[#B8860B] dark:text-[#F1B25B]",
     },
   ];
 
@@ -191,10 +191,10 @@ export default function MyStats() {
           </div>
 
           {(stats?.firstPassRate ?? 100) < 80 && (stats?.total ?? 0) > 0 && (
-            <div className="rounded-xl p-4 flex items-start gap-3 bg-amber-500/10 border border-amber-500/30">
-              <TrendingUp size={18} className="text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+            <div className="rounded-xl p-4 flex items-start gap-3 bg-[#FFF4E5] dark:bg-[#FFF4E5]/10 border border-[#B8860B]/50/30">
+              <TrendingUp size={18} className="text-[#B8860B] dark:text-[#F1B25B] shrink-0 mt-0.5" />
               <div>
-                <p className="text-sm font-semibold text-amber-600 dark:text-amber-400">
+                <p className="text-sm font-semibold text-[#B8860B] dark:text-[#F1B25B]">
                   First-pass rate is below 80%
                 </p>
                 <p className="text-xs text-muted-foreground mt-1">

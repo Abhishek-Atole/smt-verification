@@ -46,12 +46,12 @@ function PriorityIndicator({ startedAt }: { startedAt: string }) {
   }, []);
   const mins = differenceInMinutes(now, new Date(startedAt));
   if (mins > 60) {
-    return <span className="inline-flex items-center gap-1 px-2 py-1 rounded-sm bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-400 text-xs font-mono font-semibold"><AlertCircle className="w-3 h-3" />{mins}m</span>;
+    return <span className="inline-flex items-center gap-1 px-2 py-1 rounded-sm bg-destructive/10 dark:bg-destructive/20 text-destructive text-xs font-mono font-semibold"><AlertCircle className="w-3 h-3" />{mins}m</span>;
   }
   if (mins > 30) {
-    return <span className="inline-flex items-center gap-1 px-2 py-1 rounded-sm bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-400 text-xs font-mono font-semibold"><Clock className="w-3 h-3" />{mins}m</span>;
+    return <span className="inline-flex items-center gap-1 px-2 py-1 rounded-sm bg-[#FFF4E5] dark:bg-[#FFF4E5]/10 text-[#B8860B] dark:text-[#F1B25B] text-xs font-mono font-semibold"><Clock className="w-3 h-3" />{mins}m</span>;
   }
-  return <span className="inline-flex items-center gap-1 px-2 py-1 rounded-sm bg-slate-50 dark:bg-slate-900 text-slate-500 dark:text-slate-400 text-xs font-mono">{mins}m</span>;
+  return <span className="inline-flex items-center gap-1 px-2 py-1 rounded-sm bg-muted/50 dark:bg-primary text-muted-foreground text-xs font-mono">{mins}m</span>;
 }
 
 // 2-hour QA-confirmation countdown for a splicing submission. Display-only:
@@ -68,14 +68,14 @@ function SplicingCountdown({ submittedAt }: { submittedAt: string }) {
   const label = absMin >= 60 ? `${Math.floor(absMin / 60)}h ${absMin % 60}m` : `${absMin}m`;
   if (msLeft < 0) {
     return (
-      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-300 text-[0.625rem] font-mono font-bold uppercase tracking-wider">
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-destructive/10 text-destructive dark:text-destructive text-[0.625rem] font-mono font-bold uppercase tracking-wider">
         <AlertCircle className="w-3 h-3" /> Overdue +{label}
       </span>
     );
   }
   const warn = msLeft < 30 * 60 * 1000;
   return (
-    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-sm text-[0.625rem] font-mono font-semibold ${warn ? "bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300" : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"}`}>
+    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-sm text-[0.625rem] font-mono font-semibold ${warn ? "bg-[#FFF4E5] text-[#B8860B] dark:bg-[#FFF4E5]/10 dark:text-[#F1B25B]" : "bg-muted text-muted-foreground dark:bg-muted"}`}>
       <Clock className="w-3 h-3" /> QA due in {label}
     </span>
   );
@@ -83,14 +83,14 @@ function SplicingCountdown({ submittedAt }: { submittedAt: string }) {
 
 function StatusBadge({ status, discrepancyFound }: { status: string; discrepancyFound?: boolean | null }) {
   const map: Record<string, { label: string; className: string }> = {
-    pending_qa: { label: "Pending QA", className: "bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300" },
+    pending_qa: { label: "Pending QA", className: "bg-[#FFF4E5] text-[#B8860B] dark:bg-[#FFF4E5]/10 dark:text-[#F1B25B]" },
     qa_in_review: { label: "QA In Review", className: "bg-purple-100 text-purple-800 dark:bg-purple-900/30 dark:text-purple-300" },
-    active_splicing: { label: "Splicing — Live", className: "bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300" },
-    splicing_pending_qa: { label: "Splicing QA (200%)", className: "bg-orange-100 text-orange-800 dark:bg-orange-900/30 dark:text-orange-300" },
-    qa_confirmed: { label: discrepancyFound ? "QA Confirmed (Disc.)" : "QA Confirmed", className: "bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300" },
+    active_splicing: { label: "Splicing — Live", className: "bg-accent text-accent-foreground dark:bg-accent/40 dark:text-accent-foreground" },
+    splicing_pending_qa: { label: "Splicing QA (200%)", className: "bg-[#FFF4E5] text-[#B8860B] dark:bg-[#FFF4E5]/10 dark:text-[#F1B25B]" },
+    qa_confirmed: { label: discrepancyFound ? "QA Confirmed (Disc.)" : "QA Confirmed", className: "bg-success/10 text-success dark:text-success" },
     incomplete: { label: "Incomplete", className: "bg-yellow-100 text-yellow-800 dark:bg-yellow-900/30 dark:text-yellow-300" },
   };
-  const s = map[status] ?? { label: status, className: "bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-300" };
+  const s = map[status] ?? { label: status, className: "bg-muted text-foreground dark:bg-muted" };
   return (
     <span className={`inline-block px-2.5 py-1 text-xs font-mono font-bold rounded-sm uppercase tracking-wider ${s.className}`}>
       {s.label}
@@ -177,7 +177,7 @@ export default function QAVerificationQueue() {
               onClick={() => setLocation(`/feeder/qa-queue/${session.id}`)}
             >
               <TableCell>
-                <span className="inline-block px-2 py-1 rounded-sm bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-slate-100 text-[0.6875rem] font-mono font-semibold tracking-wide">
+                <span className="inline-block px-2 py-1 rounded-sm bg-muted text-foreground dark:bg-muted dark:text-foreground text-[0.6875rem] font-mono font-semibold tracking-wide">
                   {session.sessionCode}
                 </span>
               </TableCell>
@@ -271,7 +271,7 @@ export default function QAVerificationQueue() {
         ) : (
           <>
             <section className="space-y-3">
-              <h2 className="text-sm font-mono font-bold uppercase tracking-wider text-amber-700 dark:text-amber-400">
+              <h2 className="text-sm font-mono font-bold uppercase tracking-wider text-[#B8860B] dark:text-[#F1B25B]">
                 Pending Review ({pendingSessions.length})
               </h2>
               {pendingSessions.length === 0 ? (
@@ -284,7 +284,7 @@ export default function QAVerificationQueue() {
             </section>
 
             <section className="space-y-3">
-              <h2 className="text-sm font-mono font-bold uppercase tracking-wider text-green-700 dark:text-green-400">
+              <h2 className="text-sm font-mono font-bold uppercase tracking-wider text-success dark:text-success">
                 Completed / Verified ({completedSessions.length})
               </h2>
               {completedSessions.length === 0 ? (

@@ -18,10 +18,11 @@ import { usersTable } from "@workspace/db/schema";
 import { getSessionProgress, verifyFeederScan } from "../services/verificationService";
 import ScanValidationPipeline from "../services/scan-validation-pipeline";
 import { pushNotification, notifySessionOperators } from "../lib/notify";
-import { freezeBomSnapshot } from "../lib/bomSnapshot";
+import { freezeBomSnapshot, TERMINAL_SESSION_STATUSES } from "../lib/bomSnapshot";
 import { generateSessionId } from "../lib/generateSessionId";
 import { formatSmtSessionId } from "../lib/session-id";
-import { findEarlierUnfinished } from "./session-guards";
+import { findEarlierUnfinished, TERMINAL_STATUSES } from "./session-guards";
+import { queueSessionReportArchive } from "./sessions";
 import { parsePagination, paginate } from "../lib/pagination";
 import { isUniqueViolation } from "../lib/dbErrors";
 import { normalizeFeederNumber, sqlFeederExpr } from "../lib/feederNumber";
@@ -453,9 +454,11 @@ router.get("/verification/sessions/active", requireAuth, async (req: AuthRequest
       .$dynamic();
 
     // "Active board" = every in-progress session (active, pending_qa,
-    // qa_confirmed, splicing_pending_qa). Only completed/cancelled are terminal
-    // and live in Session History — so nothing in-flight falls between the tabs.
-    const changeoverConditions = [notInArray(changeoverSessionsTable.status, ["completed", "cancelled"])];
+    // qa_confirmed, splicing_pending_qa). Terminal statuses live in Session History — so nothing
+    // in-flight falls between the tabs and nothing closed is still shown as active.
+    const changeoverConditions = [
+      notInArray(changeoverSessionsTable.status, [...TERMINAL_SESSION_STATUSES]),
+    ];
     if (isOperator) {
       changeoverConditions.push(eq(changeoverSessionsTable.operatorId, actor.id));
     }
@@ -487,7 +490,7 @@ router.get("/verification/sessions/active", requireAuth, async (req: AuthRequest
     // supervisor), while 28 of 59 sessions carry an operator_name that matches no user at all and
     // 6 look like bare employee IDs — so the arm was both leaky and inert, depending on the row.
     const legacyConditions = [
-      notInArray(sessionsTable.status, ["completed", "cancelled"]),
+      notInArray(sessionsTable.status, [...TERMINAL_SESSION_STATUSES]),
       isNull(sessionsTable.endTime),
       isNull(sessionsTable.deletedAt),
     ];
@@ -1968,12 +1971,36 @@ router.post(
       if (isLegacy) {
         const numericId = Number(sessionId);
         const [session] = await db
-          .select({ id: sessionsTable.id })
+          .select({ id: sessionsTable.id, status: sessionsTable.status })
           .from(sessionsTable)
           .where(and(eq(sessionsTable.id, numericId), isNull(sessionsTable.deletedAt)));
 
         if (!session) {
           res.status(404).json({ error: "Session not found" });
+          return;
+        }
+
+        if (TERMINAL_STATUSES.includes(session.status as (typeof TERMINAL_STATUSES)[number])) {
+          res.status(409).json({ error: "Session is already closed", status: session.status });
+          return;
+        }
+
+        // Confirming "all" feeders when some have no scan at all is what produced the bogus
+        // qa_confirmed rows (session 1208: 0 scans, 3 BOM items). A manual confirmation is an
+        // override of the RESULT of a scan, not permission to invent one; the session must be
+        // marked incomplete instead.
+        const progress =
+          (await progressForSessions([numericId])).get(numericId) ?? { verified: 0, total: 0 };
+        // `total` is 0 for a free-scan session with no scans: there is no feeder to be missing,
+        // so there is nothing to block. When the BOM DOES declare feeders, 0 verified is the
+        // session-1208 case and must be refused.
+        if (progress.verified < progress.total) {
+          res.status(409).json({
+            error:
+              "Cannot confirm QA — some feeders have no verified scan. Re-scan them, or mark the session incomplete.",
+            verified_count: progress.verified,
+            required_count: progress.total,
+          });
           return;
         }
 
@@ -2188,9 +2215,18 @@ router.post(
         session = coSession;
       }
 
+      // A terminal session is read-only. Without this, a QA rescan could add a scan to an
+      // incomplete/completed load and change what its frozen report says.
+      if (TERMINAL_STATUSES.includes(session.status as (typeof TERMINAL_STATUSES)[number])) {
+        res.status(409).json({ error: "Session is closed", status: session.status });
+        return;
+      }
+
       // Get BOM item for this feeder
       const [bomItem] = await db
         .select({
+          feederNumber: bomItemsTable.feederNumber,
+          itemName: bomItemsTable.itemName,
           mpn1: bomItemsTable.mpn1,
           mpn2: bomItemsTable.mpn2,
           mpn3: bomItemsTable.mpn3,
@@ -2286,7 +2322,33 @@ router.post(
             ),
           )
           .returning();
-        updatedScan = uScan;
+        if (uScan) {
+          updatedScan = uScan;
+        } else {
+          // A legacy session can be missing the scan row entirely — the common case for a load
+          // that was auto-submitted with nothing scanned. QA rescanning it should record the
+          // verification, not update zero rows and report success. Insert the row the update
+          // could not find, using the BOM's own feeder number so the report's normalisation
+          // matches it.
+          const [inserted] = await db
+            .insert(scanRecordsTable)
+            .values({
+              sessionId: numericId,
+              feederNumber: bomItem.feederNumber ?? feederNumber,
+              status: qaResult === "fail" ? "reject" : "ok",
+              validationResult:
+                qaResult === "pass" ? "pass" : qaResult === "alternate_accepted" ? "alternate_pass" : "mismatch",
+              internalIdScanned: scannedValue,
+              scannedMpn: scannedValue,
+              partNumber: bomItem.internalPartNumber,
+              expectedValue: bomItem.mpn1 ?? bomItem.internalPartNumber,
+              description: bomItem.itemName,
+              verificationMode: "MANUAL",
+              scannedAt: now,
+            })
+            .returning();
+          updatedScan = inserted;
+        }
       } else {
         const [uScan] = await db
           .update(feederScansTable)
@@ -2365,6 +2427,26 @@ router.post(
 
         if (!session) {
           res.status(404).json({ error: "Session not found" });
+          return;
+        }
+
+        if (TERMINAL_STATUSES.includes(session.status as (typeof TERMINAL_STATUSES)[number])) {
+          res.status(409).json({ error: "Session is already closed", status: session.status });
+          return;
+        }
+
+        // The same missing-scan gate as manual-confirm. "Complete QA review" on a load with no
+        // scans is not a review; it was the second door that let session 1208 become qa_confirmed
+        // with an empty scan set.
+        const progress =
+          (await progressForSessions([numericId])).get(numericId) ?? { verified: 0, total: 0 };
+        if (progress.verified < progress.total) {
+          res.status(409).json({
+            error:
+              "Cannot complete QA — some feeders have no verified scan. Re-scan them, or mark the session incomplete.",
+            verified_count: progress.verified,
+            required_count: progress.total,
+          });
           return;
         }
 
@@ -2543,9 +2625,74 @@ router.post(
     try {
       const sessionId = String(req.params.sessionId ?? "").trim();
       const actor = req.actor!;
+      const isLegacy = /^\d+$/.test(sessionId);
+
+      // Legacy numeric ids used to fall through to the changeover table and 404, so the only
+      // sessions that could ever be marked incomplete by QA were modern ones. Session 1208 — an
+      // auto-submitted legacy load with no scans — was unclosable for exactly that reason.
+      if (isLegacy) {
+        const numericId = Number(sessionId);
+        const [session] = await db
+          .select({
+            id: sessionsTable.id,
+            status: sessionsTable.status,
+            autoSubmittedAt: sessionsTable.autoSubmittedAt,
+          })
+          .from(sessionsTable)
+          .where(and(eq(sessionsTable.id, numericId), isNull(sessionsTable.deletedAt)));
+
+        if (!session) {
+          res.status(404).json({ error: "Session not found" });
+          return;
+        }
+
+        if (TERMINAL_STATUSES.includes(session.status as (typeof TERMINAL_STATUSES)[number])) {
+          res.status(409).json({ error: "Session is already closed", status: session.status });
+          return;
+        }
+
+        // Freeze the BOM as it stood when the load was abandoned, so the report keeps showing
+        // what was missing rather than whatever the BOM happens to be edited to later.
+        const frozenBom = await freezeBomSnapshot(numericId);
+        const changed = await db.transaction(async (tx) => {
+          const moved = await tx
+            .update(sessionsTable)
+            .set({
+              status: "incomplete",
+              // The end time is when the load actually stopped, not when QA got round to
+              // closing the row. An auto-submitted session already carries that moment.
+              endTime: session.autoSubmittedAt ?? new Date(),
+              ...(frozenBom && frozenBom.length > 0 ? { bomSnapshot: frozenBom } : {}),
+            })
+            .where(and(eq(sessionsTable.id, numericId), eq(sessionsTable.status, session.status)))
+            .returning({ id: sessionsTable.id });
+          if (moved.length === 0) return false;
+
+          await tx.insert(auditLogsTable).values({
+            entityType: "session",
+            entityId: sessionId,
+            action: "session_marked_incomplete",
+            changedBy: actor.id,
+            actorRole: actor.role,
+            newValue: JSON.stringify({ sessionId, markedBy: actor.id, previousStatus: session.status }),
+            description: `Session ${sessionId} marked as incomplete by ${actor.name}`,
+          });
+          return true;
+        });
+
+        if (!changed) {
+          res.status(409).json({ error: "Session moved on before it could be marked incomplete" });
+          return;
+        }
+
+        // A terminal transition files the report, same as the human close paths.
+        queueSessionReportArchive(numericId);
+        res.json({ success: true, status: "incomplete" });
+        return;
+      }
 
       const [session] = await db
-        .select({ id: changeoverSessionsTable.id })
+        .select({ id: changeoverSessionsTable.id, status: changeoverSessionsTable.status })
         .from(changeoverSessionsTable)
         .where(eq(changeoverSessionsTable.id, sessionId));
 
@@ -2554,26 +2701,46 @@ router.post(
         return;
       }
 
-      await db.transaction(async (tx) => {
-        await tx
+      if (TERMINAL_STATUSES.includes(session.status as (typeof TERMINAL_STATUSES)[number])) {
+        res.status(409).json({ error: "Session is already closed", status: session.status });
+        return;
+      }
+
+      const changed = await db.transaction(async (tx) => {
+        const moved = await tx
           .update(changeoverSessionsTable)
           .set({
             status: "incomplete",
+            completedAt: new Date(),
             qaLockExpiresAt: null,
           })
-          .where(eq(changeoverSessionsTable.id, sessionId));
+          .where(
+            and(
+              eq(changeoverSessionsTable.id, sessionId),
+              eq(changeoverSessionsTable.status, session.status),
+            ),
+          )
+          .returning({ id: changeoverSessionsTable.id });
+        if (moved.length === 0) return false;
 
         await tx.insert(auditLogsTable).values({
           entityType: "session",
           entityId: sessionId,
           action: "session_marked_incomplete",
           changedBy: actor.id,
-          newValue: JSON.stringify({ sessionId, markedBy: actor.id }),
+          actorRole: actor.role,
+          newValue: JSON.stringify({ sessionId, markedBy: actor.id, previousStatus: session.status }),
           description: `Session ${sessionId} marked as incomplete by ${actor.name}`,
         });
+        return true;
       });
 
-      res.json({ success: true });
+      if (!changed) {
+        res.status(409).json({ error: "Session moved on before it could be marked incomplete" });
+        return;
+      }
+
+      res.json({ success: true, status: "incomplete" });
     } catch (err) {
       req.log.error(err);
       res.status(500).json({ error: "Failed to mark session as incomplete" });

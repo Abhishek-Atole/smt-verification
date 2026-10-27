@@ -1,11 +1,11 @@
 import { useState, useCallback, useEffect } from "react";
-import { useListBoms, useCreateBom, useDeleteBom } from "@workspace/api-client-react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useListBoms } from "@workspace/api-client-react";
 import { useToast } from "@/hooks/use-toast";
 import { useLocation } from "wouter";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import {
   Select,
   SelectContent,
@@ -13,7 +13,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Upload, Plus, Search, History, BadgeCheck, ClipboardList, Pencil, Trash2 } from "lucide-react";
+import { cn } from "@/lib/utils";
+import { Upload, Plus, Search, RotateCcw, Trash2, Copy, Loader2 } from "lucide-react";
 import { BomCard } from "@/components/bom/BomCard";
 import { BomReimportDialog } from "@/components/bom/BomReimportDialog";
 import { BomImportWizard } from "@/components/bom/BomImportWizard";
@@ -25,9 +26,6 @@ export default function BomManager() {
   const { toast } = useToast();
   const [, setLocation] = useLocation();
   const { data: allBoms, isLoading: bomsLoading, refetch } = useListBoms();
-  const deleteBom = useDeleteBom();
-  const createBom = useCreateBom();
-  const queryClient = useQueryClient();
 
   const [activeTab, setActiveTab] = useState("list");
   const [searchTerm, setSearchTerm] = useState("");
@@ -44,8 +42,106 @@ export default function BomManager() {
   const [trashedLoading, setTrashedLoading] = useState(false);
   // Feature 1: which BOM the re-import dialog is open for (null = closed).
   const [reimportBom, setReimportBom] = useState<any>(null);
+  // Duplication = a completely SEPARATE BOM (own lineage root, items copied) via
+  // POST /boms/:id/duplicate — distinct from the detail page's "New Revision",
+  // which adds a revision into the source's lineage. The dialog carries the same
+  // fields as the BOM import wizard's details step, prefilled from the source.
+  const [duplicateOpen, setDuplicateOpen] = useState(false);
+  const [duplicateBom, setDuplicateBom] = useState<any>(null);
+  const [duplicateForm, setDuplicateForm] = useState({
+    name: "", version: "", product: "", customer: "",
+    cavityCount: "1", lineId: "", machineId: "", description: "",
+  });
+  const [isDuplicating, setIsDuplicating] = useState(false);
+  const [lineOptions, setLineOptions] = useState<
+    { id: number; name: string; machines: { id: number; value: string }[] }[]
+  >([]);
 
   const handleReimportBom = useCallback((bom: any) => setReimportBom(bom), []);
+
+  const handleDuplicateBom = useCallback((bom: any) => {
+    setDuplicateBom(bom);
+    setDuplicateForm({
+      name: `${bom.name || "BOM"} (Copy)`,
+      version: (bom.version ?? "").toString(),
+      product: (bom.product ?? "").toString(),
+      customer: (bom.customer ?? "").toString(),
+      cavityCount: String(bom.cavityCount ?? 1),
+      lineId: bom.lineId ? String(bom.lineId) : "",
+      machineId: bom.machineId ? String(bom.machineId) : "",
+      description: (bom.description ?? "").toString(),
+    });
+    setDuplicateOpen(true);
+  }, []);
+
+  // Line roster for the line/machine selectors (same source as the import wizard).
+  // Fetched once, the first time the duplicate dialog opens.
+  useEffect(() => {
+    if (!duplicateOpen || lineOptions.length > 0) return;
+    let active = true;
+    fetch("/api/lines", { credentials: "include" })
+      .then((res) => (res.ok ? res.json() : { lines: [] }))
+      .then((data) => {
+        if (active) setLineOptions(Array.isArray(data.lines) ? data.lines : []);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [duplicateOpen, lineOptions.length]);
+
+  const machinesForLine = (() => {
+    const line = lineOptions.find((l) => String(l.id) === duplicateForm.lineId);
+    return line ? [...line.machines] : [];
+  })();
+
+  const confirmDuplicate = useCallback(async () => {
+    if (!duplicateBom) return;
+    if (!duplicateForm.name.trim()) {
+      toast({ title: "Error", description: "BOM name is required", variant: "destructive" });
+      return;
+    }
+    if (!duplicateForm.version.trim()) {
+      toast({ title: "Error", description: "Version is required", variant: "destructive" });
+      return;
+    }
+    const cavityCount = Number(duplicateForm.cavityCount);
+    if (!Number.isInteger(cavityCount) || cavityCount < 1) {
+      toast({ title: "Error", description: "Cavity count must be an integer >= 1", variant: "destructive" });
+      return;
+    }
+    setIsDuplicating(true);
+    try {
+      const response = await fetch(`/api/boms/${duplicateBom.id}/duplicate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: duplicateForm.name.trim(),
+          version: duplicateForm.version.trim(),
+          product: duplicateForm.product.trim(),
+          customer: duplicateForm.customer.trim(),
+          cavityCount,
+          lineId: duplicateForm.lineId,
+          machineId: duplicateForm.lineId ? duplicateForm.machineId : "",
+          description: duplicateForm.description.trim(),
+        }),
+      });
+      if (!response.ok) {
+        const error = await response.json().catch(() => ({}));
+        throw new Error(error.error || "Failed to duplicate BOM");
+      }
+      const newBom = await response.json();
+      toast({ title: "Success", description: `Created separate BOM "${newBom.name}" with all items copied — edit this copy freely` });
+      setDuplicateOpen(false);
+      refetch();
+      setLocation(`/bom/${newBom.id}?mode=edit`);
+    } catch (error) {
+      const errorMsg = error instanceof Error ? error.message : "Failed to duplicate BOM";
+      toast({ title: "Error", description: errorMsg, variant: "destructive" });
+    } finally {
+      setIsDuplicating(false);
+    }
+  }, [duplicateBom, duplicateForm, refetch, setLocation, toast]);
 
   // Fetch deleted BOMs for trash section
   const fetchTrashedBoms = useCallback(async () => {
@@ -75,9 +171,12 @@ export default function BomManager() {
 
   const filteredBoms = activeBoms
     .filter(bom => {
+      const query = searchTerm.toLowerCase();
       const matchesSearch = searchTerm === "" ||
-        bom.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        (bom.description && bom.description.toLowerCase().includes(searchTerm.toLowerCase()));
+        (bom.name || "").toLowerCase().includes(query) ||
+        (bom.description || "").toLowerCase().includes(query) ||
+        (bom.product || "").toLowerCase().includes(query) ||
+        (bom.version || "").toLowerCase().includes(query);
       return matchesSearch;
     })
     .sort((a, b) => {
@@ -181,76 +280,70 @@ export default function BomManager() {
   }, [selectedBomForHardDelete, refetch, fetchTrashedBoms, toast]);
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-blue-50 to-indigo-50 p-4 sm:p-6">
-      <div className="w-full">
-        {/* Header */}
-        <div className="mb-8">
-          <h1 className="text-4xl font-bold text-navy mb-2">Bill of Materials</h1>
-          <p className="text-gray-600">Manage component BOMs for SMT changeover verification</p>
+    <div className="mx-auto w-full max-w-[1440px] space-y-5 p-4 sm:p-6 lg:p-8">
+      <header>
+        <h1 className="text-2xl font-semibold tracking-tight text-foreground">BOM Manager</h1>
+        <p className="mt-0.5 text-[13px] text-muted-foreground">
+          Manage component BOMs for SMT changeover verification
+        </p>
+      </header>
+
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex gap-0.5 rounded-[10px] bg-muted p-1" role="group" aria-label="BOM views">
+          {[
+            { id: "list", label: "BOM list" },
+            { id: "trash", label: "Trash" },
+          ].map((view) => (
+            <button
+              key={view.id}
+              type="button"
+              aria-pressed={activeTab === view.id}
+              onClick={() => setActiveTab(view.id)}
+              className={cn(
+                "flex min-h-9 items-center rounded-lg px-4 text-sm font-medium transition-colors",
+                activeTab === view.id
+                  ? "bg-card font-semibold text-foreground shadow-sm"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              {view.label}
+            </button>
+          ))}
         </div>
 
-        {/* Tabs */}
-        <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
-          <TabsList className="mb-6 flex gap-2 bg-transparent border-b border-gray-200 rounded-none p-0 h-auto">
-            {[
-              { id: "list", label: "BOM List", icon: ClipboardList },
-              { id: "import", label: "Import BOM", icon: Upload },
-              { id: "manual", label: "Manual Entry", icon: Pencil },
-              { id: "trash", label: "Trash", icon: Trash2 },
-            ].map(tab => (
-              <TabsTrigger
-                key={tab.id}
-                value={tab.id}
-                className={`px-6 py-3 rounded-t-lg font-semibold text-sm transition-all ${
-                  activeTab === tab.id
-                    ? "data-[state=active]:bg-navy data-[state=active]:text-white border-b-2 border-navy"
-                    : "bg-gray-100 text-gray-700 hover:bg-gray-200"
-                }`}
-              >
-                <tab.icon className="w-4 h-4" /> {tab.label}
-              </TabsTrigger>
-            ))}
-          </TabsList>
+        <div className="flex flex-wrap gap-2">
+          <Button size="lg" className="px-4" onClick={() => setActiveTab("manual")}>
+            <Plus className="h-4 w-4" /> Create manual BOM
+          </Button>
+          <Button size="lg" variant="outline" className="px-4" onClick={() => setActiveTab("import")}>
+            <Upload className="h-4 w-4" /> Import CSV
+          </Button>
+        </div>
+      </div>
 
-          {/* TAB 1: BOM LIST */}
-          <TabsContent value="list" className="space-y-6">
-            {/* Header Row */}
-            <div className="flex justify-between items-start">
-              <div>
-                <h2 className="text-2xl font-bold text-navy">Bill of Materials</h2>
-                <p className="text-sm text-gray-600 mt-1">Manage component BOMs for SMT changeover verification</p>
-              </div>
-              <div className="flex gap-3">
-                <Button
-                  onClick={() => setActiveTab("manual")}
-                  className="bg-navy hover:bg-blue-900 text-white hover:text-white flex items-center gap-2 shadow-md hover:shadow-xl transition-all duration-200 font-semibold px-5 py-2.5 hover:scale-105 hover:-translate-y-0.5"
-                >
-                  <Plus className="w-5 h-5" /> Create Manual BOM
-                </Button>
-                <Button
-                  onClick={() => setActiveTab("import")}
-                  variant="outline"
-                  className="border-2 border-navy text-navy hover:bg-navy hover:text-white flex items-center gap-2 shadow-sm hover:shadow-xl transition-all duration-200 font-semibold px-5 py-2.5 hover:scale-105 hover:-translate-y-0.5"
-                >
-                  <Upload className="w-5 h-5" /> Import CSV
-                </Button>
-              </div>
-            </div>
-
-            {/* Search & Filter Bar */}
-            <div className="bg-white rounded-lg p-4 border border-gray-200 flex gap-4 flex-wrap">
-              <div className="flex-1 min-w-[200px] relative">
-                <Search className="w-4 h-4 absolute left-3 top-3 text-gray-400" />
+      {activeTab === "list" && (
+        <>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
+            <div>
+              <label htmlFor="bom-search" className="text-[13px] font-medium text-foreground/80">
+                Search
+              </label>
+              <div className="relative mt-1.5">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                 <Input
-                  type="text"
+                  id="bom-search"
+                  type="search"
                   placeholder="Search by BOM name, version, product..."
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
-                  className="pl-10"
+                  className="h-11 pl-9"
                 />
               </div>
+            </div>
+            <div>
+              <label className="text-[13px] font-medium text-foreground/80">Sort</label>
               <Select value={sortOrder} onValueChange={setSortOrder}>
-                <SelectTrigger className="w-[150px]">
+                <SelectTrigger aria-label="Sort BOMs" className="mt-1.5 h-11 w-[170px]">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -260,125 +353,274 @@ export default function BomManager() {
                 </SelectContent>
               </Select>
             </div>
+          </div>
 
-            {/* BOM Cards Grid */}
-            {bomsLoading ? (
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                {[1, 2, 3].map(i => (
-                  <div key={i} className="h-64 bg-gray-200 rounded-lg animate-pulse" />
-                ))}
-              </div>
-            ) : filteredBoms.length === 0 ? (
-              <div className="bg-white rounded-lg p-12 text-center border border-dashed border-gray-300">
-                <p className="text-gray-500">
-                  {searchTerm ? "No BOMs match your search. Try clearing filters." : "No BOMs created yet. Create one to get started."}
-                </p>
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6 items-stretch">
-                {filteredBoms.map(bom => (
-                  <BomCard
-                    key={bom.id}
-                    bom={bom}
-                    onDelete={handleDeleteBom}
-                    onSetStatus={handleSetStatus}
-                    onReimport={handleReimportBom}
-                  />
-                ))}
-              </div>
-            )}
-          </TabsContent>
-
-          {/* TAB 2: IMPORT BOM */}
-          <TabsContent value="import" className="space-y-6">
-            <BomImportWizard onSuccess={(bomId) => {
-              refetch();
-              if (bomId) {
-                setLocation(`/bom/${bomId}?mode=view`);
-                return;
-              }
-              setActiveTab("list");
-            }} />
-          </TabsContent>
-
-          {/* TAB 3: MANUAL ENTRY */}
-          <TabsContent value="manual" className="space-y-6">
-            <ManualEntryForm onSuccess={() => {
-              setActiveTab("list");
-              refetch();
-            }} />
-          </TabsContent>
-
-          {/* TAB 4: TRASH */}
-          <TabsContent value="trash" className="space-y-6">
-            <div>
-              <h2 className="text-2xl font-bold text-navy mb-2">Trash</h2>
-              <p className="text-sm text-gray-600">Deleted BOMs are kept for 30 days before permanent removal</p>
+          {bomsLoading ? (
+            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+              {[1, 2, 3, 4].map((i) => (
+                <div key={i} className="h-64 animate-pulse rounded-xl border border-border bg-muted/50" />
+              ))}
             </div>
+          ) : filteredBoms.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-input bg-card px-6 py-9 text-center">
+              <p className="text-[15px] font-medium text-foreground/80">
+                {searchTerm ? "No BOMs match your search." : "No BOMs created yet."}
+              </p>
+              <p className="mt-1 text-[13px] text-muted-foreground">
+                {searchTerm ? "Try clearing the search." : "Create one to get started."}
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 items-stretch">
+              {filteredBoms.map((bom) => (
+                <BomCard
+                  key={bom.id}
+                  bom={bom}
+                  onDelete={handleDeleteBom}
+                  onSetStatus={handleSetStatus}
+                  onReimport={handleReimportBom}
+                  onDuplicate={handleDuplicateBom}
+                />
+              ))}
+            </div>
+          )}
+        </>
+      )}
 
-            {bomsLoading ? (
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                {[1, 2, 3].map(i => (
-                  <div key={i} className="h-64 bg-gray-200 rounded-lg animate-pulse" />
-                ))}
-              </div>
-            ) : trashed.length === 0 ? (
-              <div className="bg-white rounded-lg p-12 text-center border border-dashed border-gray-300">
-                <p className="text-gray-500">Trash is empty — no deleted BOMs</p>
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6 items-stretch">
-                {trashed.map(bom => (
-                  <div key={bom.id} className="flex h-full flex-col bg-white rounded-2xl p-6 border border-gray-200 opacity-75 shadow-sm transition-shadow hover:shadow-md">
-                    <div className="flex justify-between items-start mb-4 gap-3">
-                      <span className="text-xs font-semibold px-2 py-1 bg-gray-300 text-gray-700 rounded-full">
-                        DELETED
-                      </span>
-                      <div className="flex items-center gap-2 flex-wrap justify-end">
-                        <span className="inline-flex items-center gap-1.5 rounded-full border border-orange-200 bg-orange-50 px-2.5 py-1 text-[0.625rem] font-bold uppercase tracking-[0.18em] text-orange-700">
-                          <History className="h-3.5 w-3.5" />
-                          Rev {bom.revisionLabel || "Original"}
-                        </span>
-                        {bom.isLatest && (
-                          <span className="inline-flex items-center gap-1.5 rounded-full border border-green-200 bg-green-50 px-2.5 py-1 text-[0.625rem] font-bold uppercase tracking-[0.18em] text-green-700">
-                            <BadgeCheck className="h-3.5 w-3.5" />
-                            Latest
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                    <h3 className="font-bold text-lg text-gray-800 mb-1 break-words">{bom.name}</h3>
-                    <p className="text-sm text-red-600 font-semibold mb-3">
-                      Deleted on: {new Date(bom.deletedAt).toLocaleDateString()}
-                    </p>
-                    <p className="text-xs text-gray-600 mb-4">
-                      Expires in: ~28 days
-                    </p>
-                    <div className="mt-auto flex gap-2">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="bg-white text-navy border-navy border-2 hover:bg-gray-50 flex-1"
-                        onClick={() => handleRestoreBom(bom)}
-                      >
-                        ↩ Restore
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="bg-white text-navy border-navy border-2 hover:bg-gray-50 flex-1"
-                        onClick={() => handleHardDeleteBom(bom)}
-                      >
-                        ✕ Delete
-                      </Button>
+      {activeTab === "trash" && (
+        <>
+          <div>
+            <h2 className="text-lg font-semibold">Trash</h2>
+            <p className="mt-0.5 text-[13px] text-muted-foreground">
+              Deleted BOMs are kept for 30 days before permanent removal
+            </p>
+          </div>
+
+          {trashedLoading ? (
+            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+              {[1, 2, 3].map((i) => (
+                <div key={i} className="h-64 animate-pulse rounded-xl border border-border bg-muted/50" />
+              ))}
+            </div>
+          ) : trashed.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-input bg-card px-6 py-9 text-center">
+              <p className="text-[15px] font-medium text-foreground/80">Trash is empty</p>
+              <p className="mt-1 text-[13px] text-muted-foreground">Deleted BOMs will appear here.</p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 items-stretch">
+              {trashed.map((bom) => (
+                <div
+                  key={bom.id}
+                  className="flex h-full flex-col gap-3 rounded-xl border border-border bg-card p-5 opacity-80"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Badge variant="secondary" className="bg-muted text-muted-foreground">
+                      Deleted
+                    </Badge>
+                    <div className="flex flex-wrap gap-1.5">
+                      <Badge variant="secondary" className="bg-accent text-accent-foreground">
+                        Rev {bom.revisionLabel || "Original"}
+                      </Badge>
+                      {bom.isLatest && (
+                        <Badge variant="secondary" className="bg-[#E7F6EC] text-[#16794C]">
+                          Latest
+                        </Badge>
+                      )}
                     </div>
                   </div>
-                ))}
+                  <div>
+                    <h3 className="break-words text-base font-semibold leading-tight">{bom.name}</h3>
+                    <p className="mt-1 text-[13px] font-medium text-destructive">
+                      Deleted on: {new Date(bom.deletedAt).toLocaleDateString()}
+                    </p>
+                    <p className="text-[13px] text-muted-foreground">Expires in: ~28 days</p>
+                  </div>
+                  <div className="mt-auto flex gap-2">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="flex-1"
+                      onClick={() => handleRestoreBom(bom)}
+                    >
+                      <RotateCcw className="h-4 w-4" /> Restore
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="destructive"
+                      className="flex-1"
+                      onClick={() => handleHardDeleteBom(bom)}
+                    >
+                      <Trash2 className="h-4 w-4" /> Delete
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+
+      {activeTab === "import" && (
+        <BomImportWizard
+          onSuccess={(bomId) => {
+            refetch();
+            if (bomId) {
+              setLocation(`/bom/${bomId}?mode=view`);
+              return;
+            }
+            setActiveTab("list");
+          }}
+        />
+      )}
+
+      {activeTab === "manual" && (
+        <ManualEntryForm
+          onSuccess={() => {
+            setActiveTab("list");
+            refetch();
+          }}
+        />
+      )}
+
+      {/* Duplicate as a completely SEPARATE BOM (own lineage root, items copied)
+          via POST /boms/:id/duplicate — not a revision in the source's lineage.
+          Same field set as the import wizard's details step, prefilled. */}
+      {duplicateOpen && (
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+          <div className="bg-card rounded-lg p-6 max-w-lg w-full shadow-xl max-h-[90vh] overflow-y-auto">
+            <h3 className="font-bold text-lg mb-1">Duplicate BOM</h3>
+            <p className="text-[13px] text-muted-foreground mb-4">
+              Creates a completely separate BOM with all items copied — not linked
+              to <span className="font-semibold">{duplicateBom?.name}</span>'s
+              revision history. The original is untouched.
+            </p>
+            <div className="space-y-4">
+              <div>
+                <Label htmlFor="duplicate-bom-name">BOM Name *</Label>
+                <Input
+                  id="duplicate-bom-name"
+                  value={duplicateForm.name}
+                  onChange={(e) => setDuplicateForm({ ...duplicateForm, name: e.target.value })}
+                  placeholder="e.g., SMT Assembly Rev 1"
+                  required
+                />
               </div>
-            )}
-          </TabsContent>
-        </Tabs>
-      </div>
+              <div>
+                <Label htmlFor="duplicate-bom-version">Version *</Label>
+                <Input
+                  id="duplicate-bom-version"
+                  value={duplicateForm.version}
+                  onChange={(e) => setDuplicateForm({ ...duplicateForm, version: e.target.value })}
+                  placeholder="e.g., v1.0"
+                  required
+                />
+              </div>
+              <div>
+                <Label htmlFor="duplicate-bom-product">Product</Label>
+                <Input
+                  id="duplicate-bom-product"
+                  value={duplicateForm.product}
+                  onChange={(e) => setDuplicateForm({ ...duplicateForm, product: e.target.value })}
+                  placeholder="Product name (optional)"
+                />
+              </div>
+              <div>
+                <Label htmlFor="duplicate-bom-customer">Customer</Label>
+                <Input
+                  id="duplicate-bom-customer"
+                  value={duplicateForm.customer}
+                  onChange={(e) => setDuplicateForm({ ...duplicateForm, customer: e.target.value })}
+                  placeholder="Customer name (optional)"
+                />
+              </div>
+              <div>
+                <Label htmlFor="duplicate-bom-cavity">Cavity Count *</Label>
+                <Input
+                  id="duplicate-bom-cavity"
+                  type="number"
+                  min={1}
+                  step={1}
+                  value={duplicateForm.cavityCount}
+                  onChange={(e) => setDuplicateForm({ ...duplicateForm, cavityCount: e.target.value })}
+                  placeholder="e.g., 1"
+                  required
+                />
+              </div>
+              <div>
+                <Label htmlFor="duplicate-bom-line">Line Number</Label>
+                <select
+                  id="duplicate-bom-line"
+                  className="w-full h-10 rounded-sm border border-border bg-background px-3 text-sm"
+                  value={duplicateForm.lineId}
+                  onChange={(e) => {
+                    // Changing the line clears the machine: it belonged to the old line.
+                    setDuplicateForm({ ...duplicateForm, lineId: e.target.value, machineId: "" });
+                  }}
+                >
+                  <option value="">— not assigned —</option>
+                  {lineOptions.map((l) => (
+                    <option key={l.id} value={String(l.id)}>
+                      {l.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <Label htmlFor="duplicate-bom-machine">Machine</Label>
+                <select
+                  id="duplicate-bom-machine"
+                  className="w-full h-10 rounded-sm border border-border bg-background px-3 text-sm"
+                  value={duplicateForm.machineId}
+                  onChange={(e) => setDuplicateForm({ ...duplicateForm, machineId: e.target.value })}
+                  disabled={!duplicateForm.lineId || machinesForLine.length === 0}
+                >
+                  <option value="">
+                    {!duplicateForm.lineId
+                      ? "Pick a line first"
+                      : machinesForLine.length === 0
+                        ? "No machines on this line"
+                        : "— not assigned —"}
+                  </option>
+                  {machinesForLine.map((m) => (
+                    <option key={m.id} value={String(m.id)}>
+                      {m.value}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <Label htmlFor="duplicate-bom-description">Description</Label>
+                <textarea
+                  id="duplicate-bom-description"
+                  value={duplicateForm.description}
+                  onChange={(e) => setDuplicateForm({ ...duplicateForm, description: e.target.value })}
+                  placeholder="Brief description (optional)"
+                  className="w-full border border-border rounded-lg p-2 text-sm"
+                  rows={3}
+                />
+              </div>
+            </div>
+            <div className="flex gap-3 mt-6">
+              <Button
+                onClick={() => setDuplicateOpen(false)}
+                className="px-4 py-2 rounded-lg flex-1"
+                variant="outline"
+              >
+                Cancel
+              </Button>
+              <Button
+                onClick={confirmDuplicate}
+                disabled={isDuplicating}
+                className="px-4 py-2 rounded-lg flex-1"
+              >
+                {isDuplicating ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <Copy className="w-4 h-4 mr-2" />}
+                Create Copy
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Delete: password step-up required */}
       <PasswordConfirmModal

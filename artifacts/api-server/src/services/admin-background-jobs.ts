@@ -12,11 +12,11 @@ import { logger } from "../lib/logger";
 import { pushNotification } from "../lib/notify";
 import { auditLog } from "../lib/auditLogger";
 import { TERMINAL_STATUSES } from "../routes/session-guards";
-import { completeLoadingStage } from "../routes/sessions";
-import { liveBomItemsWhere } from "../lib/bomSnapshot";
+import { completeLoadingStage, queueSessionReportArchive } from "../routes/sessions";
+import { freezeBomSnapshot, liveBomItemsWhere } from "../lib/bomSnapshot";
 import { normalizeFeederNumber } from "../lib/feederNumber";
 import { captureSystemSample, pushSample } from "../lib/metricsRingBuffer";
-import { runBackupNow, verifyBackupStorage } from "./backup-service";
+import { configureBackupFromSettings, getBackupConfig, runBackupNow, verifyBackupStorage } from "./backup-service";
 import { runAuditArchive } from "./audit-archive-service";
 
 // Seven jobs:
@@ -44,7 +44,7 @@ const HANDOVER_REMINDER_MAX_AGE_MS = 4 * ONE_HOUR_MS;
 // How long a changeover may sit untouched before it submits itself to QA. Long enough that
 // a shift change, a long coffee, or a slow panel does not trip it; short enough that an
 // abandoned load reaches QA the same day. The interval is only a poll — the window decides.
-export const AUTO_SUBMIT_IDLE_MS = 6 * ONE_HOUR_MS;
+export const AUTO_SUBMIT_IDLE_MS = 4 * ONE_HOUR_MS;
 const AUTO_SUBMIT_INTERVAL_MS = 10 * 60 * 1000;
 
 // A pending deviation BLOCKS its changeover's closure, so one left undecided strands real work —
@@ -97,15 +97,14 @@ export function startAdminBackgroundJobs(): void {
   void remindPendingHandovers();
   void captureDbSize();
 
-  // Only schedule backups once storage is verified off-disk (spec §12.1). A
-  // misconfigured BACKUP_DIR disables the backup job (loud error) but leaves the
-  // metrics/db-size jobs — and the whole API — running.
-  void verifyBackupStorage().then((check) => {
-    if (check.ok) {
-      scheduleNextBackup();
-    } else {
-      logger.error({ reason: check.reason }, "Scheduled backups NOT started — fix BACKUP_DIR and restart");
+  // The backup scheduler runs unconditionally and re-reads the settings each
+  // minute, so enabling a folder in the UI starts backups without a restart.
+  // verifyBackupStorage() still gates every actual run (off-disk check).
+  void configureBackupFromSettings().then((config) => {
+    if (!config.enabled || !config.dir) {
+      logger.info("Scheduled backups are OFF (no folder configured) — the scheduler will pick up a saved folder");
     }
+    startBackupScheduler();
   });
   logger.info("Admin background jobs started");
 }
@@ -130,22 +129,56 @@ async function captureDbSize(): Promise<void> {
   void dbSizeLog; // keep schema import live
 }
 
-function scheduleNextBackup(): void {  const hour = Number(process.env.BACKUP_HOUR_LOCAL ?? 2);
-  const now = new Date();
-  const next = new Date(now);
-  next.setHours(hour, 0, 0, 0);
-  if (next <= now) next.setTime(next.getTime() + ONE_DAY_MS);
-  const delay = next.getTime() - now.getTime();
-  const t = setTimeout(async () => {
-    try {
-      await runBackupNow({});
-    } catch (err) {
-      logger.error({ err }, "scheduled backup failed");
+/** The next HH:MM (local) strictly after `from`. */
+export function nextBackupDate(hour: number, minute: number, from: number = Date.now()): Date {
+  const next = new Date(from);
+  next.setHours(hour, minute, 0, 0);
+  if (next.getTime() <= from) next.setTime(next.getTime() + ONE_DAY_MS);
+  return next;
+}
+
+function startBackupScheduler(): void {
+  let nextAt: Date | null = null;
+  let configKey = "";
+
+  const tick = async (): Promise<void> => {
+    await configureBackupFromSettings();
+    const config = getBackupConfig();
+    if (!config.enabled || !config.dir) {
+      nextAt = null;
+      configKey = "";
+      return;
     }
-    scheduleNextBackup();
-  }, delay);
-  t.unref?.();
-  logger.info({ nextBackupAt: next.toISOString() }, "Next backup scheduled");
+
+    // A settings change (time or folder) re-arms the timer.
+    const key = `${config.hour}:${config.minute}:${config.dir}`;
+    if (!nextAt || key !== configKey) {
+      configKey = key;
+      nextAt = nextBackupDate(config.hour, config.minute);
+      logger.info({ nextBackupAt: nextAt.toISOString() }, "Next backup scheduled");
+      return;
+    }
+    if (Date.now() < nextAt.getTime()) return;
+
+    const check = await verifyBackupStorage();
+    if (!check.ok) {
+      logger.error({ reason: check.reason }, "Scheduled backup skipped — fix the backup folder");
+    } else {
+      try {
+        await runBackupNow({});
+      } catch (err) {
+        logger.error({ err }, "scheduled backup failed");
+      }
+    }
+    nextAt = nextBackupDate(config.hour, config.minute, Date.now() + 60_000);
+  };
+
+  void tick().catch((err) => logger.error({ err }, "backup scheduler start failed"));
+  const timer = setInterval(
+    () => void tick().catch((err) => logger.error({ err }, "backup scheduler tick failed")),
+    60_000,
+  );
+  timer.unref?.();
 }
 
 // Nudge the recipient of a still-pending handover. A handover parks a changeover until one
@@ -207,29 +240,40 @@ export async function remindPendingHandovers(): Promise<void> {
   }
 }
 
-// Submit a changeover that nobody has touched to QA, so an abandoned load cannot sit in
-// `active` for ever. The loading screen now refuses to close an unfinished changeover, so
-// without this a session where the operator simply walked away would have no path forward
-// at all — this is the counterpart to that interlock, not an unrelated tidy-up.
+// Close a changeover that nobody has touched, so an abandoned load cannot sit in `active` for
+// ever. The loading screen now refuses to close an unfinished changeover, so without this a
+// session where the operator simply walked away would have no path forward at all — this is the
+// counterpart to that interlock, not an unrelated tidy-up.
 //
-// Uses `completeLoadingStage`, the exact transition the END button triggers, so an
-// auto-submitted session is indistinguishable downstream from one the operator submitted.
-// An extra audit event records that it was automatic, so a QA officer can tell the two
-// apart — the same reasoning as loading_qa_mode distinguishing an auto-confirmed load.
+// A partially loaded session goes to QA (same transition the END button triggers when the gate is
+// on). A session with ZERO verified feeders is marked `incomplete` instead: there is nothing for QA
+// to confirm, and putting an empty load in the QA queue left it with no honest action. An extra
+// audit event records that either outcome was automatic, so a QA officer can tell it apart from an
+// operator submission — the same reasoning as loading_qa_mode distinguishing an auto-confirmed
+// load.
 //
 // Exported so the window logic can be exercised directly by a test rather than waiting ten
 // minutes for the interval to tick (same as remindPendingHandovers above).
 /**
- * How many of the session's BOM feeders have no scan yet.
+ * Verified and missing counts for the session's BOM feeders.
  *
- * This is the "N missing" that gets frozen onto the session at auto-submit time. It is computed
- * once, here, and never recomputed — QA working the queue afterwards would drive a live count to
- * zero and the flag would then read as a clean submission, which is the opposite of its purpose.
+ * A feeder counts as verified only when its scan has `status = 'ok'` — the exact rule the close
+ * interlock and the report use. Counting ANY scan here made a rejected feeder look verified, so a
+ * load with one bad scan could be treated as complete.
  *
- * A free-scan session (no BOM) has nothing to be missing from, so it is 0 rather than an error.
+ * `missing` is frozen onto the session at auto-submit time and never recomputed: QA working the
+ * queue afterwards would drive a live count to zero and the flag would then read as a clean
+ * submission, which is the opposite of its purpose.
+ *
+ * An approved BOM-verification skip is exempt (total 0), matching the close gate's escape hatch.
+ * A free-scan session has no BOM to be missing from, so it is also 0 rather than an error.
  */
-async function countMissingFeeders(sessionId: number, bomId: number | null): Promise<number> {
-  if (!bomId) return 0;
+async function countFeederCoverage(
+  sessionId: number,
+  bomId: number | null,
+  bomSkipApproved: boolean,
+): Promise<{ total: number; verified: number; missing: number }> {
+  if (!bomId || bomSkipApproved) return { total: 0, verified: 0, missing: 0 };
 
   const [bomItems, scans] = await Promise.all([
     db
@@ -237,29 +281,41 @@ async function countMissingFeeders(sessionId: number, bomId: number | null): Pro
       .from(bomItemsTable)
       .where(liveBomItemsWhere(bomId)),
     db
-      .selectDistinct({ feederNumber: scanRecordsTable.feederNumber })
+      .select({ feederNumber: scanRecordsTable.feederNumber })
       .from(scanRecordsTable)
-      .where(eq(scanRecordsTable.sessionId, sessionId)),
+      .where(and(eq(scanRecordsTable.sessionId, sessionId), eq(scanRecordsTable.status, "ok"))),
   ]);
 
-  const scanned = new Set(scans.map((row) => normalizeFeederNumber(row.feederNumber)));
-  return bomItems.filter((row) => !scanned.has(normalizeFeederNumber(row.feederNumber))).length;
+  // Count BOM ROWS, not distinct feeder numbers: the close gate and report count rows, so a
+  // duplicated BOM line has to weigh the same here as it does there.
+  const verifiedFeeders = new Set(scans.map((row) => normalizeFeederNumber(row.feederNumber)));
+  const verified = bomItems.filter((row) =>
+    verifiedFeeders.has(normalizeFeederNumber(row.feederNumber)),
+  ).length;
+
+  return { total: bomItems.length, verified, missing: bomItems.length - verified };
 }
 
 export async function autoSubmitStaleSessions(): Promise<void> {
   try {
-    // Candidates are selected entirely in the DATABASE's clock domain. Comparing a JS Date
-    // against a defaultNow() column skews by the local offset (5h30m here), which is what
-    // silently stopped the handover reminder ever firing — and a six-hour window is far more
-    // exposed to that than the ten-minute one above.
+    // Candidates are selected in the SAME clock domain the columns are written in. The API writes
+    // timestamp-without-time-zone columns from JavaScript Dates, which Drizzle serialises as UTC
+    // wall clock; `now()` is the database's LOCAL wall clock (5h30m ahead here). Comparing the two
+    // made the window (6h at the time) fire after roughly thirty minutes: a session started at
+    // 13:53 UTC wall was measured against a 13:56 local cutoff at 19:56 local.
+    // `(now() AT TIME ZONE 'UTC')` puts the cutoff back in the domain the rows use.
     //
     // "Inactive" is composed rather than read from a column because sessions has no
     // updated_at. start_time alone would be wrong: a changeover scanned continuously for
     // seven hours is not abandoned, and promoting it to QA mid-work would be a
-    // data-integrity fault rather than a tidy-up. Splices are deliberately not part of the
-    // signal — splice_records.changeover_id is a text column holding two different formats
-    // and cannot be joined reliably, and a status='active' session is not in the splicing
-    // phase anyway.
+    // data-integrity fault rather than a tidy-up. Accepting a handover counts too: it writes
+    // only operator_name, so without changeover_operators.accepted_at here the incoming
+    // operator could be submitted to QA minutes after taking the session over. Splices are
+    // deliberately not part of the signal — splice_records.changeover_id is a text column
+    // holding two different formats and cannot be joined reliably, and a status='active'
+    // session is not in the splicing phase anyway.
+    // ponytail: only acceptance resets the clock — a pending or re-armed handover keeps the
+    // older signal; add sessions.last_activity_at if a parked handover must hold the window.
     const stale = await db.execute<{ id: number }>(sql`
       SELECT s.id
       FROM sessions s
@@ -268,8 +324,9 @@ export async function autoSubmitStaleSessions(): Promise<void> {
         AND GREATEST(
               s.start_time,
               COALESCE((SELECT max(sc.scanned_at) FROM scan_records sc WHERE sc.session_id = s.id), s.start_time),
-              COALESCE(s.splicing_submitted_at, s.start_time)
-            ) < now() - make_interval(mins => ${AUTO_SUBMIT_IDLE_MS / 60_000}::int)
+              COALESCE(s.splicing_submitted_at, s.start_time),
+              COALESCE((SELECT max(ho.accepted_at) FROM changeover_operators ho WHERE ho.session_id = s.id), s.start_time)
+            ) < (now() AT TIME ZONE 'UTC') - make_interval(mins => ${AUTO_SUBMIT_IDLE_MS / 60_000}::int)
     `);
     const candidates = (stale as unknown as { rows?: Array<{ id: number }> }).rows ?? [];
 
@@ -285,16 +342,74 @@ export async function autoSubmitStaleSessions(): Promise<void> {
           panelName: sessionsTable.panelName,
           operatorName: sessionsTable.operatorName,
           bomId: sessionsTable.bomId,
+          bomVerificationSkipped: sessionsTable.bomVerificationSkipped,
+          bomSkipApprovalAt: sessionsTable.bomSkipApprovalAt,
         })
         .from(sessionsTable)
         .where(and(eq(sessionsTable.id, candidate.id), eq(sessionsTable.status, "active")));
       if (!session) continue;
 
-      // Counted BEFORE the status change, so the number reflects the state the operator left it in.
-      const missingCount = await countMissingFeeders(session.id, session.bomId);
+      // Counted BEFORE the status change, so the numbers reflect the state the operator left it in.
+      const bomSkipApproved =
+        session.bomVerificationSkipped === true && session.bomSkipApprovalAt != null;
+      const { total, verified, missing } = await countFeederCoverage(
+        session.id,
+        session.bomId,
+        bomSkipApproved,
+      );
 
+      // ZERO verified feeders is not a submission — the operator never loaded the BOM. Sending
+      // this to QA as `pending_qa` put an empty load in the QA queue with no action that could
+      // honestly clear it. `incomplete` is terminal: history/read-only, out of the QA queue and
+      // the active board, with the BOM frozen as it stood when the load was abandoned.
+      if (total > 0 && verified === 0) {
+        const closedAt = new Date();
+        const frozenBom = await freezeBomSnapshot(session.id);
+        const moved = await db
+          .update(sessionsTable)
+          .set({
+            status: "incomplete",
+            endTime: closedAt,
+            autoSubmittedAt: closedAt,
+            autoSubmittedMissingCount: missing,
+            // `length > 0` matters: `[]` is truthy and would replace the report's live-BOM
+            // fallback with an empty BOM (same reasoning as PATCH /sessions/:id).
+            ...(frozenBom && frozenBom.length > 0 ? { bomSnapshot: frozenBom } : {}),
+          })
+          .where(and(eq(sessionsTable.id, session.id), eq(sessionsTable.status, "active")))
+          .returning({ id: sessionsTable.id });
+        if (moved.length === 0) continue; // moved on in the meantime; nothing to record
+
+        queueSessionReportArchive(session.id);
+
+        await pushNotification({
+          type: "warning",
+          message: `Session #${session.id} — auto-closed as incomplete (0 of ${total} feeders verified)`,
+          detail: [session.panelName, session.operatorName].filter(Boolean).join(" · ") || undefined,
+          entityId: String(session.id),
+          eventClass: "qa_request",
+          targetRole: "qa",
+          relatedEntityType: "session",
+          relatedEntityId: String(session.id),
+        });
+
+        await auditLog({
+          event: "SESSION_AUTO_SUBMITTED_STALE",
+          sessionId: String(session.id),
+          detail:
+            `No activity for over ${AUTO_SUBMIT_IDLE_MS / ONE_HOUR_MS}h — marked incomplete automatically ` +
+            `without an operator, 0 of ${total} feeder(s) verified, ${missing} missing at that moment.`,
+        });
+
+        submitted += 1;
+        continue;
+      }
+
+      // Partial load: force it to QA even when the loading gate is off. All-verified keeps the
+      // gate's own behaviour, exactly like a human submit.
       const result = await completeLoadingStage(session.id, session, undefined, undefined, {
-        missingCount,
+        missingCount: missing,
+        forceQa: missing > 0,
       });
       if (result === null) continue; // moved on in the meantime; nothing to record
 
@@ -303,7 +418,10 @@ export async function autoSubmitStaleSessions(): Promise<void> {
       if (result === "pending_qa") {
         await pushNotification({
           type: "warning",
-          message: `Session #${session.id} — loading complete, awaiting QA quality confirmation`,
+          message:
+            missing > 0
+              ? `Session #${session.id} — auto-submitted incomplete (${missing} feeder${missing === 1 ? "" : "s"} missing); QA review required`
+              : `Session #${session.id} — loading complete, awaiting QA quality confirmation`,
           detail: [session.panelName, session.operatorName].filter(Boolean).join(" · ") || undefined,
           entityId: String(session.id),
           eventClass: "qa_request",
@@ -313,19 +431,20 @@ export async function autoSubmitStaleSessions(): Promise<void> {
         });
       }
 
+      const outcome = result === "pending_qa" ? "submitted to QA" : "auto-confirmed";
       await auditLog({
         event: "SESSION_AUTO_SUBMITTED_STALE",
         sessionId: String(session.id),
         detail:
-          `No activity for over ${AUTO_SUBMIT_IDLE_MS / ONE_HOUR_MS}h — submitted to QA automatically (${result}) ` +
-          `without an operator, ${missingCount} feeder(s) missing at that moment.`,
+          `No activity for over ${AUTO_SUBMIT_IDLE_MS / ONE_HOUR_MS}h — ${outcome} automatically ` +
+          `without an operator, ${missing} feeder(s) missing at that moment.`,
       });
 
       submitted += 1;
     }
 
     if (submitted > 0) {
-      logger.info({ count: submitted }, "stale sessions auto-submitted");
+      logger.info({ count: submitted }, "stale sessions resolved automatically");
     }
   } catch (err) {
     logger.warn({ err }, "autoSubmitStaleSessions failed");

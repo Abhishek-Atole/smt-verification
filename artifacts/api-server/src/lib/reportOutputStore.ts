@@ -11,15 +11,20 @@ import { logger } from "./logger";
 
 const CACHE_TTL_MS = 10_000;
 
-// Archival off, client folder off. On a fresh install (or if the migration
-// hasn't run) nothing is written anywhere and downloads behave as before.
+// Archival off. On a fresh install (or if the migration hasn't run) nothing is
+// written anywhere and downloads behave as before.
 const DEFAULT_SETTINGS: ReportOutputSettings = {
   id: true,
-  clientFolderEnabled: false,
-  folderLabel: null,
-  organizeSubfolders: true,
-  archiveEnabled: false,
+  archiveEnabled: true,
   archiveRoot: null,
+  mirrorEnabled: false,
+  networkRoot: null,
+  failPolicy: "allow",
+  backupEnabled: true,
+  backupFolder: null,
+  backupSchedule: "02:00",
+  backupRetentionDays: 30,
+  backupIncludeArchiveIndex: false,
   updatedBy: null,
   updatedAt: new Date(0),
 };

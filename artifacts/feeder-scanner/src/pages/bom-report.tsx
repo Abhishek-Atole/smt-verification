@@ -11,7 +11,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { format } from "date-fns";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable"; import { logger } from "../lib/logger";
-import { saveReportFile } from "@/lib/reportFolder";
+import { saveReportFile } from "@/lib/download";
 const NAVY: [number, number, number] = [0, 51, 102];
 const WHITE: [number, number, number] = [255, 255, 255];
 const LIGHT_ROW: [number, number, number] = [220, 230, 242];
@@ -185,8 +185,8 @@ export default function BomReport() {
       {/* Header */}
       <div className="space-y-2">
         <h1 className="text-3xl font-bold">{reportData.name}</h1>
-        <p className="text-gray-600">{reportData.description}</p>
-        <p className="text-sm text-gray-500">
+        <p className="text-muted-foreground">{reportData.description}</p>
+        <p className="text-sm text-muted-foreground">
           Report generated on {format(reportData.generatedAt, "PPpp")}
         </p>
       </div>
@@ -195,7 +195,7 @@ export default function BomReport() {
       <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
         <Card>
           <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium text-gray-600 flex items-center gap-2">
+            <CardTitle className="text-sm font-medium text-muted-foreground flex items-center gap-2">
               <Package className="w-4 h-4" />
               Total Components
             </CardTitle>
@@ -207,7 +207,7 @@ export default function BomReport() {
 
         <Card>
           <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium text-gray-600 flex items-center gap-2">
+            <CardTitle className="text-sm font-medium text-muted-foreground flex items-center gap-2">
               <Tags className="w-4 h-4" />
               Unique Manufacturers
             </CardTitle>
@@ -219,7 +219,7 @@ export default function BomReport() {
 
         <Card>
           <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium text-gray-600 flex items-center gap-2">
+            <CardTitle className="text-sm font-medium text-muted-foreground flex items-center gap-2">
               <FileText className="w-4 h-4" />
               Unique Suppliers
             </CardTitle>
@@ -231,7 +231,7 @@ export default function BomReport() {
 
         <Card>
           <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium text-gray-600">Total Quantity</CardTitle>
+            <CardTitle className="text-sm font-medium text-muted-foreground">Total Quantity</CardTitle>
           </CardHeader>
           <CardContent>
             <p className="text-2xl font-bold">{reportData.summary.totalQuantity}</p>

@@ -546,9 +546,9 @@ export default function SessionActive() {
   };
 
   const getScannedValueStyle = (row: SessionScanLogRow) => {
-    if (row.status === "failed") return "text-[#B91C1C] font-bold";
+    if (row.status === "failed") return "text-destructive font-bold";
     if (["mpn2", "mpn3", "mpn4", "mpn5", "mpn6", "mpn7", "mpn8"].includes(row.matchedField ?? "")) return "text-[#B45309] font-bold";
-    return "text-[#15803D] font-bold";
+    return "text-success font-bold";
   };
 
   const getScannedValueSuffix = (row: SessionScanLogRow) => {
@@ -1827,9 +1827,9 @@ export default function SessionActive() {
       <div className="relative w-full space-y-4 px-4 py-4 md:px-6">
         {/* Decorative background blobs */}
         <div className="pointer-events-none fixed inset-0 overflow-hidden">
-          <div className="absolute -left-24 top-[-6rem] h-72 w-72 rounded-full bg-amber-500/10 blur-3xl" />
-          <div className="absolute right-[-5rem] top-24 h-80 w-80 rounded-full bg-slate-500/10 blur-3xl" />
-          <div className="absolute bottom-[-8rem] left-1/2 h-96 w-96 -translate-x-1/2 rounded-full bg-emerald-500/10 blur-3xl" />
+          <div className="absolute -left-24 top-[-6rem] h-72 w-72 rounded-full bg-[#FFF4E5]0/10 blur-3xl" />
+          <div className="absolute right-[-5rem] top-24 h-80 w-80 rounded-full bg-muted blur-3xl" />
+          <div className="absolute bottom-[-8rem] left-1/2 h-96 w-96 -translate-x-1/2 rounded-full bg-success/10 blur-3xl" />
         </div>
 
         {/* Header - Responsive */}
@@ -1846,7 +1846,7 @@ export default function SessionActive() {
           <div className="flex items-center gap-2 sm:gap-4 ml-auto sm:ml-0 w-full sm:w-auto justify-between sm:justify-end">
             <div className="flex items-center gap-2">
               {isFreeScan && (
-                <div className="px-2 py-1 sm:px-3 sm:py-1.5 bg-amber-100 dark:bg-amber-900/30 border border-amber-300 dark:border-amber-700 rounded-sm text-xs sm:text-sm font-bold text-amber-800 dark:text-amber-400">
+                <div className="px-2 py-1 sm:px-3 sm:py-1.5 bg-[#FFF4E5] dark:bg-[#FFF4E5]/10 border border-[#B8860B]/50 dark:border-[#FFF4E5]/20 rounded-sm text-xs sm:text-sm font-bold text-[#B8860B] dark:text-[#F1B25B]">
                   FREE SCAN
                 </div>
               )}
@@ -2105,36 +2105,36 @@ export default function SessionActive() {
 
               {/* Pending Verification Alert */}
               {pendingVerification && verificationMode === "MANUAL" && (
-                <div className="bg-blue-50 dark:bg-blue-950 border-2 border-blue-400 p-3 sm:p-4 rounded-lg space-y-3">
-                  <div className="text-sm font-semibold text-blue-900 dark:text-blue-100">⏳ MANUAL VERIFICATION PENDING</div>
+                <div className="bg-accent dark:bg-accent border-2 border-ring p-3 sm:p-4 rounded-lg space-y-3">
+                  <div className="text-sm font-semibold text-accent-foreground dark:text-accent-foreground">⏳ MANUAL VERIFICATION PENDING</div>
                   
                   {/* Feeder Info */}
-                  <div className="bg-white dark:bg-blue-900/20 p-2 rounded border border-blue-200 dark:border-blue-700">
-                    <p className="text-xs text-blue-600 dark:text-blue-300 font-bold">FEEDER NUMBER:</p>
-                    <p className="text-sm sm:text-base font-mono font-bold text-blue-900 dark:text-blue-100">
+                  <div className="bg-card dark:bg-accent/40 p-2 rounded border border-border dark:border-accent/40">
+                    <p className="text-xs text-accent-foreground/80 dark:text-accent-foreground font-bold">FEEDER NUMBER:</p>
+                    <p className="text-sm sm:text-base font-mono font-bold text-accent-foreground dark:text-accent-foreground">
                       {pendingVerification.feederNumber}
-                      {caseConverted && <span className="text-orange-600 dark:text-orange-400 text-xs ml-2">(AUTO-UPPERCASE)</span>}
+                      {caseConverted && <span className="text-[#B8860B] dark:text-[#F1B25B] text-xs ml-2">(AUTO-UPPERCASE)</span>}
                     </p>
                     {pendingVerification.partNumber && (
-                      <p className="text-xs text-blue-700 dark:text-blue-200 mt-1">Part: {pendingVerification.partNumber}</p>
+                      <p className="text-xs text-accent-foreground dark:text-accent-foreground mt-1">Part: {pendingVerification.partNumber}</p>
                     )}
                   </div>
 
                   {/* MPN / Internal ID Info */}
                   {pendingVerification.mpnOrInternalId && (
-                    <div className="bg-white dark:bg-blue-900/20 p-2 rounded border border-blue-200 dark:border-blue-700">
-                      <p className="text-xs text-blue-600 dark:text-blue-300 font-bold">
+                    <div className="bg-card dark:bg-accent/40 p-2 rounded border border-border dark:border-accent/40">
+                      <p className="text-xs text-accent-foreground/80 dark:text-accent-foreground font-bold">
                         {pendingVerification.internalIdType === "mpn" ? "MPN / PART NUMBER" : "INTERNAL ID"}:
                       </p>
-                      <p className="text-sm sm:text-base font-mono font-bold text-blue-900 dark:text-blue-100">
+                      <p className="text-sm sm:text-base font-mono font-bold text-accent-foreground dark:text-accent-foreground">
                         {pendingVerification.mpnOrInternalId}
-                        {pendingVerification.caseConverted && <span className="text-orange-600 dark:text-orange-400 text-xs ml-2">(AUTO-UPPERCASE)</span>}
+                        {pendingVerification.caseConverted && <span className="text-[#B8860B] dark:text-[#F1B25B] text-xs ml-2">(AUTO-UPPERCASE)</span>}
                       </p>
                     </div>
                   )}
 
                   <Button
-                    className="w-full bg-white text-navy border-navy border-2 hover:bg-gray-50 font-bold"
+                    className="w-full bg-card text-primary border-primary border-2 hover:bg-accent font-bold"
                     onClick={() => handleVerifyPendingScan()}
                     disabled={verificationLocked || verificationInProgress}
                   >
@@ -2147,7 +2147,7 @@ export default function SessionActive() {
                     ref={verifyScanRef}
                     autoFocus
                     aria-label="Scan accept barcode or press Enter to confirm"
-                    className="w-full text-center text-xs font-mono tracking-widest bg-white/70 dark:bg-blue-900/20 border border-blue-300 dark:border-blue-700 rounded px-2 py-1 text-blue-900 dark:text-blue-100 placeholder:text-blue-400"
+                    className="w-full text-center text-xs font-mono tracking-widest bg-card/70 dark:bg-accent/40 border border-border dark:border-accent/40 rounded px-2 py-1 text-accent-foreground dark:text-accent-foreground placeholder:text-accent-foreground/50"
                     placeholder="Scan ✓ accept barcode or press ENTER"
                     autoComplete="off"
                     onChange={(e) => {
@@ -2172,12 +2172,12 @@ export default function SessionActive() {
                 {handoverGivenAway && (
                   <div
                     role="alert"
-                    className="mb-3 rounded-lg border-2 border-amber-400 bg-amber-50 dark:bg-amber-950/40 p-3 sm:p-4"
+                    className="mb-3 rounded-lg border-2 border-[#B8860B]/50 bg-[#FFF4E5] dark:bg-[#FFF4E5]/10 p-3 sm:p-4"
                   >
-                    <div className="font-bold text-amber-900 dark:text-amber-200">
+                    <div className="font-bold text-[#B8860B] dark:text-[#F1B25B]">
                       ⇄ HANDED OVER — READ ONLY
                     </div>
-                    <div className="mt-1 text-sm text-amber-800 dark:text-amber-300">
+                    <div className="mt-1 text-sm text-[#B8860B] dark:text-[#F1B25B]">
                       You gave this changeover to{" "}
                       <span className="font-bold">{handoverGivenAway.toName ?? "another operator"}</span>
                       {handoverGivenAway.status === "pending" ? (
@@ -2262,7 +2262,7 @@ export default function SessionActive() {
                         type="button"
                         variant="outline"
                         title="Declare a component substitution for the current feeder"
-                        className="shrink-0 h-10 sm:h-12 lg:h-14 px-3 sm:px-4 font-bold border-amber-500 text-amber-700 hover:bg-amber-50 dark:text-amber-300 dark:hover:bg-amber-950/30"
+                        className="shrink-0 h-10 sm:h-12 lg:h-14 px-3 sm:px-4 font-bold border-[#B8860B]/50 text-[#B8860B] hover:bg-[#FFF4E5] dark:text-[#F1B25B] dark:hover:bg-[#FFF4E5]/10"
                         disabled={!!handoverGivenAway}
                         onClick={() =>
                           setDeviationDraft({
@@ -2278,7 +2278,7 @@ export default function SessionActive() {
                   </div>
                   {scanStep === "spool" && !needsAlternateSelection && !pendingVerification && (
                     <div className="w-full space-y-1 sm:space-y-2">
-                      <div className="bg-slate-50 dark:bg-slate-900 border border-primary/40 p-2 sm:p-3 lg:p-4 rounded text-center">
+                      <div className="bg-muted/50 dark:bg-primary border border-primary/40 p-2 sm:p-3 lg:p-4 rounded text-center">
                         {/* The feeder number is the one thing the operator must confirm from a
                             distance, so it carries the size — matching the PASS/FAIL banner
                             below. The "selected" caption stays small: it is scaffolding, not
@@ -2292,15 +2292,15 @@ export default function SessionActive() {
                         </p>
                       </div>
                       
-                      <div className="bg-blue-50 dark:bg-blue-900/30 border border-blue-300 dark:border-blue-700 p-2 sm:p-3 rounded-lg">
-                        <p className="text-xs font-bold text-blue-900 dark:text-blue-100 mb-2">📝 STEP 2: MPN/INTERNAL ID</p>
-                        <p className="text-xs text-blue-800 dark:text-blue-200">
+                      <div className="bg-accent dark:bg-accent/40 border border-border dark:border-accent/40 p-2 sm:p-3 rounded-lg">
+                        <p className="text-xs font-bold text-accent-foreground dark:text-accent-foreground mb-2">📝 STEP 2: MPN/INTERNAL ID</p>
+                        <p className="text-xs text-accent-foreground dark:text-accent-foreground">
                           • Scan the MPN or Internal ID for verification
                         </p>
-                        <p className="text-xs text-blue-800 dark:text-blue-200">
+                        <p className="text-xs text-accent-foreground dark:text-accent-foreground">
                           • Press <strong>ENTER</strong> to skip verification
                         </p>
-                        <p className="text-xs text-blue-700 dark:text-blue-300 mt-2 italic">
+                        <p className="text-xs text-accent-foreground dark:text-accent-foreground mt-2 italic">
                           ⓘ Required MPN/Internal ID is enforced in both AUTO and MANUAL modes
                         </p>
                       </div>
@@ -2308,7 +2308,7 @@ export default function SessionActive() {
                   )}
                   {scanStep === "lot" && !needsAlternateSelection && !pendingVerification && (
                     <div className="w-full space-y-1 sm:space-y-2">
-                      <div className="bg-slate-50 dark:bg-slate-900 border border-primary/40 p-2 sm:p-3 lg:p-4 rounded text-center">
+                      <div className="bg-muted/50 dark:bg-primary border border-primary/40 p-2 sm:p-3 lg:p-4 rounded text-center">
                         {/* The feeder number is the one thing the operator must confirm from a
                             distance, so it carries the size — matching the PASS/FAIL banner
                             below. The "selected" caption stays small: it is scaffolding, not
@@ -2322,12 +2322,12 @@ export default function SessionActive() {
                         </p>
                       </div>
 
-                      <div className="bg-blue-50 dark:bg-blue-900/30 border border-blue-300 dark:border-blue-700 p-2 sm:p-3 rounded-lg">
-                        <p className="text-xs font-bold text-blue-900 dark:text-blue-100 mb-2">🏷️ STEP 3: LOT CODE</p>
-                        <p className="text-xs text-blue-800 dark:text-blue-200">
+                      <div className="bg-accent dark:bg-accent/40 border border-border dark:border-accent/40 p-2 sm:p-3 rounded-lg">
+                        <p className="text-xs font-bold text-accent-foreground dark:text-accent-foreground mb-2">🏷️ STEP 3: LOT CODE</p>
+                        <p className="text-xs text-accent-foreground dark:text-accent-foreground">
                           • Scan lot code or press <strong>Skip</strong>
                         </p>
-                        <p className="text-xs text-blue-800 dark:text-blue-200">
+                        <p className="text-xs text-accent-foreground dark:text-accent-foreground">
                           • Press <strong>ENTER</strong> to submit value
                         </p>
                       </div>
@@ -2343,11 +2343,11 @@ export default function SessionActive() {
           <div className="h-20 sm:h-24 lg:h-32 xl:h-40 flex items-center justify-center shrink-0">
             {lastScanResult ? (
               <div className={`w-full h-full flex flex-col items-center justify-center rounded-xl border-2 shadow-lg transition-all gap-1 sm:gap-2 p-2 sm:p-3 lg:p-4 ${
-                lastScanResult.status === "ok" ? "bg-green-50 dark:bg-green-950/30 border-green-500 text-green-700 dark:text-green-300" :
-                lastScanResult.status === "splice" ? "bg-amber-50 dark:bg-amber-950/30 border-amber-400 text-amber-600 dark:text-amber-400" :
+                lastScanResult.status === "ok" ? "bg-success/10  border-success text-success dark:text-success" :
+                lastScanResult.status === "splice" ? "bg-[#FFF4E5] dark:bg-[#FFF4E5]/10 border-[#B8860B]/50 text-[#B8860B] dark:text-[#F1B25B]" :
                 lastScanResult.msg?.includes("ALREADY") || lastScanResult.msg?.includes("DUPLICATE") ? 
-                  "bg-orange-50 dark:bg-orange-950/30 border-orange-400 text-orange-700 dark:text-orange-300" :
-                "bg-red-50 dark:bg-red-950/30 border-red-500 text-red-700 dark:text-red-300"
+                  "bg-[#FFF4E5]/70 dark:bg-[#FFF4E5]/10 border-[#B8860B]/50 text-[#B8860B] dark:text-[#F1B25B]" :
+                "bg-destructive/10 dark:bg-destructive/20 border-destructive/70 text-destructive dark:text-destructive"
               }`}>
                 <div className="flex items-center gap-1 sm:gap-2 lg:gap-3">
                   {lastScanResult.status === "ok" && <CheckCircle2 className="w-6 h-6 sm:w-8 sm:h-8 lg:w-10 lg:h-10" />}
@@ -2382,7 +2382,7 @@ export default function SessionActive() {
                 <CardTitle className="text-xs sm:text-sm font-bold tracking-wider uppercase text-muted-foreground">Log</CardTitle>
                 <div className="flex items-center gap-2 sm:gap-4 text-xs sm:text-sm font-bold">
                   <span className="text-primary">{scanLogRows.length || session.scans.length}</span>
-                  <span className="text-amber-500">{splicingRecords.length}S</span>
+                  <span className="text-[#B8860B]">{splicingRecords.length}S</span>
                 </div>
               </div>
             </CardHeader>
@@ -2400,10 +2400,10 @@ export default function SessionActive() {
                 <div className="p-2 sm:p-3 space-y-2">
                   {/* Splice records first (inline, amber) */}
                   {splices && splices.length > 0 && splices.map((sp) => (
-                    <div key={`splice-${sp.id}`} className="flex w-full flex-col gap-2 rounded-2xl border border-amber-200 bg-amber-50 p-3 text-xs shadow-sm dark:bg-amber-950/20 dark:border-amber-800 sm:flex-row sm:items-center sm:justify-between">
+                    <div key={`splice-${sp.id}`} className="flex w-full flex-col gap-2 rounded-2xl border border-[#FFF4E5] bg-[#FFF4E5] p-3 text-xs shadow-sm dark:bg-[#FFF4E5]/10 dark:border-[#FFF4E5]/20 sm:flex-row sm:items-center sm:justify-between">
                       <div className="flex flex-wrap items-center gap-2 min-w-0">
-                        <Scissors className="w-3 h-3 text-amber-600 shrink-0" />
-                        <span className="font-bold text-amber-700 dark:text-amber-400 w-10 truncate">SPLICD</span>
+                        <Scissors className="w-3 h-3 text-[#B8860B] shrink-0" />
+                        <span className="font-bold text-[#B8860B] dark:text-[#F1B25B] w-10 truncate">SPLICD</span>
                         <span className="font-bold text-sm truncate">{sp.feederNumber}</span>
                         <span className="text-muted-foreground text-xs truncate">{sp.oldSpoolBarcode?.substring(0, 8)}... → {sp.newSpoolBarcode?.substring(0, 8)}...</span>
                         {sp.durationSeconds != null && <span className="text-muted-foreground text-xs">{sp.durationSeconds}s</span>}
@@ -2417,7 +2417,7 @@ export default function SessionActive() {
                     <ScrollArea className="h-[42vh] w-full rounded-none">
                       <div className="w-full overflow-x-auto">
                         <table className="min-w-full border-collapse font-mono text-[0.6875rem] sm:text-xs lg:text-sm">
-                        <thead className="sticky top-0 z-20 bg-slate-900 text-white">
+                        <thead className="sticky top-0 z-20 bg-primary text-white">
                           <tr>
                             <th className="px-2 py-2 text-left font-bold whitespace-nowrap">Time</th>
                             <th className="px-2 py-2 text-left font-bold whitespace-nowrap">Feeder No.</th>
@@ -2425,7 +2425,7 @@ export default function SessionActive() {
                             <th className="px-2 py-2 text-left font-bold whitespace-nowrap">Component</th>
                             <th className="px-2 py-2 text-left font-bold whitespace-nowrap">Package</th>
                             <th className="px-2 py-2 text-left font-bold whitespace-nowrap">Internal P/N</th>
-                            <th className="px-2 py-2 text-left font-bold whitespace-nowrap text-[#1D4ED8]">Expected MPN</th>
+                            <th className="px-2 py-2 text-left font-bold whitespace-nowrap text-accent-foreground">Expected MPN</th>
                             <th className="px-2 py-2 text-left font-bold whitespace-nowrap">Scanned (Actual)</th>
                             <th className="px-2 py-2 text-left font-bold whitespace-nowrap">Matched As</th>
                             <th className="px-2 py-2 text-left font-bold whitespace-nowrap">Lot Code</th>
@@ -2444,7 +2444,7 @@ export default function SessionActive() {
                             scanLogRows.map((row, index) => (
                               <tr
                                 key={`scan-${row.id}-${index}`}
-                                className={`border-t border-border/60 ${index % 2 === 1 ? "bg-slate-50/70 dark:bg-slate-950/15" : "bg-background"} scan-row-slide-in`}
+                                className={`border-t border-border/60 ${index % 2 === 1 ? "bg-muted/50" : "bg-background"} scan-row-slide-in`}
                               >
                                 <td className="px-2 py-2 whitespace-nowrap text-muted-foreground">{format(new Date(row.scannedAt), "hh:mm:ss a")}</td>
                                 <td className="px-2 py-2 whitespace-nowrap font-bold">{row.feederNumber}</td>
@@ -2452,17 +2452,17 @@ export default function SessionActive() {
                                 <td className="px-2 py-2 whitespace-nowrap">{row.bom.componentDesc || "—"}</td>
                                 <td className="px-2 py-2 whitespace-nowrap">{row.bom.packageSize || "—"}</td>
                                 <td className="px-2 py-2 whitespace-nowrap">{row.bom.internalPartNumber || "—"}</td>
-                                <td className="px-2 py-2 whitespace-nowrap text-[#1D4ED8] font-semibold">{row.bom.expectedMpns.length > 0 ? row.bom.expectedMpns.join(" / ") : "—"}</td>
+                                <td className="px-2 py-2 whitespace-nowrap text-accent-foreground font-semibold">{row.bom.expectedMpns.length > 0 ? row.bom.expectedMpns.join(" / ") : "—"}</td>
                                 <td className={`px-2 py-2 whitespace-nowrap ${getScannedValueStyle(row)}`}>{row.scannedValue}{getScannedValueSuffix(row)}</td>
                                 <td className="px-2 py-2 whitespace-nowrap">{formatMatchedAs(row)}</td>
                                 <td className="px-2 py-2 whitespace-nowrap">{row.lotCode || "—"}</td>
                                 <td className="px-2 py-2 whitespace-nowrap">
-                                  <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[0.625rem] font-bold uppercase tracking-wider ${row.verificationMode === "AUTO" ? "bg-blue-100 text-[#1D4ED8]" : "bg-amber-100 text-[#B45309]"}`}>
+                                  <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[0.625rem] font-bold uppercase tracking-wider ${row.verificationMode === "AUTO" ? "bg-accent text-accent-foreground" : "bg-[#FFF4E5] text-[#B45309]"}`}>
                                     {row.verificationMode}
                                   </span>
                                 </td>
                                 <td className="px-2 py-2 whitespace-nowrap">
-                                  <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[0.625rem] font-bold uppercase tracking-wider ${row.status === "verified" ? "bg-green-100 text-[#15803D]" : row.status === "duplicate" ? "bg-amber-100 text-[#B45309]" : "bg-red-100 text-[#B91C1C]"}`}>
+                                  <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[0.625rem] font-bold uppercase tracking-wider ${row.status === "verified" ? "bg-success/10 text-success" : row.status === "duplicate" ? "bg-[#FFF4E5] text-[#B45309]" : "bg-destructive/10 text-destructive"}`}>
                                     {row.status}
                                   </span>
                                 </td>
@@ -2500,9 +2500,9 @@ export default function SessionActive() {
               )}
 
               {isSplicingPendingQa && user?.role === "operator" && (
-                <div className="border-t border-border bg-amber-50 dark:bg-amber-900/20 p-4 flex items-center gap-3">
-                  <Loader2 className="w-5 h-5 animate-spin text-amber-600 dark:text-amber-400 shrink-0" />
-                  <div className="text-sm text-amber-800 dark:text-amber-300">
+                <div className="border-t border-border bg-[#FFF4E5] dark:bg-[#FFF4E5]/10 p-4 flex items-center gap-3">
+                  <Loader2 className="w-5 h-5 animate-spin text-[#B8860B] dark:text-[#F1B25B] shrink-0" />
+                  <div className="text-sm text-[#B8860B] dark:text-[#F1B25B]">
                     <div className="font-bold">Splicing submitted — awaiting QA 200% verification.</div>
                     <div className="text-xs mt-0.5">QA must approve every splice before the changeover closes. This screen will advance to the report automatically.</div>
                   </div>
@@ -2570,7 +2570,7 @@ export default function SessionActive() {
                             <span className="font-bold font-mono text-xs shrink-0">{feederNum}</span>
                             {hasSplice && (
                               <span title="Spool replaced">
-                                <Scissors className="w-3 h-3 text-amber-500 shrink-0" />
+                                <Scissors className="w-3 h-3 text-[#B8860B] shrink-0" />
                               </span>
                             )}
                             {!primary?.isAlternate && <span className="text-xs font-bold text-success px-1.5 py-0.5 bg-success/10 rounded-full shrink-0 whitespace-nowrap">PRIMARY</span>}
@@ -2588,10 +2588,10 @@ export default function SessionActive() {
                                 }
                                 className={`text-xs font-bold px-1.5 py-0.5 rounded-full shrink-0 whitespace-nowrap border ${
                                   deviation.qaStatus === "approved"
-                                    ? "bg-emerald-100 text-emerald-800 border-emerald-400 dark:bg-emerald-950/40 dark:text-emerald-300"
+                                    ? "bg-success/10 text-success border-success/40 dark:text-success"
                                     : deviation.qaStatus === "rejected"
                                       ? "bg-destructive/10 text-destructive border-destructive/40"
-                                      : "bg-amber-100 text-amber-800 border-amber-400 dark:bg-amber-950/40 dark:text-amber-300"
+                                      : "bg-[#FFF4E5] text-[#B8860B] border-[#B8860B]/50 dark:bg-[#FFF4E5]/10 dark:text-[#F1B25B]"
                                 }`}
                               >
                                 DEVIATION
@@ -2641,14 +2641,14 @@ export default function SessionActive() {
 
                       {/* ALTERNATE ITEMS (if any) */}
                       {alternates && alternates.length > 0 && (
-                        <div className="ml-2 space-y-1 pl-2 border-l-2 border-amber-300/50 w-full overflow-hidden">
+                        <div className="ml-2 space-y-1 pl-2 border-l-2 border-[#B8860B]/50/50 w-full overflow-hidden">
                           {alternates.map((altItem) => (
                             <div
                               key={`alt-${feederNum}-${altItem.id}`}
-                              className="flex items-start justify-between p-1.5 rounded border border-amber-200/50 bg-amber-50/30 dark:bg-amber-950/20 text-xs gap-2 min-w-0"
+                              className="flex items-start justify-between p-1.5 rounded border border-[#FFF4E5] bg-[#FFF4E5]/30 dark:bg-[#FFF4E5]/10 text-xs gap-2 min-w-0"
                             >
                               <div className="flex flex-col min-w-0 flex-1 gap-0.5">
-                                <span className="text-amber-600 dark:text-amber-400 font-bold shrink-0">ALT</span>
+                                <span className="text-[#B8860B] dark:text-[#F1B25B] font-bold shrink-0">ALT</span>
                                 <span className="text-muted-foreground truncate font-medium">{altItem.partNumber}</span>
                                 {altItem.expectedMpn && (
                                   <div className="text-muted-foreground font-mono text-xs truncate">
@@ -2673,8 +2673,8 @@ export default function SessionActive() {
 
             {/* Splice summary */}
             {splicingRecords.length > 0 && (
-              <div className="p-2 border-t border-border bg-amber-50/50 dark:bg-amber-950/20 shrink-0">
-                <div className="text-xs font-bold text-amber-600 dark:text-amber-400 tracking-wider mb-2 flex items-center gap-1">
+              <div className="p-2 border-t border-border bg-[#FFF4E5]/50 dark:bg-[#FFF4E5]/10 shrink-0">
+                <div className="text-xs font-bold text-[#B8860B] dark:text-[#F1B25B] tracking-wider mb-2 flex items-center gap-1">
                   <Scissors className="w-3 h-3" /> {splicingRecords.length} SPLICES
                 </div>
                 <div className="space-y-0.5">
@@ -2715,18 +2715,18 @@ export default function SessionActive() {
 
       {showCompletionOverlay && user?.role === "operator" && (String(session.status) === "active" || String(session.status) === "pending_qa") && (
         <div className="fixed inset-0 z-[10000] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-2xl rounded-xl border border-amber-400/50 bg-card p-8 sm:p-10 shadow-2xl text-center">
-            <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-amber-100 dark:bg-amber-900/40">
-              <CheckCircle2 className="h-8 w-8 text-amber-600 dark:text-amber-400" />
+          <div className="w-full max-w-2xl rounded-xl border border-[#B8860B]/50/50 bg-card p-8 sm:p-10 shadow-2xl text-center">
+            <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-[#FFF4E5] dark:bg-[#FFF4E5]/10">
+              <CheckCircle2 className="h-8 w-8 text-[#B8860B] dark:text-[#F1B25B]" />
             </div>
-            <div className="text-2xl sm:text-4xl font-black tracking-tight text-amber-600 dark:text-amber-400">
+            <div className="text-2xl sm:text-4xl font-black tracking-tight text-[#B8860B] dark:text-[#F1B25B]">
               VERIFICATION COMPLETE
             </div>
             <p className="mt-3 text-sm sm:text-base text-muted-foreground">
               {requiredFeedsVerifiedCount} / {totalRequiredFeeders} feeders verified.
             </p>
             {qaNotified ? (
-              <div className="mx-auto mt-6 max-w-md rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+              <div className="mx-auto mt-6 max-w-md rounded-lg border border-[#FFF4E5] bg-[#FFF4E5] p-4 text-sm text-[#B8860B] dark:border-[#FFF4E5]/20 dark:bg-[#FFF4E5]/10 dark:text-[#F1B25B]">
                 <div className="flex items-center justify-center gap-2 font-bold text-base">
                   <Loader2 className="h-4 w-4 animate-spin" /> Awaiting QA Confirmation
                 </div>
@@ -2735,7 +2735,7 @@ export default function SessionActive() {
                 </p>
               </div>
             ) : (
-              <div className="mx-auto mt-6 max-w-md rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+              <div className="mx-auto mt-6 max-w-md rounded-lg border border-[#FFF4E5] bg-[#FFF4E5] p-4 text-sm text-[#B8860B] dark:border-[#FFF4E5]/20 dark:bg-[#FFF4E5]/10 dark:text-[#F1B25B]">
                 <div className="font-bold text-base">Confirm Loading Quality</div>
                 <p className="mt-2 leading-relaxed">
                   All feeders have been scanned. Confirm the loading to send it for <strong>QA</strong> quality verification — QA will be notified and you'll continue to splicing once they verify.

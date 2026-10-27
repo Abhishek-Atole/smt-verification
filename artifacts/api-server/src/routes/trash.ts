@@ -67,33 +67,46 @@ function passesStepUp(req: AuthRequest, res: Response): boolean {
 router.use(attachActor);
 router.get("/trash/items", trashRoles, async (req: AuthRequest, res: Response) => {
   try {
-    const { type = "all", sortBy = "deletedAt", order = "desc", search = "" } = req.query;
-    const offset = parseInt(req.query.offset as string) || 0;
-    const limit = parseInt(req.query.limit as string) || 20;
+    const type = typeof req.query.type === "string" ? req.query.type : "all";
+    const order = req.query.order === "asc" ? "asc" : "desc";
+    const search = typeof req.query.search === "string" ? req.query.search : "";
+    const offset = Math.max(parseInt(String(req.query.offset ?? "")) || 0, 0);
+    const limit = Math.min(Math.max(parseInt(String(req.query.limit ?? "")) || 20, 1), 200);
+
+    if (type !== "all" && !isTrashItemType(type)) {
+      return res.status(400).json({ error: "Invalid type" });
+    }
+
+    const wantBoms = type === "all" || type === "bom";
+    const wantItems = type === "all" || type === "bom_item";
+    const wantSessions = type === "all" || type === "session";
+    const newestFirst = order === "desc";
+
+    // Every source contributes its first offset+limit rows, then the merged list
+    // is sorted and sliced once. Applying offset in SQL and again in JS skipped a
+    // page twice, and skipping per source before a global sort returned the wrong
+    // rows whenever type=all mixed sources.
+    const window = offset + limit;
 
     let deletedBoms: any[] = [];
     let deletedItems: any[] = [];
     let deletedSessions: any[] = [];
-    let totalCount = 0;
+    let bomCount = 0;
+    let itemCount = 0;
+    let sessionCount = 0;
 
     // Get deleted BOMs
-    if (type === "all" || type === "bom") {
+    if (wantBoms) {
+      const where = and(
+        isNotNull(bomsTable.deletedAt),
+        search ? like(bomsTable.name, `%${search}%`) : undefined
+      );
       const bomResults = await db
         .select()
         .from(bomsTable)
-        .where(
-          and(
-            isNotNull(bomsTable.deletedAt),
-            search ? like(bomsTable.name, `%${search}%`) : undefined
-          )
-        )
-        .orderBy(
-          order === "asc"
-            ? asc(bomsTable.deletedAt)
-            : desc(bomsTable.deletedAt)
-        )
-        .limit(limit)
-        .offset(offset);
+        .where(where)
+        .orderBy(newestFirst ? desc(bomsTable.deletedAt) : asc(bomsTable.deletedAt))
+        .limit(window);
 
       deletedBoms = bomResults.map((b) => ({
         id: b.id,
@@ -105,31 +118,25 @@ router.get("/trash/items", trashRoles, async (req: AuthRequest, res: Response) =
         createdAt: b.createdAt,
       }));
 
-      const bomCount = await db
+      bomCount = await db
         .select({ count: sql<number>`count(*)::int` })
         .from(bomsTable)
-        .where(isNotNull(bomsTable.deletedAt))
+        .where(where)
         .then((r) => r[0]?.count || 0);
-
-      totalCount += bomCount;
     }
 
     // Get deleted BOM items
-    if (type === "all" || type === "bom_item") {
+    if (wantItems) {
+      const where = and(
+        isNotNull(bomItemsTable.deletedAt),
+        search ? like(bomItemsTable.partNumber, `%${search}%`) : undefined
+      );
       const itemResults = await db
         .select()
         .from(bomItemsTable)
-        .where(
-          and(
-            isNotNull(bomItemsTable.deletedAt),
-            search ? like(bomItemsTable.partNumber, `%${search}%`) : undefined
-          )
-        )
-        .orderBy(
-          order === "asc"
-            ? asc(bomItemsTable.deletedAt)
-            : desc(bomItemsTable.deletedAt)
-        );
+        .where(where)
+        .orderBy(newestFirst ? desc(bomItemsTable.deletedAt) : asc(bomItemsTable.deletedAt))
+        .limit(window);
 
       deletedItems = itemResults.map((item) => ({
         id: item.id,
@@ -141,32 +148,30 @@ router.get("/trash/items", trashRoles, async (req: AuthRequest, res: Response) =
         deletedBy: item.deletedBy,
       }));
 
-      if (type === "bom_item") {
-        totalCount = deletedItems.length;
-      }
+      itemCount = await db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(bomItemsTable)
+        .where(where)
+        .then((r) => r[0]?.count || 0);
     }
 
     // Get deleted sessions
-    if (type === "all" || type === "session") {
+    if (wantSessions) {
+      const where = and(
+        isNotNull(sessionsTable.deletedAt),
+        search
+          ? or(
+              like(sessionsTable.panelName, `%${search}%`),
+              like(sessionsTable.companyName, `%${search}%`)
+            )
+          : undefined
+      );
       const sessionResults = await db
         .select()
         .from(sessionsTable)
-        .where(
-          and(
-            isNotNull(sessionsTable.deletedAt),
-            search
-              ? or(
-                  like(sessionsTable.panelName, `%${search}%`),
-                  like(sessionsTable.companyName, `%${search}%`)
-                )
-              : undefined
-          )
-        )
-        .orderBy(
-          order === "asc"
-            ? asc(sessionsTable.deletedAt)
-            : desc(sessionsTable.deletedAt)
-        );
+        .where(where)
+        .orderBy(newestFirst ? desc(sessionsTable.deletedAt) : asc(sessionsTable.deletedAt))
+        .limit(window);
 
       deletedSessions = sessionResults.map((s) => ({
         id: s.id,
@@ -179,20 +184,21 @@ router.get("/trash/items", trashRoles, async (req: AuthRequest, res: Response) =
         createdAt: s.createdAt,
       }));
 
-      if (type === "session") {
-        totalCount = deletedSessions.length;
-      }
+      sessionCount = await db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(sessionsTable)
+        .where(where)
+        .then((r) => r[0]?.count || 0);
     }
 
-    const items = [...deletedBoms, ...deletedItems, ...deletedSessions];
-
-    if (type === "all") {
-      totalCount = items.length;
-    }
+    const items = [...deletedBoms, ...deletedItems, ...deletedSessions].sort((a, b) => {
+      const diff = new Date(a.deletedAt).getTime() - new Date(b.deletedAt).getTime();
+      return newestFirst ? -diff : diff;
+    });
 
     return res.json({
       items: items.slice(offset, offset + limit),
-      totalCount,
+      totalCount: bomCount + itemCount + sessionCount,
       offset,
       limit,
     });
@@ -250,9 +256,8 @@ function isTrashItemType(value: string): value is TrashItemType {
 // so the BOM guard cannot drift between them — duplicating it is how a bulk
 // path ends up deleting a BOM the single path refuses.
 //
-// Both report whether a row was actually affected. The single-item routes ignore
-// that (their responses are unchanged), but the bulk route needs it: a stale id
-// — another supervisor already removed that row — must not be counted as a
+// Both report whether a row was actually affected. A stale id — another
+// supervisor already recovered or removed that row — must not be counted as a
 // success the user never got.
 async function recoverTrashItem(type: TrashItemType, id: number): Promise<boolean> {
   switch (type) {
@@ -260,7 +265,7 @@ async function recoverTrashItem(type: TrashItemType, id: number): Promise<boolea
       const rows = await db
         .update(bomsTable)
         .set({ deletedAt: null, deletedBy: null })
-        .where(eq(bomsTable.id, id))
+        .where(and(eq(bomsTable.id, id), isNotNull(bomsTable.deletedAt)))
         .returning({ id: bomsTable.id });
       return rows.length > 0;
     }
@@ -268,7 +273,7 @@ async function recoverTrashItem(type: TrashItemType, id: number): Promise<boolea
       const rows = await db
         .update(bomItemsTable)
         .set({ deletedAt: null, deletedBy: null })
-        .where(eq(bomItemsTable.id, id))
+        .where(and(eq(bomItemsTable.id, id), isNotNull(bomItemsTable.deletedAt)))
         .returning({ id: bomItemsTable.id });
       return rows.length > 0;
     }
@@ -276,9 +281,43 @@ async function recoverTrashItem(type: TrashItemType, id: number): Promise<boolea
       const rows = await db
         .update(sessionsTable)
         .set({ deletedAt: null, deletedBy: null })
-        .where(eq(sessionsTable.id, id))
+        .where(and(eq(sessionsTable.id, id), isNotNull(sessionsTable.deletedAt)))
         .returning({ id: sessionsTable.id });
       return rows.length > 0;
+    }
+  }
+}
+
+/**
+ * Trash actions must only touch rows that are actually IN the trash. Without
+ * this, a caller with a reauth cookie could hard-delete a live BOM, item or
+ * session by id through `/trash/*` — the UI never offers it, but the API did.
+ */
+async function isTrashed(type: TrashItemType, id: number): Promise<boolean> {
+  switch (type) {
+    case "bom": {
+      const [row] = await db
+        .select({ deletedAt: bomsTable.deletedAt })
+        .from(bomsTable)
+        .where(eq(bomsTable.id, id))
+        .limit(1);
+      return Boolean(row?.deletedAt);
+    }
+    case "bom_item": {
+      const [row] = await db
+        .select({ deletedAt: bomItemsTable.deletedAt })
+        .from(bomItemsTable)
+        .where(eq(bomItemsTable.id, id))
+        .limit(1);
+      return Boolean(row?.deletedAt);
+    }
+    case "session": {
+      const [row] = await db
+        .select({ deletedAt: sessionsTable.deletedAt })
+        .from(sessionsTable)
+        .where(eq(sessionsTable.id, id))
+        .limit(1);
+      return Boolean(row?.deletedAt);
     }
   }
 }
@@ -297,6 +336,11 @@ interface TrashRemoval {
  * here: a BOM still linked to a session is refused while its neighbours go.
  */
 async function permanentlyDeleteTrashItem(type: TrashItemType, id: number): Promise<TrashRemoval> {
+  // Check the row is soft-deleted BEFORE the BOM cascade below. Deleting its
+  // bom_items first and only then discovering the BOM is live would strip a
+  // live BOM's contents while leaving the BOM itself behind.
+  if (!(await isTrashed(type, id))) return { affected: false };
+
   switch (type) {
     case "bom": {
       // A BOM linked to any session (legacy or changeover) must NOT be force-
@@ -354,7 +398,12 @@ router.post("/trash/:type/:id/recover", trashRoles, async (req: AuthRequest, res
       return res.status(400).json({ error: "Invalid type" });
     }
 
-    await recoverTrashItem(typeParam, parseInt(idParam));
+    if (!(await recoverTrashItem(typeParam, parseInt(idParam)))) {
+      return res.status(404).json({
+        error: "trash_item_not_found",
+        message: "This item is no longer in the Trash.",
+      });
+    }
 
     req.log.info(`Recovered ${typeParam} ${idParam} by ${userId}`);
     return res.json({ success: true, message: `${typeParam} recovered successfully` });
@@ -381,11 +430,18 @@ router.delete("/trash/:type/:id", trashRoles, requireStepUp, async (req: AuthReq
     if (outcome.refusal) {
       return res.status(409).json({ error: outcome.refusal });
     }
-
-    // Only when something was actually removed — never for a refusal or a no-op.
-    if (outcome.affected) {
-      await auditPermanentDelete(req.actor, typeParam, idParam, req.ip);
+    if (!outcome.affected) {
+      // Missing id or a row that is not in the trash. The old 200 claimed a
+      // permanent delete that never happened; the bulk route already reported
+      // this case per item.
+      return res.status(404).json({
+        error: "trash_item_not_found",
+        message: "This item is no longer in the Trash.",
+      });
     }
+
+    // Only after something was actually removed — never for a refusal or a no-op.
+    await auditPermanentDelete(req.actor, typeParam, idParam, req.ip);
 
     req.log.info(`Permanently deleted ${typeParam} ${idParam} by ${userId}`);
     return res.json({
@@ -483,10 +539,22 @@ router.post("/trash/bulk", trashRoles, async (req: AuthRequest, res: Response) =
 // Empty trash (delete all expired items)
 router.post("/trash/empty", trashRoles, requireStepUp, async (req: AuthRequest, res: Response) => {
   try {
-    const retentionDaysParam = req.body.retentionDays;
-    const retentionDays = typeof retentionDaysParam === "string" 
-      ? parseInt(retentionDaysParam) 
-      : retentionDaysParam || 30;
+    // A caller-supplied retention is a cutoff, and an unvalidated one is a data-loss
+    // bug: a negative value puts the cutoff in the future and expires EVERYTHING,
+    // while NaN reached the query as an invalid date. 1..3650 days only.
+    const rawRetention = (req.body as { retentionDays?: unknown } | undefined)?.retentionDays;
+    const retentionDays =
+      rawRetention === undefined || rawRetention === null || rawRetention === ""
+        ? 30
+        : typeof rawRetention === "number" || typeof rawRetention === "string"
+          ? Number(rawRetention)
+          : NaN;
+    if (!Number.isInteger(retentionDays) || retentionDays < 1 || retentionDays > 3650) {
+      return res.status(400).json({
+        error: "invalid_retention",
+        message: "retentionDays must be a whole number between 1 and 3650.",
+      });
+    }
     const cutoffDate = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000);
     const userId = req.actor?.username || "unknown";
 
@@ -571,13 +639,13 @@ router.post("/trash/empty", trashRoles, requireStepUp, async (req: AuthRequest, 
     }
 
     req.log.info(
-      `Emptied trash (${deletedBomIds.length} BOMs, ${expiredSessions.length} sessions) by ${userId}` +
+      `Emptied trash (${deletedBomIds.length} BOMs, ${expiredItems.length} items, ${expiredSessions.length} sessions) by ${userId}` +
         (refusedBomIds.length > 0 ? ` — ${refusedBomIds.length} BOM(s) refused (still linked to a session)` : "")
     );
     return res.json({
       success: true,
       message: "Trash emptied",
-      deletedCount: deletedBomIds.length + expiredSessions.length,
+      deletedCount: deletedBomIds.length + expiredItems.length + expiredSessions.length,
       // Reported rather than silently skipped: a BOM kept back because a session still references it
       // is the guard working, and the operator needs to know it survived.
       skippedLinkedBoms: refusedBomIds,

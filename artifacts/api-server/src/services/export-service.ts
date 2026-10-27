@@ -189,7 +189,9 @@ export class ExportService {
       const filepath = join(ExportService.EXPORT_DIR, filename);
 
       if (reportData.length === 0) {
-        writeFileSync(filepath, "");
+        // A BOM-only file still opens as a valid (empty) CSV in Excel; a truly
+        // empty file does not.
+        writeFileSync(filepath, "\uFEFF", "utf8");
         return filepath;
       }
 
@@ -223,7 +225,8 @@ export class ExportService {
         ),
       ].join("\n");
 
-      writeFileSync(filepath, csvContent);
+      // UTF-8 BOM: Excel on Windows otherwise reads non-ASCII names as mojibake.
+      writeFileSync(filepath, `\uFEFF${csvContent}`, "utf8");
       return filepath;
     } catch (error) {
       throw new Error(`Failed to export CSV: ${error instanceof Error ? error.message : String(error)}`);

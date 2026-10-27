@@ -33,9 +33,9 @@ interface Reel {
 }
 
 const STATUS_CLASS: Record<ReelStatus, string> = {
-  in_stock: "text-green-600",
-  issued: "text-blue-600",
-  in_use: "text-amber-600",
+  in_stock: "text-success",
+  issued: "text-accent-foreground",
+  in_use: "text-[#B8860B]",
   consumed: "text-muted-foreground",
   expired: "text-red-600",
 };

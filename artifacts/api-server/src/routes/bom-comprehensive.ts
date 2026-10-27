@@ -10,6 +10,7 @@ import { logger } from "../lib/logger";
 import { attachActor, requireRole, requireAuth, type AuthRequest } from "../middleware/auth";
 import { bomCache, invalidatePrefix } from "../lib/cache";
 import { auditLog } from "../lib/auditLogger";
+import { validateLineMachine } from "./bom";
 
 const router = Router();
 
@@ -285,6 +286,129 @@ router.post("/boms/:id/revisions", requireRole("qa", "supervisor", "admin"), asy
 });
 
 // ============================================================================
+// 1b. BOM DUPLICATION — a completely SEPARATE BOM, not a revision. The /revisions
+// route above adds a child into the source's parent_bom_id lineage (isLatest
+// flips across the chain); this one inserts a standalone root the operator can
+// edit freely without touching the source's revision history at all.
+// ============================================================================
+router.post("/boms/:id/duplicate", requireRole("qa", "supervisor", "admin"), async (req: AuthRequest, res) => {
+  try {
+    const { id } = req.params;
+    const bomId = Number(id);
+    if (!Number.isInteger(bomId)) {
+      return res.status(400).json({ error: "Invalid BOM id" });
+    }
+    const {
+      name: nameInput,
+      description: descriptionInput,
+      version: versionInput,
+      product: productInput,
+      customer: customerInput,
+      cavityCount: cavityInput,
+      lineId: lineInput,
+      machineId: machineInput,
+    } = req.body ?? {};
+
+    const source = await db
+      .select()
+      .from(bomsTable)
+      .where(eq(bomsTable.id, bomId))
+      .limit(1)
+      .then((rows) => rows[0]);
+
+    if (!source) {
+      return res.status(404).json({ error: "BOM not found" });
+    }
+
+    const name = typeof nameInput === "string" && nameInput.trim() ? nameInput.trim() : `${source.name} (Copy)`;
+    const description = typeof descriptionInput === "string" && descriptionInput.trim() ? descriptionInput.trim() : source.description;
+    // Header overrides: blank/absent fields fall back to the source's values so a
+    // straight "duplicate as-is" also works via this same endpoint.
+    const version = typeof versionInput === "string" && versionInput.trim() ? versionInput.trim() : source.version;
+    const product = typeof productInput === "string" && productInput.trim() ? productInput.trim() : source.product;
+    const customer = typeof customerInput === "string" && customerInput.trim() ? customerInput.trim() : source.customer;
+
+    // cavityCount override: integer >= 1 (same rule as POST /bom, Module 5).
+    let cavityCount = source.cavityCount;
+    if (cavityInput !== undefined && cavityInput !== null && cavityInput !== "") {
+      const cavity = Number(cavityInput);
+      if (!Number.isInteger(cavity) || cavity < 1) {
+        return res.status(400).json({ error: "cavityCount must be an integer >= 1" });
+      }
+      cavityCount = cavity;
+    }
+
+    // Line/machine tagging: only validated/overridden when the caller actually
+    // sent one — otherwise the source's tags carry over untouched. validateLineMachine
+    // (shared with POST /bom) refuses a machine not on the chosen line's roster.
+    let lineId = source.lineId;
+    let machineId = source.machineId;
+    if (lineInput !== undefined || machineInput !== undefined) {
+      const pairing = await validateLineMachine(lineInput, machineInput);
+      if ("error" in pairing) {
+        return res.status(409).json({ error: pairing.error });
+      }
+      lineId = pairing.lineId;
+      machineId = pairing.machineId;
+    }
+
+    const [copy] = await db
+      .insert(bomsTable)
+      .values({
+        name,
+        description,
+        version,
+        product,
+        customer,
+        cavityCount,
+        lineId,
+        machineId,
+        // Standalone: own lineage root, fresh revision tracking, editable status —
+        // a locked/held source still yields an active, workable copy.
+        parentBomId: null,
+        isLatest: true,
+        revisionLabel: null,
+        revisionNotes: null,
+        revisionNumber: 1,
+        status: "active",
+      })
+      .returning();
+
+    // Copy all active items verbatim (same as the revision route does).
+    const items = await db
+      .select()
+      .from(bomItemsTable)
+      .where(and(eq(bomItemsTable.bomId, bomId), not(eq(bomItemsTable.isDeleted, true))));
+
+    if (items.length > 0) {
+      const itemsToInsert = items.map((item) => {
+        const { id: _oldId, ...rest } = item;
+        return {
+          ...rest,
+          bomId: copy.id,
+          isDeleted: false,
+          deletedAt: null,
+          deletedBy: null,
+        };
+      });
+      await db.insert(bomItemsTable).values(itemsToInsert as any);
+    }
+
+    invalidateBomCache();
+    await auditLog({
+      event: "BOM_DUPLICATED",
+      operatorId: req.actor?.id,
+      detail: `BOM #${bomId} "${source.name}" duplicated as standalone BOM #${copy.id} "${copy.name}"`,
+      ip: req.ip,
+    });
+    res.status(201).json(copy);
+  } catch (error) {
+    logger.error({ err: error }, "Error duplicating BOM");
+    res.status(500).json({ error: "Failed to duplicate BOM" });
+  }
+});
+
+// ============================================================================
 // 2. BOM ITEMS ENDPOINTS (12-field support)
 // ============================================================================
 
@@ -342,6 +466,7 @@ router.post("/bom-items", requireRole("qa", "supervisor", "admin"), async (req: 
       reference,
       description,
       package: pkg,
+      values,
       make1, mpn1,
       make2, mpn2,
       make3, mpn3,
@@ -390,6 +515,7 @@ router.post("/bom-items", requireRole("qa", "supervisor", "admin"), async (req: 
         referenceLocation: reference,
         description,
         packageDescription: pkg,
+        values: values || null,
         make1: make1,
         mpn1: mpn1,
         make2: make2,
@@ -443,6 +569,7 @@ router.patch("/bom-items/:id", requireRole("qa", "supervisor", "admin"), async (
       referenceLocation,
       description,
       packageDescription,
+      values,
       make1, mpn1,
       make2, mpn2,
       make3, mpn3,
@@ -463,6 +590,7 @@ router.patch("/bom-items/:id", requireRole("qa", "supervisor", "admin"), async (
     if (referenceLocation !== undefined) updateData.referenceLocation = referenceLocation;
     if (description !== undefined) updateData.description = description;
     if (packageDescription !== undefined) updateData.packageDescription = packageDescription;
+    if (values !== undefined) updateData.values = values;
     if (make1 !== undefined) updateData.make1 = make1;
     if (mpn1 !== undefined) updateData.mpn1 = mpn1;
     if (make2 !== undefined) updateData.make2 = make2;

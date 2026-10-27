@@ -15,7 +15,7 @@ export function LicenseBadge() {
   const colorClass = loading
     ? 'bg-slate-700 text-slate-400 border-slate-600'
     : valid
-      ? (warn ? 'bg-amber-900/60 text-amber-300 border-amber-700' : 'bg-emerald-900/60 text-emerald-300 border-emerald-700')
+      ? (warn ? 'bg-[#FFF4E5]/10 text-[#F1B25B] border-[#FFF4E5]/20' : 'bg-success/10 text-success border-success/30')
       : 'bg-red-900/60 text-red-300 border-red-700';
 
   return (

@@ -40,12 +40,18 @@ export function liveBomItemsWhere(bomId: number) {
  * would have frozen a RUNNING changeover. That is precisely the bug this file exists to prevent:
  * correcting a wrong feeder number mid-changeover is normal, the operator rescans the corrected
  * feeder, and a snapshot taken before close makes the report keep demanding the old one and call it
- * missing. `incomplete` is deliberately absent — it is not an end state here.
+ * missing.
  *
- * Note this is NOT the same list as `TERMINAL_STATUSES` in routes/session-guards.ts, which includes
- * `incomplete` for the FIFO-close rule. The two answer different questions and are kept apart.
+ * `incomplete` is an end state: an abandoned load closed by QA/job must keep the BOM it was
+ * abandoned against, so the backfill freezes it exactly like `completed`. It matches
+ * `TERMINAL_STATUSES` in routes/session-guards.ts now.
+ *
+ * NOTE the read side is narrower on purpose: `sessionBomItems` honours the snapshot for
+ * completed/incomplete but keeps `cancelled` on the live BOM, because the cancel path never froze
+ * a snapshot at the moment of cancellation. This list answers "may a snapshot belong to this
+ * session?"; it does not decide which statuses read it.
  */
-export const TERMINAL_SESSION_STATUSES = ["completed", "cancelled"] as const;
+export const TERMINAL_SESSION_STATUSES = ["completed", "cancelled", "incomplete"] as const;
 
 /**
  * Read a session's BOM at the moment it closes, ready to be stored as its snapshot.

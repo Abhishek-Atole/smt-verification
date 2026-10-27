@@ -173,6 +173,63 @@ describe("login handler hardening", () => {
     expect(logText).not.toContain("passwordHash");
   });
 
+  test("server-host logins inherit the admin-settable end-device idle window", async () => {
+    const passwordHash = await bcrypt.hash("operator123", 4);
+    // The column introspection is memoized at module level and the first test in
+    // this file already ran it — login only drives the user-row execute now.
+    mocks.execute.mockResolvedValueOnce({
+      rows: [
+        {
+          id: randomUUID(),
+          username: "operator1",
+          display_name: "Operator One",
+          role: "operator",
+          password_hash: passwordHash,
+          is_active: true,
+          must_change_password: false,
+        },
+      ],
+    });
+
+    // Bootstrap allow-all → deviceType stays undefined, i.e. the host itself.
+    // Login reads security_settings twice (lockout threshold + session-TTL
+    // resolution), so swap the mocked row for the duration of the request.
+    // 777 distinguishes the settings-driven window from the global fallback (1800).
+    const deviceStore = await import("../lib/deviceStore");
+    const row777 = {
+      id: true,
+      maintenanceMode: false,
+      failedAttemptThreshold: 5,
+      sessionTimeoutEndDeviceSec: 777,
+      sessionTimeoutStoreDeviceSec: 1800,
+      sessionTimeoutAdminDeviceSec: 900,
+      updatedBy: null,
+      updatedAt: new Date(),
+    };
+    vi.mocked(deviceStore.getSecuritySettings).mockResolvedValue(row777);
+    try {
+      const response = await request(app)
+        .post("/api/auth/login")
+        .set("Origin", "http://localhost:5173")
+        .set("X-Requested-With", XHR)
+        .send({ username: "operator1", password: "operator123", role: "operator" });
+
+      expect(response.status).toBe(200);
+      expect(response.body.idleTimeoutSec).toBe(777);
+    } finally {
+      vi.mocked(deviceStore.getSecuritySettings).mockResolvedValue({
+        id: true,
+        maintenanceMode: false,
+        failedAttemptThreshold: 5,
+        sessionTimeoutEndDeviceSec: 1800,
+        sessionTimeoutStoreDeviceSec: 1800,
+        sessionTimeoutAdminDeviceSec: 900,
+        updatedBy: null,
+        updatedAt: new Date(),
+      });
+    }
+  });
+
   test("rejects a state-changing login without the X-Requested-With header (CSRF guard)", async () => {
     const response = await request(app)
       .post("/api/auth/login")

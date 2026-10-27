@@ -18,6 +18,9 @@ type AuditEvent =
   // been permanently destroyed was the absence of the row.
   | "TRASH_PERMANENT_DELETE"
   | "BOM_CREATED"
+  // A completely separate copy (own lineage root, items copied) — deliberately
+  // distinct from a revision, which joins the source's parent_bom_id lineage.
+  | "BOM_DUPLICATED"
   | "BOM_UPDATED"
   | "BOM_DELETED"
   | "BOM_RESTORED"
@@ -59,6 +62,9 @@ type AuditEvent =
   | "NOTIFICATION_BROADCAST"
   // Module 15b — report output destinations (client folder policy + archive root)
   | "REPORT_OUTPUT_SETTINGS_UPDATED"
+  | "REPORT_ARCHIVED"
+  | "REPORT_ARCHIVE_INCOMPLETE"
+  | "REPORT_ARCHIVE_REARCHIVE"
   // Line → Machine configuration: which machines belong to a production line
   | "LINE_MACHINES_UPDATED"
   // Machine programs (line → machine → program)
@@ -192,18 +198,30 @@ export async function auditLog(entry: Omit<AuditLog, "timestamp">) {
   logger.info({ audit: true, ...log }, "Audit event recorded");
 }
 
+export interface AuditChainMismatch {
+  id: number;
+  action: string;
+  createdAt: string;
+}
+
 export interface AuditChainCheckResult {
   total: number;
+  chained: number;
+  okCount: number;
   brokenAt: { id: number; createdAt: string } | null;
+  mismatches: AuditChainMismatch[];
 }
 
 /**
  * Verify the audit_logs chain by recomputing each row's HMAC and comparing
- * to the stored chain_hash. Returns the first row whose chain_hash does not
- * match (broken integrity) or null if every row checks out.
+ * to the stored chain_hash.
  *
- * Rows with NULL chain_hash (pre-Phase-1 backfill gap) are skipped, but the
- * walker still chains forward so the next row's prev is the last good hash.
+ * The walker chains from each chained row's STORED hash (not the last
+ * verified one), so an anomalous historic row no longer hides later
+ * anomalies — every row is attributed independently, and rows written after
+ * an old-anomaly row still verify whenever they chain from the hashes as
+ * stored, exactly the way their writer did. Rows with NULL chain_hash
+ * (pre-Phase-1 backfill gap) are skipped without advancing the walker.
  */
 export async function verifyAuditChain(): Promise<AuditChainCheckResult> {
   const rows = await db.select({
@@ -221,12 +239,16 @@ export async function verifyAuditChain(): Promise<AuditChainCheckResult> {
     .from(auditLogsTable)
     .orderBy(auditLogsTable.id);
 
-  let prev = GENESIS_PREV;
+  let prevStored = GENESIS_PREV;
+  const mismatches: AuditChainMismatch[] = [];
+  let brokenAt: AuditChainCheckResult["brokenAt"] = null;
+  let chained = 0;
   for (const row of rows) {
     if (row.chainHash == null) {
-      continue; // unchained legacy row — skip but don't advance prev
+      continue; // unchained legacy row — skip but don't advance the walker
     }
-    const expected = computeChainHash(prev, canonicalize({
+    chained++;
+    const expected = computeChainHash(prevStored, canonicalize({
       entityType: row.entityType,
       entityId: row.entityId,
       action: row.action,
@@ -237,12 +259,13 @@ export async function verifyAuditChain(): Promise<AuditChainCheckResult> {
       createdAt: row.createdAt,
     }));
     if (expected !== row.chainHash) {
-      return {
-        total: rows.length,
-        brokenAt: { id: row.id, createdAt: (row.createdAt as Date).toISOString() },
-      };
+      const at = (row.createdAt as Date).toISOString();
+      mismatches.push({ id: row.id, action: row.action, createdAt: at });
+      if (brokenAt === null) {
+        brokenAt = { id: row.id, createdAt: at };
+      }
     }
-    prev = row.chainHash;
+    prevStored = row.chainHash;
   }
-  return { total: rows.length, brokenAt: null };
+  return { total: rows.length, chained, okCount: chained - mismatches.length, brokenAt, mismatches };
 }

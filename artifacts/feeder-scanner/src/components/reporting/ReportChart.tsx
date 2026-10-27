@@ -24,14 +24,14 @@ interface ReportChartProps {
 }
 
 const COLORS = [
-  "#0088FE",
-  "#00C49F",
-  "#FFBB28",
-  "#FF8042",
-  "#8884D8",
-  "#82CA9D",
-  "#FFC658",
-  "#FF7C7C",
+  "#2457C5",
+  "#16794C",
+  "#C2410C",
+  "#B42318",
+  "#6B4FBB",
+  "#2F855A",
+  "#D97706",
+  "#DC2626",
 ];
 
 export const ReportChart: React.FC<ReportChartProps> = ({ data, reportType, metric = "fpy", title }) => {
@@ -42,11 +42,11 @@ export const ReportChart: React.FC<ReportChartProps> = ({ data, reportType, metr
   switch (reportType) {
     case "fpy":
       return (
-        <div className="bg-white rounded-lg shadow-md p-6 mb-6">
-          <h3 className="text-lg font-semibold mb-4">{title} Chart</h3>
+        <div className="rounded-xl border border-border bg-card p-6">
+          <h3 className="text-[15px] font-semibold mb-4">{title} Chart</h3>
           <ResponsiveContainer width="100%" height={300}>
             <LineChart data={data}>
-              <CartesianGrid strokeDasharray="3 3" />
+              <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" vertical={false} />
               <XAxis dataKey="date" />
               <YAxis label={{ value: "FPY %", angle: -90, position: "insideLeft" }} />
               <Tooltip />
@@ -54,7 +54,7 @@ export const ReportChart: React.FC<ReportChartProps> = ({ data, reportType, metr
               <Line
                 type="monotone"
                 dataKey="fpy"
-                stroke="#0088FE"
+                stroke="#2457C5"
                 name="FPY %"
                 dot={{ r: 4 }}
               />
@@ -65,18 +65,18 @@ export const ReportChart: React.FC<ReportChartProps> = ({ data, reportType, metr
 
     case "oee":
       return (
-        <div className="bg-white rounded-lg shadow-md p-6 mb-6">
-          <h3 className="text-lg font-semibold mb-4">{title} Chart</h3>
+        <div className="rounded-xl border border-border bg-card p-6">
+          <h3 className="text-[15px] font-semibold mb-4">{title} Chart</h3>
           <ResponsiveContainer width="100%" height={300}>
             <BarChart data={data}>
-              <CartesianGrid strokeDasharray="3 3" />
+              <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" vertical={false} />
               <XAxis dataKey="sessionId" />
               <YAxis label={{ value: "Percentage %", angle: -90, position: "insideLeft" }} />
               <Tooltip />
               <Legend />
-              <Bar dataKey="quality" fill="#0088FE" name="Quality %" />
-              <Bar dataKey="efficiency" fill="#00C49F" name="Efficiency" />
-              <Bar dataKey="oee" fill="#FFBB28" name="OEE %" />
+              <Bar dataKey="quality" fill="#2457C5" name="Quality %" />
+              <Bar dataKey="efficiency" fill="#16794C" name="Efficiency" />
+              <Bar dataKey="oee" fill="#C2410C" name="OEE %" />
             </BarChart>
           </ResponsiveContainer>
         </div>
@@ -84,18 +84,18 @@ export const ReportChart: React.FC<ReportChartProps> = ({ data, reportType, metr
 
     case "operator":
       return (
-        <div className="bg-white rounded-lg shadow-md p-6 mb-6">
-          <h3 className="text-lg font-semibold mb-4">{title} Chart</h3>
+        <div className="rounded-xl border border-border bg-card p-6">
+          <h3 className="text-[15px] font-semibold mb-4">{title} Chart</h3>
           <ResponsiveContainer width="100%" height={300}>
             <BarChart data={data}>
-              <CartesianGrid strokeDasharray="3 3" />
+              <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" vertical={false} />
               <XAxis dataKey="operatorName" />
               <YAxis yAxisId="left" label={{ value: "Pass Rate %", angle: -90, position: "insideLeft" }} />
               <YAxis yAxisId="right" orientation="right" label={{ value: "Speed (f/min)", angle: 90, position: "insideRight" }} />
               <Tooltip />
               <Legend />
-              <Bar yAxisId="left" dataKey="passRate" fill="#0088FE" name="Pass Rate %" />
-              <Bar yAxisId="right" dataKey="feedersPerMinute" fill="#00C49F" name="Speed (f/min)" />
+              <Bar yAxisId="left" dataKey="passRate" fill="#2457C5" name="Pass Rate %" />
+              <Bar yAxisId="right" dataKey="feedersPerMinute" fill="#16794C" name="Speed (f/min)" />
             </BarChart>
           </ResponsiveContainer>
         </div>
@@ -103,17 +103,17 @@ export const ReportChart: React.FC<ReportChartProps> = ({ data, reportType, metr
 
     case "operator-comparison":
       return (
-        <div className="bg-white rounded-lg shadow-md p-6 mb-6">
-          <h3 className="text-lg font-semibold mb-4">{title} Chart</h3>
+        <div className="rounded-xl border border-border bg-card p-6">
+          <h3 className="text-[15px] font-semibold mb-4">{title} Chart</h3>
           <ResponsiveContainer width="100%" height={300}>
             <BarChart data={data}>
-              <CartesianGrid strokeDasharray="3 3" />
+              <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" vertical={false} />
               <XAxis dataKey="operatorName" />
               <YAxis label={{ value: "Percentage %", angle: -90, position: "insideLeft" }} />
               <Tooltip />
               <Legend />
-              <Bar dataKey="accuracy" fill="#0088FE" name="Accuracy %" />
-              <Bar dataKey="errors" fill="#FF8042" name="Errors %" />
+              <Bar dataKey="accuracy" fill="#2457C5" name="Accuracy %" />
+              <Bar dataKey="errors" fill="#B42318" name="Errors %" />
             </BarChart>
           </ResponsiveContainer>
         </div>
@@ -121,16 +121,16 @@ export const ReportChart: React.FC<ReportChartProps> = ({ data, reportType, metr
 
     case "feeder":
       return (
-        <div className="bg-white rounded-lg shadow-md p-6 mb-6">
-          <h3 className="text-lg font-semibold mb-4">Top 10 Feeders by Error Rate</h3>
+        <div className="rounded-xl border border-border bg-card p-6">
+          <h3 className="text-[15px] font-semibold mb-4">Top 10 Feeders by Error Rate</h3>
           <ResponsiveContainer width="100%" height={300}>
             <BarChart data={data.slice(0, 10)}>
-              <CartesianGrid strokeDasharray="3 3" />
+              <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" vertical={false} />
               <XAxis dataKey="feederNumber" />
               <YAxis label={{ value: "Error Rate %", angle: -90, position: "insideLeft" }} />
               <Tooltip />
               <Legend />
-              <Bar dataKey="errorRate" fill="#FF8042" name="Error Rate %" />
+              <Bar dataKey="errorRate" fill="#B42318" name="Error Rate %" />
             </BarChart>
           </ResponsiveContainer>
         </div>
@@ -152,17 +152,17 @@ export const ReportChart: React.FC<ReportChartProps> = ({ data, reportType, metr
       });
       const label = isPct ? "Pass Rate %" : metric === "errors" ? "Total Errors" : "Scan Volume";
       return (
-        <div className="bg-white rounded-lg shadow-md p-6 mb-6">
-          <h3 className="text-lg font-semibold mb-4">{title} — {label}</h3>
+        <div className="rounded-xl border border-border bg-card p-6">
+          <h3 className="text-[15px] font-semibold mb-4">{title} — {label}</h3>
           <ResponsiveContainer width="100%" height={300}>
             <LineChart data={chartData}>
-              <CartesianGrid strokeDasharray="3 3" />
+              <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" vertical={false} />
               <XAxis dataKey="date" />
               <YAxis domain={isPct ? [0, 100] : undefined} tickFormatter={isPct ? (v) => `${v}%` : undefined} />
               <Tooltip formatter={(v: number) => [isPct ? `${v}%` : v, label]} />
               <Legend />
-              <Line type="monotone" dataKey="metricValue" stroke="#0088FE" name={`Daily ${label}`} dot={false} />
-              <Line type="monotone" dataKey="rolling" stroke="#FF8042" name="7-Day Average" strokeWidth={2.5} dot={false} />
+              <Line type="monotone" dataKey="metricValue" stroke="#2457C5" name={`Daily ${label}`} dot={false} />
+              <Line type="monotone" dataKey="rolling" stroke="#B42318" name="7-Day Average" strokeWidth={2.5} dot={false} />
             </LineChart>
           </ResponsiveContainer>
         </div>
@@ -180,15 +180,15 @@ export const ReportChart: React.FC<ReportChartProps> = ({ data, reportType, metr
         .sort((a, b) => b.failCount - a.failCount)
         .slice(0, 10);
       return (
-        <div className="bg-white rounded-lg shadow-md p-6 mb-6">
-          <h3 className="text-lg font-semibold mb-4">Failures by Error Type</h3>
+        <div className="rounded-xl border border-border bg-card p-6">
+          <h3 className="text-[15px] font-semibold mb-4">Failures by Error Type</h3>
           <ResponsiveContainer width="100%" height={300}>
             <BarChart data={chartData}>
-              <CartesianGrid strokeDasharray="3 3" />
+              <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" vertical={false} />
               <XAxis dataKey="errorType" />
               <YAxis label={{ value: "Fail Count", angle: -90, position: "insideLeft" }} />
               <Tooltip />
-              <Bar dataKey="failCount" fill="#FF8042" name="Fail Count" radius={[4, 4, 0, 0]} />
+              <Bar dataKey="failCount" fill="#B42318" name="Fail Count" radius={[4, 4, 0, 0]} />
             </BarChart>
           </ResponsiveContainer>
         </div>
@@ -198,18 +198,18 @@ export const ReportChart: React.FC<ReportChartProps> = ({ data, reportType, metr
     case "component":
       const top10Components = data.slice(0, 10);
       return (
-        <div className="bg-white rounded-lg shadow-md p-6 mb-6">
-          <h3 className="text-lg font-semibold mb-4">Top 10 Components by Usage</h3>
+        <div className="rounded-xl border border-border bg-card p-6">
+          <h3 className="text-[15px] font-semibold mb-4">Top 10 Components by Usage</h3>
           <ResponsiveContainer width="100%" height={300}>
             <BarChart data={top10Components}>
-              <CartesianGrid strokeDasharray="3 3" />
+              <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" vertical={false} />
               <XAxis dataKey="mpn" />
               <YAxis yAxisId="left" label={{ value: "Usage Count", angle: -90, position: "insideLeft" }} />
               <YAxis yAxisId="right" orientation="right" label={{ value: "Fail Count", angle: 90, position: "insideRight" }} />
               <Tooltip />
               <Legend />
-              <Bar yAxisId="left" dataKey="usageCount" fill="#0088FE" name="Usage" />
-              <Bar yAxisId="right" dataKey="failCount" fill="#FF8042" name="Failures" />
+              <Bar yAxisId="left" dataKey="usageCount" fill="#2457C5" name="Usage" />
+              <Bar yAxisId="right" dataKey="failCount" fill="#B42318" name="Failures" />
             </BarChart>
           </ResponsiveContainer>
         </div>
@@ -218,15 +218,15 @@ export const ReportChart: React.FC<ReportChartProps> = ({ data, reportType, metr
     case "feeder-reliability": {
       const chartData = data.slice(0, 10);
       return (
-        <div className="bg-white rounded-lg shadow-md p-6 mb-6">
-          <h3 className="text-lg font-semibold mb-4">Top 10 Worst Feeders</h3>
+        <div className="rounded-xl border border-border bg-card p-6">
+          <h3 className="text-[15px] font-semibold mb-4">Top 10 Worst Feeders</h3>
           <ResponsiveContainer width="100%" height={320}>
             <BarChart layout="vertical" data={chartData} margin={{ left: 12 }}>
-              <CartesianGrid strokeDasharray="3 3" />
+              <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" vertical={false} />
               <XAxis type="number" allowDecimals={false} />
               <YAxis type="category" dataKey="feederNumber" width={90} />
               <Tooltip />
-              <Bar dataKey="repeatFailures" fill="#ef4444" name="Failures" radius={[0, 4, 4, 0]} />
+              <Bar dataKey="repeatFailures" fill="#B42318" name="Failures" radius={[0, 4, 4, 0]} />
             </BarChart>
           </ResponsiveContainer>
         </div>
@@ -246,18 +246,18 @@ export const ReportChart: React.FC<ReportChartProps> = ({ data, reportType, metr
       }
       const chartData = Array.from(byDay.values()).sort((a, b) => a.day.localeCompare(b.day));
       return (
-        <div className="bg-white rounded-lg shadow-md p-6 mb-6">
-          <h3 className="text-lg font-semibold mb-4">Alarms by Day and Severity</h3>
+        <div className="rounded-xl border border-border bg-card p-6">
+          <h3 className="text-[15px] font-semibold mb-4">Alarms by Day and Severity</h3>
           <ResponsiveContainer width="100%" height={300}>
             <BarChart data={chartData}>
-              <CartesianGrid strokeDasharray="3 3" />
+              <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" vertical={false} />
               <XAxis dataKey="day" />
               <YAxis allowDecimals={false} />
               <Tooltip />
               <Legend />
-              <Bar dataKey="critical" stackId="severity" fill="#ef4444" name="Critical" />
-              <Bar dataKey="warning" stackId="severity" fill="#f59e0b" name="Warning" />
-              <Bar dataKey="info" stackId="severity" fill="#3b82f6" name="Info" radius={[2, 2, 0, 0]} />
+              <Bar dataKey="critical" stackId="severity" fill="#B42318" name="Critical" />
+              <Bar dataKey="warning" stackId="severity" fill="#B8860B" name="Warning" />
+              <Bar dataKey="info" stackId="severity" fill="#2457C5" name="Info" radius={[2, 2, 0, 0]} />
             </BarChart>
           </ResponsiveContainer>
         </div>
@@ -269,15 +269,15 @@ export const ReportChart: React.FC<ReportChartProps> = ({ data, reportType, metr
         .sort((a, b) => Number(b.failCount || 0) - Number(a.failCount || 0))
         .slice(0, 10);
       return (
-        <div className="bg-white rounded-lg shadow-md p-6 mb-6">
-          <h3 className="text-lg font-semibold mb-4">Top 10 Lots by Failures</h3>
+        <div className="rounded-xl border border-border bg-card p-6">
+          <h3 className="text-[15px] font-semibold mb-4">Top 10 Lots by Failures</h3>
           <ResponsiveContainer width="100%" height={300}>
             <BarChart data={chartData}>
-              <CartesianGrid strokeDasharray="3 3" />
+              <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" vertical={false} />
               <XAxis dataKey="lotNumber" />
               <YAxis allowDecimals={false} />
               <Tooltip />
-              <Bar dataKey="failCount" fill="#FF8042" name="Failures" radius={[4, 4, 0, 0]} />
+              <Bar dataKey="failCount" fill="#B42318" name="Failures" radius={[4, 4, 0, 0]} />
             </BarChart>
           </ResponsiveContainer>
         </div>
@@ -291,14 +291,14 @@ export const ReportChart: React.FC<ReportChartProps> = ({ data, reportType, metr
         if (status in counts) counts[status] += 1;
       }
       const chartData = [
-        { name: "Approved", value: counts.approved, fill: "#22c55e" },
-        { name: "Rejected", value: counts.rejected, fill: "#ef4444" },
-        { name: "Pending", value: counts.pending, fill: "#f59e0b" },
+        { name: "Approved", value: counts.approved, fill: "#16794C" },
+        { name: "Rejected", value: counts.rejected, fill: "#B42318" },
+        { name: "Pending", value: counts.pending, fill: "#B8860B" },
       ].filter((d) => d.value > 0);
       if (chartData.length === 0) return null;
       return (
-        <div className="bg-white rounded-lg shadow-md p-6 mb-6">
-          <h3 className="text-lg font-semibold mb-4">Deviation Decisions</h3>
+        <div className="rounded-xl border border-border bg-card p-6">
+          <h3 className="text-[15px] font-semibold mb-4">Deviation Decisions</h3>
           <ResponsiveContainer width="100%" height={300}>
             <PieChart>
               <Pie

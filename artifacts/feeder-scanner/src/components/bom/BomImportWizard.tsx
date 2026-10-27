@@ -80,6 +80,9 @@ export function BomImportWizard({ onSuccess }: { onSuccess: (bomId?: number) => 
     return line ? line.machines : [];
   })();
   const [csvData, setCsvData] = useState<any[]>([]);
+  // Kept so a CSV is imported by the server's parser — the same one re-import uses — instead of a
+  // second, drifting client-side column mapping.
+  const [csvText, setCsvText] = useState<string | null>(null);
   const [fileName, setFileName] = useState("");
   // A .xlsx cannot be parsed in the browser without another dependency, so it is sent to the
   // server as base64 and parsed there with the SAME parser the re-import path uses. When this is
@@ -112,6 +115,7 @@ export function BomImportWizard({ onSuccess }: { onSuccess: (bomId?: number) => 
     if (!file.name.toLowerCase().endsWith(".csv")) {
       // .xlsx: hand the bytes to the server, which parses them with the same reader re-import uses.
       setCsvData([]);
+      setCsvText(null);
       const reader = new FileReader();
       reader.onload = () => {
         const result = String(reader.result ?? "");
@@ -125,21 +129,21 @@ export function BomImportWizard({ onSuccess }: { onSuccess: (bomId?: number) => 
     }
 
     setServerFile(null);
-    Papa.parse(file, {
-      header: true,
-      skipEmptyLines: true,
-      complete: (results) => {
+    void file
+      .text()
+      .then((text) => {
+        setCsvText(text);
+        const results = Papa.parse<Record<string, unknown>>(text, { header: true, skipEmptyLines: true });
         if (results.data.length === 0) {
           toast({ title: "Error", description: "CSV file is empty", variant: "destructive" });
           return;
         }
         setCsvData(results.data);
         toast({ title: "Success", description: `Loaded ${results.data.length} items from CSV` });
-      },
-      error: (error: any) => {
-        toast({ title: "Error", description: `CSV parse error: ${error.message}`, variant: "destructive" });
-      },
-    });
+      })
+      .catch(() => {
+        toast({ title: "Error", description: "Could not read that file", variant: "destructive" });
+      });
   };
 
   const downloadTemplate = () => {
@@ -273,41 +277,12 @@ export function BomImportWizard({ onSuccess }: { onSuccess: (bomId?: number) => 
       const createdBom = await bomResponse.json();
       createdBomId = createdBom.id;
 
-      // Map CSV rows to API format for import
-      const items = csvData.map((row: Record<string, unknown>) => ({
-        feederNumber: readCell(row, ["Feeder Number", "Feeder", "Feeder #", "Feeder No", "Feeder No."]),
-        srNo: readCell(row, ["SR NO", "Sr No", "S.No", "Serial No"]),
-        internalPartNumber: readCell(row, ["UCAL Internal Part Number", "Internal Part Number", "Internal Part No", "Part Number"]),
-        requiredQty: readCell(row, ["Required Qty", "Qty", "Quantity"]) || "1",
-        referenceLocation: readCell(row, ["Ref Location", "Reference Location", "Ref", "Location"]),
-        description: readCell(row, ["Description", "Desc"]),
-        values: readCell(row, ["Value", "Values"]),
-        packageDescription: readCell(row, ["Package", "Package Description", "Package/Description"]),
-        make1: readCell(row, ["Make 1", "Supplier 1", "Make/Supplier 1"]),
-        mpn1: readCell(row, ["MPN 1", "Part No 1", "Spool Part No. / MPN 1"]),
-        make2: readCell(row, ["Make 2", "Supplier 2", "Make/Supplier 2"]),
-        mpn2: readCell(row, ["MPN 2", "Part No 2", "Spool Part No. / MPN 2"]),
-        make3: readCell(row, ["Make 3", "Supplier 3", "Make/Supplier 3"]),
-        mpn3: readCell(row, ["MPN 3", "Part No 3", "Spool Part No. / MPN 3"]),
-        make4: readCell(row, ["Make 4", "Supplier 4", "Make/Supplier 4"]),
-        mpn4: readCell(row, ["MPN 4", "Part No 4", "Spool Part No. / MPN 4"]),
-        make5: readCell(row, ["Make 5", "Supplier 5", "Make/Supplier 5"]),
-        mpn5: readCell(row, ["MPN 5", "Part No 5", "Spool Part No. / MPN 5"]),
-        make6: readCell(row, ["Make 6", "Supplier 6", "Make/Supplier 6"]),
-        mpn6: readCell(row, ["MPN 6", "Part No 6", "Spool Part No. / MPN 6"]),
-        make7: readCell(row, ["Make 7", "Supplier 7", "Make/Supplier 7"]),
-        mpn7: readCell(row, ["MPN 7", "Part No 7", "Spool Part No. / MPN 7"]),
-        make8: readCell(row, ["Make 8", "Supplier 8", "Make/Supplier 8"]),
-        mpn8: readCell(row, ["MPN 8", "Part No 8", "Spool Part No. / MPN 8"]),
-        remarks: readCell(row, ["Remarks", "Remark", "Comments"]),
-      }));
-
-      // The server accepts the mapped array or the workbook itself; either way it applies the same
-      // header detection, column mapping and Sr No rules.
+      // The server parses the raw CSV/workbook with the same reader re-import uses, so the column
+      // mapping (RDEPL internal P/N, repeated vendor "Part No." columns) lives in ONE place.
       const itemsResponse = await fetch(`/api/bom/${createdBom.id}/import`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(serverFile ?? items),
+        body: JSON.stringify(serverFile ?? { csv: csvText ?? "" }),
       });
 
       if (!itemsResponse.ok) {
@@ -358,7 +333,7 @@ export function BomImportWizard({ onSuccess }: { onSuccess: (bomId?: number) => 
   };
 
   return (
-    <div className="bg-white rounded-lg border border-gray-200 p-8">
+    <div className="bg-card rounded-lg border border-border p-8">
       {/* Step Indicator */}
       <div className="flex gap-8 mb-8">
         {[1, 2, 3].map(s => (
@@ -366,16 +341,16 @@ export function BomImportWizard({ onSuccess }: { onSuccess: (bomId?: number) => 
             <div
               className={`w-10 h-10 rounded-full flex items-center justify-center font-bold ${
                 s === step
-                  ? "bg-navy text-white"
+                  ? "bg-primary text-white"
                   : s < step
-                  ? "bg-green-500 text-white"
-                  : "bg-gray-200 text-gray-600"
+                  ? "bg-success/100 text-white"
+                  : "bg-muted text-muted-foreground"
               }`}
             >
               {s < step ? <Check className="w-5 h-5" /> : s}
             </div>
             <div>
-              <div className="font-semibold text-navy">
+              <div className="font-semibold text-primary">
                 {s === 1 ? "BOM Details" : s === 2 ? "Upload CSV" : "Review & Import"}
               </div>
             </div>
@@ -387,7 +362,7 @@ export function BomImportWizard({ onSuccess }: { onSuccess: (bomId?: number) => 
       {step === 1 && (
         <div className="space-y-6">
           <div>
-            <label className="block text-sm font-semibold text-gray-700 mb-2">
+            <label className="block text-sm font-semibold text-foreground mb-2">
               BOM Name *
             </label>
             <Input
@@ -397,7 +372,7 @@ export function BomImportWizard({ onSuccess }: { onSuccess: (bomId?: number) => 
             />
           </div>
           <div>
-            <label className="block text-sm font-semibold text-gray-700 mb-2">
+            <label className="block text-sm font-semibold text-foreground mb-2">
               Version *
             </label>
             <Input
@@ -407,7 +382,7 @@ export function BomImportWizard({ onSuccess }: { onSuccess: (bomId?: number) => 
             />
           </div>
           <div>
-            <label className="block text-sm font-semibold text-gray-700 mb-2">
+            <label className="block text-sm font-semibold text-foreground mb-2">
               Product
             </label>
             <Input
@@ -417,7 +392,7 @@ export function BomImportWizard({ onSuccess }: { onSuccess: (bomId?: number) => 
             />
           </div>
           <div>
-            <label className="block text-sm font-semibold text-gray-700 mb-2">
+            <label className="block text-sm font-semibold text-foreground mb-2">
               Customer
             </label>
             <Input
@@ -427,7 +402,7 @@ export function BomImportWizard({ onSuccess }: { onSuccess: (bomId?: number) => 
             />
           </div>
           <div>
-            <label className="block text-sm font-semibold text-gray-700 mb-2">
+            <label className="block text-sm font-semibold text-foreground mb-2">
               Cavity Count *
             </label>
             <Input
@@ -440,7 +415,7 @@ export function BomImportWizard({ onSuccess }: { onSuccess: (bomId?: number) => 
             />
           </div>
           <div>
-            <label className="block text-sm font-semibold text-gray-700 mb-2">
+            <label className="block text-sm font-semibold text-foreground mb-2">
               Line Number
             </label>
             <select
@@ -459,7 +434,7 @@ export function BomImportWizard({ onSuccess }: { onSuccess: (bomId?: number) => 
             </select>
           </div>
           <div>
-            <label className="block text-sm font-semibold text-gray-700 mb-2">
+            <label className="block text-sm font-semibold text-foreground mb-2">
               Machine
             </label>
             <select
@@ -481,7 +456,7 @@ export function BomImportWizard({ onSuccess }: { onSuccess: (bomId?: number) => 
             </select>
           </div>
           <div>
-            <label className="block text-sm font-semibold text-gray-700 mb-2">
+            <label className="block text-sm font-semibold text-foreground mb-2">
               Description
             </label>
             <Input
@@ -494,7 +469,7 @@ export function BomImportWizard({ onSuccess }: { onSuccess: (bomId?: number) => 
           <div className="flex gap-3 justify-end pt-4">
             <Button variant="outline" className="font-semibold px-5 py-2.5">Cancel</Button>
             <Button
-              className="bg-white text-navy border-navy border-2 hover:bg-gray-50 font-semibold shadow-md hover:shadow-lg transition-all duration-200 px-5 py-2.5"
+              className="bg-card text-primary border-primary border-2 hover:bg-muted/50 font-semibold shadow-md hover:shadow-lg transition-all duration-200 px-5 py-2.5"
               onClick={() => setStep(2)}
               disabled={!canProceedStep1}
             >
@@ -507,12 +482,12 @@ export function BomImportWizard({ onSuccess }: { onSuccess: (bomId?: number) => 
       {/* STEP 2: UPLOAD CSV */}
       {step === 2 && (
         <div className="space-y-6">
-          <div className="bg-blue-50 border border-blue-200 rounded-lg p-4">
+          <div className="bg-accent border border-border rounded-lg p-4">
             <div className="flex gap-2 mb-2">
-              <AlertCircle className="w-5 h-5 text-blue-600 flex-shrink-0 mt-0.5" />
+              <AlertCircle className="w-5 h-5 text-primary flex-shrink-0 mt-0.5" />
               <div>
-                <div className="font-semibold text-blue-900">CSV Format Guide</div>
-                <div className="text-sm text-blue-800">
+                <div className="font-semibold text-accent-foreground">CSV Format Guide</div>
+                <div className="text-sm text-accent-foreground">
                   Required column: Feeder Number. All other columns (including MPN 1) are optional.
                   A workbook (.xlsx) is parsed on the server; a CSV is previewed here first.
                 </div>
@@ -522,7 +497,7 @@ export function BomImportWizard({ onSuccess }: { onSuccess: (bomId?: number) => 
               variant="outline"
               size="sm"
               onClick={downloadTemplate}
-              className="mt-2 bg-white text-navy border-navy border-2 hover:bg-gray-50"
+              className="mt-2 bg-card text-primary border-primary border-2 hover:bg-muted/50"
             >
               <Download className="w-4 h-4 mr-2" /> Download Template
             </Button>
@@ -530,12 +505,12 @@ export function BomImportWizard({ onSuccess }: { onSuccess: (bomId?: number) => 
 
           {/* File Upload */}
           <div
-            className="border-2 border-dashed border-gray-300 rounded-lg p-8 text-center cursor-pointer hover:border-navy hover:bg-blue-50 transition"
+            className="border-2 border-dashed border-border rounded-lg p-8 text-center cursor-pointer hover:border-primary hover:bg-accent transition"
             onClick={() => fileInputRef.current?.click()}
           >
-            <Upload className="w-12 h-12 text-gray-400 mx-auto mb-3" />
-            <div className="font-semibold text-gray-700">Click to select or drag & drop</div>
-            <div className="text-sm text-gray-600">.xlsx or .csv</div>
+            <Upload className="w-12 h-12 text-muted-foreground mx-auto mb-3" />
+            <div className="font-semibold text-foreground">Click to select or drag & drop</div>
+            <div className="text-sm text-muted-foreground">.xlsx or .csv</div>
             <input
               ref={fileInputRef}
               type="file"
@@ -546,9 +521,9 @@ export function BomImportWizard({ onSuccess }: { onSuccess: (bomId?: number) => 
           </div>
 
           {fileName && (
-            <div className="bg-green-50 border border-green-200 p-3 rounded-lg">
-              <div className="font-semibold text-green-900">✓ File uploaded: {fileName}</div>
-              <div className="text-sm text-green-800">
+            <div className="bg-success/10 border border-success/30 p-3 rounded-lg">
+              <div className="font-semibold text-success">✓ File uploaded: {fileName}</div>
+              <div className="text-sm text-success">
                 {serverFile ? "Workbook ready — parsed on the server" : `${csvData.length} items ready`}
               </div>
             </div>
@@ -557,13 +532,13 @@ export function BomImportWizard({ onSuccess }: { onSuccess: (bomId?: number) => 
           {/* CSV Preview */}
           {csvData.length > 0 && (
             <div>
-              <div className="font-semibold text-gray-700 mb-3">Preview</div>
-              <div className="overflow-x-auto border border-gray-200 rounded-lg">
+              <div className="font-semibold text-foreground mb-3">Preview</div>
+              <div className="overflow-x-auto border border-border rounded-lg">
                 <table className="w-full text-sm">
-                  <thead className="bg-gray-100">
+                  <thead className="bg-muted">
                     <tr>
                       {Object.keys(csvData[0]).map(key => (
-                        <th key={key} className="px-3 py-2 text-left font-semibold text-gray-700">
+                        <th key={key} className="px-3 py-2 text-left font-semibold text-foreground">
                           {key}
                         </th>
                       ))}
@@ -571,9 +546,9 @@ export function BomImportWizard({ onSuccess }: { onSuccess: (bomId?: number) => 
                   </thead>
                   <tbody>
                     {csvData.map((row, idx) => (
-                      <tr key={idx} className={idx % 2 === 0 ? "bg-white" : "bg-gray-50"}>
+                      <tr key={idx} className={idx % 2 === 0 ? "bg-card" : "bg-muted/50"}>
                         {Object.values(row).map((val, i) => (
-                          <td key={i} className="px-3 py-2 text-gray-700">
+                          <td key={i} className="px-3 py-2 text-foreground">
                             {String(val).substring(0, 50)}
                           </td>
                         ))}
@@ -590,7 +565,7 @@ export function BomImportWizard({ onSuccess }: { onSuccess: (bomId?: number) => 
               Back
             </Button>
             <Button
-              className="bg-white text-navy border-navy border-2 hover:bg-gray-50 font-semibold shadow-md hover:shadow-lg transition-all duration-200 px-5 py-2.5"
+              className="bg-card text-primary border-primary border-2 hover:bg-muted/50 font-semibold shadow-md hover:shadow-lg transition-all duration-200 px-5 py-2.5"
               onClick={() => setStep(3)}
               disabled={!hasSource}
             >
@@ -605,37 +580,37 @@ export function BomImportWizard({ onSuccess }: { onSuccess: (bomId?: number) => 
         <div className="space-y-6">
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <div className="text-sm font-semibold text-gray-600">BOM Name</div>
-              <div className="text-lg font-bold text-navy">{bomData.name}</div>
+              <div className="text-sm font-semibold text-muted-foreground">BOM Name</div>
+              <div className="text-lg font-bold text-primary">{bomData.name}</div>
             </div>
             <div>
-              <div className="text-sm font-semibold text-gray-600">Version</div>
-              <div className="text-lg font-bold text-navy">{bomData.version}</div>
+              <div className="text-sm font-semibold text-muted-foreground">Version</div>
+              <div className="text-lg font-bold text-primary">{bomData.version}</div>
             </div>
             <div>
-              <div className="text-sm font-semibold text-gray-600">Product</div>
-              <div className="text-lg font-bold text-navy">{bomData.product || "—"}</div>
+              <div className="text-sm font-semibold text-muted-foreground">Product</div>
+              <div className="text-lg font-bold text-primary">{bomData.product || "—"}</div>
             </div>
             <div>
-              <div className="text-sm font-semibold text-gray-600">Customer</div>
-              <div className="text-lg font-bold text-navy">{bomData.customer || "—"}</div>
+              <div className="text-sm font-semibold text-muted-foreground">Customer</div>
+              <div className="text-lg font-bold text-primary">{bomData.customer || "—"}</div>
             </div>
           </div>
 
           <div className="border-t pt-4">
-            <div className="font-semibold text-gray-700 mb-2">Components Summary</div>
+            <div className="font-semibold text-foreground mb-2">Components Summary</div>
             {serverFile ? (
-              <div className="bg-blue-50 border border-blue-200 rounded-lg p-4">
-                <div className="font-semibold text-blue-900">{serverFile.fileName}</div>
-                <div className="text-sm text-blue-800">
+              <div className="bg-accent border border-border rounded-lg p-4">
+                <div className="font-semibold text-accent-foreground">{serverFile.fileName}</div>
+                <div className="text-sm text-accent-foreground">
                   Parsed on the server when you import. The row count, any skipped rows, and whether
                   Sr Nos had to be generated are reported straight afterwards.
                 </div>
               </div>
             ) : (
-              <div className="bg-blue-50 border border-blue-200 rounded-lg p-4">
-                <div className="text-2xl font-bold text-navy mb-1">{csvData.length}</div>
-                <div className="text-sm text-gray-600">Components will be imported</div>
+              <div className="bg-accent border border-border rounded-lg p-4">
+                <div className="text-2xl font-bold text-primary mb-1">{csvData.length}</div>
+                <div className="text-sm text-muted-foreground">Components will be imported</div>
               </div>
             )}
           </div>
@@ -644,15 +619,15 @@ export function BomImportWizard({ onSuccess }: { onSuccess: (bomId?: number) => 
             {csvData.length > 0 && (
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
-                  <div className="font-semibold text-gray-700">Preview Window 1: Raw CSV</div>
-                  <div className="text-xs text-gray-500">First 5 rows</div>
+                  <div className="font-semibold text-foreground">Preview Window 1: Raw CSV</div>
+                  <div className="text-xs text-muted-foreground">First 5 rows</div>
                 </div>
-                <div className="overflow-x-auto border border-gray-200 rounded-lg bg-white">
+                <div className="overflow-x-auto border border-border rounded-lg bg-card">
                   <table className="w-full text-sm">
-                    <thead className="bg-gray-100">
+                    <thead className="bg-muted">
                       <tr>
                         {Object.keys(csvData[0]).map((key) => (
-                          <th key={key} className="px-3 py-2 text-left font-semibold text-gray-700 whitespace-nowrap">
+                          <th key={key} className="px-3 py-2 text-left font-semibold text-foreground whitespace-nowrap">
                             {key}
                           </th>
                         ))}
@@ -660,9 +635,9 @@ export function BomImportWizard({ onSuccess }: { onSuccess: (bomId?: number) => 
                     </thead>
                     <tbody>
                       {previewRows.map((row, idx) => (
-                        <tr key={idx} className={idx % 2 === 0 ? "bg-white" : "bg-gray-50"}>
+                        <tr key={idx} className={idx % 2 === 0 ? "bg-card" : "bg-muted/50"}>
                           {Object.values(row).map((val, i) => (
-                            <td key={i} className="px-3 py-2 text-gray-700 whitespace-nowrap">
+                            <td key={i} className="px-3 py-2 text-foreground whitespace-nowrap">
                               {String(val).substring(0, 50)}
                             </td>
                           ))}
@@ -676,39 +651,39 @@ export function BomImportWizard({ onSuccess }: { onSuccess: (bomId?: number) => 
 
             <div className="space-y-3">
               <div className="flex items-center justify-between">
-                <div className="font-semibold text-gray-700">Preview Window 2: Validation Check</div>
-                <div className="text-xs text-gray-500">
+                <div className="font-semibold text-foreground">Preview Window 2: Validation Check</div>
+                <div className="text-xs text-muted-foreground">
                   {validationIssues.length} issue{validationIssues.length === 1 ? "" : "s"}
                 </div>
               </div>
-              <div className="border border-gray-200 rounded-lg bg-white p-4">
+              <div className="border border-border rounded-lg bg-card p-4">
                 {validationIssues.length > 0 ? (
                   <div className="space-y-3">
-                    <div className="bg-amber-50 border border-amber-200 rounded-lg p-4">
+                    <div className="bg-[#FFF4E5] dark:bg-[#FFF4E5]/10 border border-[#FFF4E5] dark:border-[#FFF4E5]/20 rounded-lg p-4">
                       <div className="flex gap-2">
-                        <AlertCircle className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" />
+                        <AlertCircle className="w-5 h-5 text-[#B8860B] dark:text-[#F1B25B] flex-shrink-0 mt-0.5" />
                         <div>
-                          <div className="font-semibold text-amber-900">Validation Warnings</div>
-                          <div className="text-sm text-amber-800">
+                          <div className="font-semibold text-[#B8860B] dark:text-[#F1B25B]">Validation Warnings</div>
+                          <div className="text-sm text-[#B8860B] dark:text-[#F1B25B]">
                             Some rows are missing a Feeder Number — review before importing
                           </div>
                         </div>
                       </div>
                     </div>
 
-                    <div className="overflow-x-auto rounded-lg border border-amber-200">
+                    <div className="overflow-x-auto rounded-lg border border-[#FFF4E5] dark:border-[#FFF4E5]/20">
                       <table className="w-full text-sm">
-                        <thead className="bg-amber-50">
+                        <thead className="bg-[#FFF4E5] dark:bg-[#FFF4E5]/10">
                           <tr>
-                            <th className="px-3 py-2 text-left font-semibold text-amber-900">Row</th>
-                            <th className="px-3 py-2 text-left font-semibold text-amber-900">Missing Fields</th>
+                            <th className="px-3 py-2 text-left font-semibold text-[#B8860B] dark:text-[#F1B25B]">Row</th>
+                            <th className="px-3 py-2 text-left font-semibold text-[#B8860B] dark:text-[#F1B25B]">Missing Fields</th>
                           </tr>
                         </thead>
                         <tbody>
                           {validationIssues.map((issue, idx) => (
-                            <tr key={`${issue.rowNumber}-${idx}`} className={idx % 2 === 0 ? "bg-white" : "bg-amber-50/60"}>
-                              <td className="px-3 py-2 text-gray-700">Row {issue.rowNumber}</td>
-                              <td className="px-3 py-2 text-amber-900">{issue.missingFields.join(", ")}</td>
+                            <tr key={`${issue.rowNumber}-${idx}`} className={idx % 2 === 0 ? "bg-card" : "bg-[#FFF4E5]/60 dark:bg-[#FFF4E5]/10"}>
+                              <td className="px-3 py-2 text-foreground">Row {issue.rowNumber}</td>
+                              <td className="px-3 py-2 text-[#B8860B] dark:text-[#F1B25B]">{issue.missingFields.join(", ")}</td>
                             </tr>
                           ))}
                         </tbody>
@@ -717,10 +692,10 @@ export function BomImportWizard({ onSuccess }: { onSuccess: (bomId?: number) => 
                   </div>
                 ) : (
                   <div className="flex gap-2 items-start">
-                    <Check className="w-5 h-5 text-green-600 flex-shrink-0 mt-0.5" />
+                    <Check className="w-5 h-5 text-success flex-shrink-0 mt-0.5" />
                     <div>
-                      <div className="font-semibold text-green-900">Validation check passed</div>
-                      <div className="text-sm text-green-800">All rows contain a Feeder Number.</div>
+                      <div className="font-semibold text-success">Validation check passed</div>
+                      <div className="text-sm text-success">All rows contain a Feeder Number.</div>
                     </div>
                   </div>
                 )}
@@ -733,7 +708,7 @@ export function BomImportWizard({ onSuccess }: { onSuccess: (bomId?: number) => 
               Back
             </Button>
             <Button
-              className="bg-white text-navy border-navy border-2 hover:bg-gray-50 font-semibold shadow-md hover:shadow-lg transition-all duration-200 px-5 py-2.5"
+              className="bg-card text-primary border-primary border-2 hover:bg-muted/50 font-semibold shadow-md hover:shadow-lg transition-all duration-200 px-5 py-2.5"
               onClick={requestImport}
               disabled={isImporting}
             >

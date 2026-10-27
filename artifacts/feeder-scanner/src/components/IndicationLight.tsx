@@ -4,7 +4,7 @@ import { stopAlarm, useIndicationStore } from "@/utils/indication";
 
 const LED_COLOR: Record<string, string> = {
   idle: "bg-muted-foreground/30",
-  ok: "bg-green-500 shadow-[0_0_12px_2px_rgba(34,197,94,0.7)]",
+  ok: "bg-success/100 shadow-[0_0_12px_2px_rgba(34,197,94,0.7)]",
   fail: "bg-red-500 shadow-[0_0_12px_2px_rgba(239,68,68,0.7)]",
   alarm: "bg-red-600 shadow-[0_0_16px_4px_rgba(220,38,38,0.85)] animate-pulse",
 };

@@ -78,7 +78,7 @@ export default function LicensePage() {
               <div className="grid grid-cols-2 gap-3 text-sm font-mono">
                 <div>
                   <span className="text-muted-foreground">Status:</span>{' '}
-                  <span className="text-emerald-500">● Active</span>
+                  <span className="text-success">● Active</span>
                 </div>
                 <div>
                   <span className="text-muted-foreground">Customer:</span> {status.clientName ?? '—'}
@@ -123,7 +123,7 @@ export default function LicensePage() {
             </div>
           </div>
 
-          <div className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          <div className="rounded border border-[#B8860B]/50 bg-[#FFF4E5] px-3 py-2 text-sm text-[#B8860B]">
             Licence management is handled by the system administrator. To renew, email{' '}
             <a href={`mailto:${ADMIN_EMAIL}`} className="underline font-semibold">
               {ADMIN_EMAIL}

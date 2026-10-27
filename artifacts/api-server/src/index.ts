@@ -6,6 +6,7 @@ import { logger } from "./lib/logger";
 import { auditStoredDeviceIps } from "./lib/deviceIpAudit";
 import { assertRequiredSchema, SchemaNotReadyError } from "./lib/schemaGuard";
 import { startAdminBackgroundJobs } from "./services/admin-background-jobs";
+import { startArchiveRetryLoop } from "./services/report-archive-service";
 
 const rawPort = process.env["PORT"];
 
@@ -73,6 +74,10 @@ void assertRequiredSchema()
       // is bound. Regression guard: this call was dropped in 49f3118, which left
       // /api/admin/metrics/* empty and the System Health page blank.
       startAdminBackgroundJobs();
+
+      // Module 15 — fill any archive copy that was missing at boot (a NAS that
+      // was offline during a submit), then keep sweeping once a minute.
+      startArchiveRetryLoop();
 
       // Module 10.2 — report any stored allowed_ip that the strict validator
       // rejects (rows written before the 2026-08-30 fix). Reports only; never

@@ -143,6 +143,47 @@ describe.runIf(runIntegration)("handover accept/reject round-trip (real DB)", ()
     expect(operatorNames).not.toContain(INACTIVE_OP_NAME);
   });
 
+  test("a handover to a deactivated operator is refused", async () => {
+    // The picker excludes inactive accounts, but the route is the trust boundary. Accepting
+    // requires the recipient to log in and there is no withdraw route, so a deactivated target
+    // would leave the giver read-only forever.
+    const guardSession = await seedSession();
+
+    const res = await request(app)
+      .post(`/api/sessions/${guardSession}/handover`)
+      .set("Cookie", cookieA)
+      .set("X-Requested-With", csrf)
+      .send({ toOperatorId: inactiveOpId, productionQty: 100 });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe("The incoming operator must be an active operator account.");
+
+    // Refused before any row was written, so the giver keeps write access.
+    const [row] = await db
+      .select({ id: changeoverOperatorsTable.id })
+      .from(changeoverOperatorsTable)
+      .where(
+        and(
+          eq(changeoverOperatorsTable.sessionId, guardSession),
+          eq(changeoverOperatorsTable.operatorId, inactiveOpId),
+        ),
+      );
+    expect(row).toBeUndefined();
+  });
+
+  test("a handover to a non-operator user is refused", async () => {
+    // toOperatorId is the incoming OPERATOR. A supervisor belongs in toSupervisorId, which is
+    // a different field (inserted directly as an accepted co-owner).
+    const guardSession = await seedSession();
+
+    const res = await request(app)
+      .post(`/api/sessions/${guardSession}/handover`)
+      .set("Cookie", cookieA)
+      .set("X-Requested-With", csrf)
+      .send({ toOperatorId: supId, productionQty: 100 });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe("The incoming operator must be an active operator account.");
+  });
+
   test("B has no access to A's changeover before any handover", async () => {
     const res = await request(app).get(`/api/sessions/${sessionId}`).set("Cookie", cookieB);
     expect(res.status).toBe(403);

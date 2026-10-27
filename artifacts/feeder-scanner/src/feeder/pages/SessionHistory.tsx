@@ -1,18 +1,24 @@
-
 import { useState } from "react";
 import { useListSessions, getListSessionsQueryKey } from "@workspace/api-client-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "wouter";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { format } from "date-fns";
-import { Loader2, Search, ChevronRight, Trash2, Download } from "lucide-react";
-import { AppLogo } from "@/components/AppLogo";
+import { Loader2, Search, Trash2, Download } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useAuth } from "@/context/auth-context";
 import { formatSmtSessionCode } from "@/lib/session-code";
 import { downloadSessionReports, MAX_BUNDLE_SESSIONS } from "@/lib/sessionReportBundle";
+
+const statusPillClass = (status: unknown) => {
+  const value = String(status);
+  if (value === "completed") return "bg-[#E7F6EC] text-[#16794C]";
+  if (value === "incomplete") return "bg-[#FFF4E5] text-[#B8860B]";
+  return "bg-[#FEE4E2] text-[#B42318]";
+};
 
 export default function SessionHistory() {
   const { user } = useAuth();
@@ -103,10 +109,12 @@ export default function SessionHistory() {
     })
     .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
-  // Session History shows only terminal sessions — completed or cancelled.
+  // Session History shows only terminal sessions — completed, cancelled, or incomplete.
   // In-progress sessions live on the Active Sessions board (no duplication).
-  // Cancelled sessions are read-only: report only, never resumable.
-  const historySessions = filtered.filter(s => String(s.status) === 'completed' || String(s.status) === 'cancelled');
+  // Terminal sessions are read-only: report only, never resumable.
+  const historySessions = filtered.filter(s =>
+    ['completed', 'cancelled', 'incomplete'].includes(String(s.status))
+  );
 
   // Select-all covers the rows the current filter shows. The selection itself is
   // read back from the unfiltered list, so narrowing a filter after ticking rows
@@ -118,7 +126,7 @@ export default function SessionHistory() {
     .filter((s) => selectedIds.has(s.id))
     .map((s) => ({ id: s.id, code: s.changeoverCode }));
   const overLimit = selectedTargets.length > MAX_BUNDLE_SESSIONS;
-  const columnCount = 8 + (canDownloadReports ? 1 : 0) + (canDelete ? 1 : 0);
+  const columnCount = 8 + (canDownloadReports ? 1 : 0);
 
   // Select-all stops at the bundle cap, so say so — otherwise "SELECT ALL SHOWN
   // (85)" silently ticking 50 looks like a misfire.
@@ -200,131 +208,141 @@ export default function SessionHistory() {
     }
   };
 
+  const clearFilters = () => {
+    setSearch("");
+    setSelectedDate("");
+    setSelectedShift("");
+    setSelectedOperator("");
+    setSelectedStatus("");
+  };
+
   return (
-    <div className="w-full space-y-4 sm:space-y-6 mt-6 sm:mt-8">
-      {/* Header - Responsive */}
-      <div className="px-4 sm:px-6 lg:px-8 flex flex-col gap-4 sm:gap-6">
-        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 border-b border-border pb-4">
-          <div className="flex items-center gap-2 sm:gap-4">
-            <AppLogo className="h-10 sm:h-14" />
-            <div>
-              <h1 className="text-2xl sm:text-3xl font-mono font-bold tracking-tight text-foreground">SESSION HISTORY</h1>
-              <p className="text-xs sm:text-sm text-muted-foreground mt-1 font-mono">Past verification runs</p>
-            </div>
+    <div className="mx-auto w-full max-w-[1440px] space-y-5 p-4 sm:p-6 lg:p-8">
+      <header>
+        <h1 className="text-2xl font-semibold tracking-tight text-foreground">Session History</h1>
+        <p className="mt-0.5 text-[13px] text-muted-foreground">Past verification runs</p>
+      </header>
+
+      <section className="space-y-4 rounded-xl border border-border bg-card p-5 sm:p-6" aria-label="Filters">
+        <div>
+          <label htmlFor="history-search" className="text-[13px] font-medium text-foreground/80">
+            Search
+          </label>
+          <div className="relative mt-1.5">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              id="history-search"
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search by panel, operator or BOM…"
+              className="h-11 pl-9"
+            />
           </div>
         </div>
 
-        {/* Search - Full Width on Mobile */}
-        <div className="relative w-full">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-          <Input 
-            value={search} 
-            onChange={e => setSearch(e.target.value)} 
-            placeholder="Search by panel, operator, or BOM..." 
-            className="pl-9 w-full bg-background border-border font-mono text-sm rounded-sm"
-          />
-        </div>
-
-        {/* Filter Controls - Date, Shift, Operator and Status */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4">
-          {/* Date Filter */}
-          <div className="flex flex-col gap-1.5">
-            <label className="text-xs font-mono font-bold text-muted-foreground uppercase">Filter by Date</label>
-            <Input 
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5 lg:items-end">
+          <div>
+            <label htmlFor="history-date" className="text-[13px] font-medium text-foreground/80">
+              Date
+            </label>
+            <Input
+              id="history-date"
               type="date"
-              value={selectedDate} 
-              onChange={e => setSelectedDate(e.target.value)} 
-              className="bg-background border-border font-mono text-sm rounded-sm"
+              value={selectedDate}
+              onChange={(e) => setSelectedDate(e.target.value)}
+              className="mt-1.5 h-11"
             />
           </div>
 
-          {/* Shift Filter */}
-          <div className="flex flex-col gap-1.5">
-            <label className="text-xs font-mono font-bold text-muted-foreground uppercase">Filter by Shift</label>
-            <select 
-              value={selectedShift} 
-              onChange={e => setSelectedShift(e.target.value)}
-              className="px-3 py-2 bg-background border border-border text-foreground font-mono text-sm rounded-sm cursor-pointer hover:bg-secondary/50 transition-colors"
+          <div>
+            <label htmlFor="history-shift" className="text-[13px] font-medium text-foreground/80">
+              Shift
+            </label>
+            <select
+              id="history-shift"
+              value={selectedShift}
+              onChange={(e) => setSelectedShift(e.target.value)}
+              className="mt-1.5 h-11 w-full cursor-pointer rounded-lg border border-input bg-card px-3 text-sm text-foreground transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
             >
               <option value="">All Shifts</option>
-              {availableShifts.map(shift => (
+              {availableShifts.map((shift) => (
                 <option key={shift} value={shift}>{shift}</option>
               ))}
             </select>
           </div>
 
-          {/* Operator Filter */}
-          <div className="flex flex-col gap-1.5">
-            <label className="text-xs font-mono font-bold text-muted-foreground uppercase">Filter by Operator</label>
-            <select 
-              value={selectedOperator} 
-              onChange={e => setSelectedOperator(e.target.value)}
-              className="px-3 py-2 bg-background border border-border text-foreground font-mono text-sm rounded-sm cursor-pointer hover:bg-secondary/50 transition-colors"
+          <div>
+            <label htmlFor="history-operator" className="text-[13px] font-medium text-foreground/80">
+              Operator
+            </label>
+            <select
+              id="history-operator"
+              value={selectedOperator}
+              onChange={(e) => setSelectedOperator(e.target.value)}
+              className="mt-1.5 h-11 w-full cursor-pointer rounded-lg border border-input bg-card px-3 text-sm text-foreground transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
             >
               <option value="">All Operators</option>
-              {availableOperators.map(operator => (
+              {availableOperators.map((operator) => (
                 <option key={operator} value={operator}>{operator}</option>
               ))}
             </select>
           </div>
 
-          {/* Status Filter */}
-          <div className="flex flex-col gap-1.5">
-            <label className="text-xs font-mono font-bold text-muted-foreground uppercase">Filter by Status</label>
+          <div>
+            <label htmlFor="history-status" className="text-[13px] font-medium text-foreground/80">
+              Status
+            </label>
             <select
+              id="history-status"
               value={selectedStatus}
-              onChange={e => setSelectedStatus(e.target.value)}
-              className="px-3 py-2 bg-background border border-border text-foreground font-mono text-sm rounded-sm cursor-pointer hover:bg-secondary/50 transition-colors"
+              onChange={(e) => setSelectedStatus(e.target.value)}
+              className="mt-1.5 h-11 w-full cursor-pointer rounded-lg border border-input bg-card px-3 text-sm text-foreground transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
             >
               <option value="">All Statuses</option>
               <option value="completed">Completed</option>
               <option value="cancelled">Cancelled</option>
+              <option value="incomplete">Incomplete</option>
             </select>
           </div>
 
-          {/* Clear Filters */}
-          <div className="flex flex-col gap-1.5 sm:col-span-2 lg:col-span-2">
-            <label className="text-xs font-mono font-bold text-muted-foreground uppercase">Actions</label>
-            <Button
-              onClick={() => {
-                setSearch("");
-                setSelectedDate("");
-                setSelectedShift("");
-                setSelectedOperator("");
-                setSelectedStatus("");
-              }}
-              variant="outline"
-              className="rounded-sm font-mono text-sm h-9"
-            >
-              Clear All Filters
+          <div className="flex items-end">
+            <Button variant="outline" className="h-11 w-full" onClick={clearFilters}>
+              Clear filters
             </Button>
           </div>
+        </div>
+      </section>
+
+      <section className="overflow-hidden rounded-xl border border-border bg-card" aria-labelledby="history-heading">
+        <div className="border-b border-border px-5 py-4">
+          <h2 id="history-heading" className="text-lg font-semibold text-foreground">
+            Completed, cancelled &amp; incomplete
+          </h2>
+          <p className="mt-0.5 text-[13px] text-muted-foreground">
+            {historySessions.length} session{historySessions.length === 1 ? "" : "s"}
+          </p>
         </div>
 
         {/* Selection bar — tick reports, then download them as one ZIP */}
         {canDownloadReports && (
-          <div className="flex flex-col sm:flex-row sm:items-center gap-3 border border-border rounded-sm bg-card px-3 py-2">
-            <label className="flex items-center gap-2 font-mono text-xs text-foreground cursor-pointer select-none">
-              <Checkbox
-                checked={allShownSelected ? true : someShownSelected ? "indeterminate" : false}
-                onCheckedChange={toggleAllShown}
-                disabled={selectableIds.length === 0 || downloading || deleting}
-              />
-              SELECT ALL SHOWN ({selectableIds.length})
-            </label>
+          <div className="flex flex-wrap items-center gap-3 border-b border-border bg-[#F8FAFC] px-4 py-2.5 dark:bg-muted/30">
+            <span className="mr-auto text-[13px] text-muted-foreground">
+              <span className="font-semibold text-foreground">{selectedTargets.length}</span> selected
+            </span>
 
             <Button
               onClick={() => void handleDownloadSelected()}
               disabled={selectedTargets.length === 0 || overLimit || downloading}
-              variant="secondary"
-              className="rounded-sm font-mono text-xs sm:text-sm h-9"
+              variant="outline"
+              size="sm"
             >
               {downloading
-                ? <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                : <Download className="w-4 h-4 mr-2" />}
+                ? <Loader2 className="h-4 w-4 animate-spin" />
+                : <Download className="h-4 w-4" />}
               {downloading && progress
-                ? `PREPARING ${progress.done}/${progress.total}`
-                : `DOWNLOAD SELECTED${selectedTargets.length > 0 ? ` (${selectedTargets.length})` : ""}`}
+                ? `Preparing ${progress.done}/${progress.total}`
+                : "Download selected"}
             </Button>
 
             {canDelete && (
@@ -332,12 +350,13 @@ export default function SessionHistory() {
                 onClick={() => void handleDeleteSelected()}
                 disabled={selectedTargets.length === 0 || deleting || downloading}
                 variant="outline"
-                className="rounded-sm font-mono text-xs sm:text-sm h-9 text-red-600 hover:text-red-700 dark:text-red-400"
+                size="sm"
+                className="text-destructive hover:bg-destructive/10 hover:text-destructive"
               >
                 {deleting
-                  ? <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                  : <Trash2 className="w-4 h-4 mr-2" />}
-                DELETE SELECTED{selectedTargets.length > 0 ? ` (${selectedTargets.length})` : ""}
+                  ? <Loader2 className="h-4 w-4 animate-spin" />
+                  : <Trash2 className="h-4 w-4" />}
+                Delete selected
               </Button>
             )}
 
@@ -345,237 +364,225 @@ export default function SessionHistory() {
               <Button
                 onClick={() => setSelectedIds(new Set())}
                 variant="ghost"
-                className="rounded-sm font-mono text-xs sm:text-sm h-9"
+                size="sm"
               >
-                CLEAR
+                Clear
               </Button>
             )}
 
-            <span className="font-mono text-[0.6875rem] text-muted-foreground">
-              {selectionNote}
-            </span>
+            {selectionNote && (
+              <p className="basis-full text-[11px] text-muted-foreground">{selectionNote}</p>
+            )}
           </div>
         )}
-      </div>
 
-      {/* Desktop Table View - Hidden on mobile */}
-      <div className="hidden lg:block px-4 sm:px-6 lg:px-8 space-y-6">
-        {/* Completed & Cancelled Sessions */}
-        <div>
-          <h2 className="text-lg font-mono font-bold text-foreground mb-4">COMPLETED &amp; CANCELLED</h2>
-          <div className="bg-card border border-border rounded-sm overflow-hidden">
-            <Table>
-              <TableHeader>
-                <TableRow className="border-border hover:bg-transparent">
-                  {canDownloadReports && <TableHead className="w-10"></TableHead>}
-                  <TableHead className="font-mono text-xs sm:text-sm">DATE / TIME</TableHead>
-                  <TableHead className="font-mono text-xs sm:text-sm">CHANGEOVER ID</TableHead>
-                  <TableHead className="font-mono text-xs sm:text-sm">PANEL</TableHead>
-                  <TableHead className="font-mono text-xs sm:text-sm">BOM</TableHead>
-                  <TableHead className="font-mono text-xs sm:text-sm">OPERATOR</TableHead>
-                  <TableHead className="font-mono text-xs sm:text-sm">SHIFT</TableHead>
-                  <TableHead className="font-mono text-xs sm:text-sm">STATUS</TableHead>
-                  <TableHead className="font-mono text-xs sm:text-sm text-right">ACTION</TableHead>
-                  {canDelete && <TableHead className="w-10"></TableHead>}
+        {/* Desktop table */}
+        <div className="hidden lg:block">
+          <Table>
+            <TableHeader>
+              <TableRow className="border-border hover:bg-transparent">
+                {canDownloadReports && (
+                  <TableHead className="w-12">
+                    <Checkbox
+                      checked={allShownSelected ? true : someShownSelected ? "indeterminate" : false}
+                      onCheckedChange={toggleAllShown}
+                      aria-label="Select all shown sessions"
+                      disabled={selectableIds.length === 0 || downloading || deleting}
+                    />
+                  </TableHead>
+                )}
+                <TableHead>Date / time</TableHead>
+                <TableHead>Changeover ID</TableHead>
+                <TableHead>Panel</TableHead>
+                <TableHead>BOM</TableHead>
+                <TableHead>Operator</TableHead>
+                <TableHead>Shift</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead className="text-right">Actions</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {historySessions.length === 0 ? (
+                <TableRow className="hover:bg-transparent">
+                  <TableCell colSpan={columnCount} className="py-10 text-center text-sm text-muted-foreground">
+                    No completed, cancelled, or incomplete sessions found.
+                  </TableCell>
                 </TableRow>
-              </TableHeader>
-              <TableBody>
-                {historySessions.length === 0 ? (
-                  <TableRow className="border-border hover:bg-transparent">
-                    <TableCell colSpan={columnCount} className="text-center py-8 text-muted-foreground font-mono text-sm">
-                      No completed or cancelled sessions found.
+              ) : (
+                historySessions.map((session) => (
+                  <TableRow key={session.id}>
+                    {canDownloadReports && (
+                      <TableCell className="w-12">
+                        <Checkbox
+                          checked={selectedIds.has(session.id)}
+                          onCheckedChange={() => toggleOne(session.id)}
+                          aria-label={`Select changeover ${session.changeoverCode}`}
+                          disabled={downloading || deleting}
+                        />
+                      </TableCell>
+                    )}
+                    <TableCell className="whitespace-nowrap text-sm">
+                      <div>{format(new Date(session.startTime), "MMM dd, yyyy")}</div>
+                      <div className="font-mono text-xs text-muted-foreground">
+                        {format(new Date(session.startTime), "HH:mm")}
+                      </div>
+                    </TableCell>
+                    <TableCell className="whitespace-nowrap font-mono text-[13px] text-foreground">
+                      {session.changeoverCode}
+                    </TableCell>
+                    <TableCell className="text-sm font-semibold text-foreground">
+                      {session.panelName}
+                    </TableCell>
+                    <TableCell className="text-sm">
+                      {session.bomId === 0 ? (
+                        <Badge variant="secondary" className="bg-[#FFF4E5] text-[#B8860B]">
+                          Free scan
+                        </Badge>
+                      ) : (
+                        <span>{renderBomText(session)}</span>
+                      )}
+                    </TableCell>
+                    <TableCell className="text-sm">{session.operatorName}</TableCell>
+                    <TableCell className="text-sm">{session.shiftName || session.shiftDate}</TableCell>
+                    <TableCell>
+                      <Badge variant="secondary" className={statusPillClass(session.status)}>
+                        {String(session.status)}
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <div className="inline-flex items-center gap-1.5">
+                        <Button asChild variant="outline" size="sm">
+                          <Link href={`/session/${session.id}/report`}>Report</Link>
+                        </Button>
+                        {canDelete && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                            onClick={() => handleDelete(String(session.id))}
+                            title="Delete session"
+                            aria-label={`Delete session ${session.changeoverCode}`}
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </Button>
+                        )}
+                      </div>
                     </TableCell>
                   </TableRow>
-                ) : (
-                  historySessions.map((session) => (
-                    <TableRow key={session.id} className="border-border hover:bg-secondary/50 transition-colors">
-                      {canDownloadReports && (
-                        <TableCell className="w-10">
-                          <Checkbox
-                            checked={selectedIds.has(session.id)}
-                            onCheckedChange={() => toggleOne(session.id)}
-                            aria-label={`Select changeover ${session.changeoverCode}`}
-                            disabled={downloading || deleting}
-                          />
-                        </TableCell>
-                      )}
-                      <TableCell className="font-mono text-xs sm:text-sm">
-                        <div>{format(new Date(session.startTime), "MMM dd, yyyy")}</div>
-                        <div className="text-muted-foreground text-xs">{format(new Date(session.startTime), "HH:mm")}</div>
-                      </TableCell>
-                      <TableCell className="font-mono font-mono text-xs sm:text-sm text-foreground">
-                        <span className="inline-block px-2 py-1 rounded-sm bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-slate-100 text-[0.6875rem] tracking-wide font-semibold">
-                          {session.changeoverCode}
-                        </span>
-                      </TableCell>
-                      <TableCell className="font-mono font-bold text-primary text-sm">{session.panelName}</TableCell>
-                      <TableCell className="font-mono text-xs sm:text-sm">
-                        {session.bomId === 0 ? (
-                          <span className="px-1.5 py-0.5 bg-amber-100 dark:bg-amber-900/30 border border-amber-300 dark:border-amber-700 rounded text-amber-800 dark:text-amber-400 text-xs font-bold">FREE SCAN</span>
-                        ) : (
-                          <span>{renderBomText(session)}</span>
-                        )}
-                      </TableCell>
-                      <TableCell className="font-mono text-xs sm:text-sm">{session.operatorName}</TableCell>
-                      <TableCell className="font-mono text-xs sm:text-sm">{session.shiftName || session.shiftDate}</TableCell>
-                      <TableCell>
-                        <span className={`px-2 py-1 text-xs font-mono font-bold rounded-sm uppercase tracking-wider inline-block ${
-                          session.status === 'completed'
-                            ? 'bg-success/20 text-success'
-                            : 'bg-destructive/20 text-destructive'
-                        }`}>
-                          {session.status}
-                        </span>
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <Button asChild variant="secondary" size="sm" className="rounded-sm font-mono text-xs sm:text-sm">
-                          <Link href={`/session/${session.id}/report`}>
-                            REPORT
-                          </Link>
-                        </Button>
-                      </TableCell>
-                      {canDelete && (
-                        <TableCell>
-                          <button
-                            onClick={() => handleDelete(String(session.id))}
-                            className="p-1.5 rounded-sm text-muted-foreground hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors"
-                            title="Delete session"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </TableCell>
-                      )}
-                    </TableRow>
-                  ))
-                )}
-              </TableBody>
-            </Table>
-          </div>
+                ))
+              )}
+            </TableBody>
+          </Table>
         </div>
-      </div>
 
-      {/* Mobile/Tablet Card View */}
-      <div className="lg:hidden px-4 sm:px-6 space-y-6">
-        {/* Completed & Cancelled Sessions */}
-        <div>
-          <h2 className="text-base font-mono font-bold text-foreground mb-3">COMPLETED &amp; CANCELLED</h2>
+        {/* Mobile / tablet cards */}
+        <div className="lg:hidden">
           {historySessions.length === 0 ? (
-            <div className="text-center py-8 text-muted-foreground font-mono text-sm">
-              No completed or cancelled sessions found.
+            <div className="px-4 py-10 text-center text-sm text-muted-foreground">
+              No completed, cancelled, or incomplete sessions found.
             </div>
           ) : (
-            <div className="space-y-3">
-              {historySessions.map(session => (
-                <Link key={session.id} href={`/session/${session.id}/report`}>
-                  <div className="bg-card border border-border rounded-lg p-4 hover:bg-secondary/50 transition-colors active:bg-secondary cursor-pointer tap-highlight-transparent">
-                    {/* Top Row: Date and Status */}
-                    <div className="flex justify-between items-start mb-3 gap-2">
-                      <div className="flex items-start gap-3 flex-1">
-                        {canDownloadReports && (
-                          <div className="pt-0.5">
-                            <Checkbox
-                              checked={selectedIds.has(session.id)}
-                              onCheckedChange={() => toggleOne(session.id)}
-                              aria-label={`Select changeover ${session.changeoverCode}`}
-                              disabled={downloading || deleting}
-                              // The whole card is a <Link>, so the tick has to swallow
-                              // the click or it would also open the report.
-                              onClick={(e) => { e.preventDefault(); e.stopPropagation(); }}
-                            />
-                          </div>
-                        )}
+            <div>
+              {historySessions.map((session) => (
+                <div key={session.id} className="space-y-3 border-b border-border p-4 last:border-b-0">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-start gap-2.5">
+                      {canDownloadReports && (
+                        <Checkbox
+                          checked={selectedIds.has(session.id)}
+                          onCheckedChange={() => toggleOne(session.id)}
+                          aria-label={`Select changeover ${session.changeoverCode}`}
+                          disabled={downloading || deleting}
+                        />
+                      )}
+                      <div>
+                        <div className="text-sm font-medium text-foreground">
+                          {format(new Date(session.startTime), "MMM dd, yyyy")}
+                        </div>
                         <div className="font-mono text-xs text-muted-foreground">
-                          {format(new Date(session.startTime), "MMM dd, yyyy HH:mm")}
+                          {format(new Date(session.startTime), "HH:mm")}
                         </div>
                       </div>
-                      <span className={`px-2 py-1 text-xs font-mono font-bold rounded-sm uppercase tracking-wider whitespace-nowrap flex-shrink-0 ${
-                        session.status === 'completed'
-                          ? 'bg-success/20 text-success'
-                          : 'bg-destructive/20 text-destructive'
-                      }`}>
-                        {session.status}
-                      </span>
                     </div>
+                    <Badge variant="secondary" className={statusPillClass(session.status)}>
+                      {String(session.status)}
+                    </Badge>
+                  </div>
 
-                    <div className="mb-3 grid gap-3 sm:grid-cols-2">
-                      <div>
-                        <div className="text-xs text-muted-foreground font-mono">CHANGEOVER ID</div>
-                        <div className="font-mono font-semibold text-sm truncate">{session.changeoverCode}</div>
+                  <div className="grid grid-cols-2 gap-x-4 gap-y-3">
+                    <div className="col-span-2">
+                      <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+                        Changeover ID
                       </div>
-                      <div className="text-right">
-                        <div className="text-xs text-muted-foreground font-mono">SHIFT</div>
-                        <div className="font-mono text-sm truncate">{session.shiftName || session.shiftDate}</div>
+                      <div className="mt-0.5 break-all font-mono text-[13px] text-foreground">
+                        {session.changeoverCode}
                       </div>
                     </div>
-
-                    <div className="grid grid-cols-2 gap-3 mb-4">
-                      <div>
-                        <div className="text-xs text-muted-foreground font-mono">COMPANY</div>
-                        <div className="font-mono text-xs truncate">{session.companyName || "—"}</div>
+                    <div className="col-span-2">
+                      <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+                        Panel
                       </div>
-                      <div>
-                        <div className="text-xs text-muted-foreground font-mono">CUSTOMER</div>
-                        <div className="font-mono text-xs truncate">{session.customerName || "—"}</div>
-                      </div>
-                    </div>
-
-                    {/* Panel Name - Prominent */}
-                    <div className="mb-3">
-                      <div className="text-xs text-muted-foreground font-mono">PANEL</div>
-                      <div className="font-mono font-bold text-primary text-base truncate">
+                      <div className="mt-0.5 break-words text-sm font-semibold text-foreground">
                         {session.panelName}
                       </div>
                     </div>
-
-                    {/* BOM and Operator - Two Columns */}
-                    <div className="grid grid-cols-2 gap-3 mb-4">
-                      <div>
-                        <div className="text-xs text-muted-foreground font-mono">BOM</div>
-                        <div className="font-mono text-xs truncate flex items-center gap-2">
-                          {session.bomId === 0 ? (
-                            <span className="px-1.5 py-0.5 bg-amber-100 dark:bg-amber-900/30 border border-amber-300 dark:border-amber-700 rounded text-amber-800 dark:text-amber-400 text-xs font-bold">FREE</span>
-                          ) : (
-                            <span>{renderBomText(session)}</span>
-                          )}
-                        </div>
+                    <div>
+                      <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+                        BOM
                       </div>
-                      <div>
-                        <div className="text-xs text-muted-foreground font-mono">OPERATOR</div>
-                        <div className="font-mono text-xs truncate">
-                          {session.operatorName}
-                        </div>
+                      <div className="mt-0.5 break-words text-sm text-foreground">
+                        {session.bomId === 0 ? (
+                          <Badge variant="secondary" className="bg-[#FFF4E5] text-[#B8860B]">
+                            Free scan
+                          </Badge>
+                        ) : (
+                          renderBomText(session)
+                        )}
                       </div>
                     </div>
-
-                    {/* Action Button - Full Width on Mobile, Icon on Tablet */}
-                    <Button 
-                      asChild 
-                      variant="secondary" 
-                      className="w-full rounded-md font-mono text-sm py-2 h-auto flex items-center justify-between"
-                    >
-                      <div>
-                        <span>VIEW REPORT</span>
-                        <ChevronRight className="w-4 h-4" />
+                    <div>
+                      <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+                        Operator
                       </div>
-                    </Button>
+                      <div className="mt-0.5 break-words text-sm text-foreground">
+                        {session.operatorName}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+                        Shift
+                      </div>
+                      <div className="mt-0.5 text-sm text-foreground">
+                        {session.shiftName || session.shiftDate}
+                      </div>
+                    </div>
                   </div>
-                  {canDelete && (
-                    <div className="border-t border-border px-4 py-2 flex justify-end">
-                      <button
+
+                  <div className="flex items-center gap-2">
+                    <Button asChild variant="outline" size="sm" className="flex-1">
+                      <Link href={`/session/${session.id}/report`}>Report</Link>
+                    </Button>
+                    {canDelete && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                         onClick={() => handleDelete(String(session.id))}
-                        className="flex items-center gap-1.5 text-xs font-mono text-muted-foreground hover:text-red-600 transition-colors"
+                        title="Delete session"
+                        aria-label={`Delete session ${session.changeoverCode}`}
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        Delete
-                      </button>
-                    </div>
-                  )}
-                </Link>
+                        <Trash2 className="h-4 w-4" />
+                      </Button>
+                    )}
+                  </div>
+                </div>
               ))}
             </div>
           )}
         </div>
-      </div>
+      </section>
     </div>
   );
 }

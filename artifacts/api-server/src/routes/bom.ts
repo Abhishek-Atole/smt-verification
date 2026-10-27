@@ -1,4 +1,4 @@
-import { Router, type IRouter, type Response } from "express";
+import { Router, type IRouter, type Response, type NextFunction } from "express";
 import { db } from "@workspace/db";
 import { bomsTable, bomItemsTable, changeoverSessionsTable, sessionsTable, feederScansTable, scanRecordsTable, spliceRecordsTable, lineMachinesTable, masterListsTable, approversTable } from "@workspace/db/schema";
 import { eq, and, or, sql, isNull, isNotNull, inArray, notInArray } from "drizzle-orm";
@@ -159,8 +159,10 @@ const HEADER_ALIASES: Record<string, string[]> = {
     "UCAL Part Number",
     "Ucal Internal Part Number",
     "Ucal Internal Part No",
-    "Part Number",
-    "Part No",
+    // The customer's CSV names its internal-PN column "RDEPL PART NO." (RDSCAP…/RDSRES… codes).
+    // A bare "Part No." is a vendor MPN column — see the positional pass in buildHeaderIndex.
+    "RDEPL Part Number",
+    "RDEPL Part No",
   ],
   requiredQty: ["Required Qty", "Qty", "Quantity"],
   referenceLocation: ["Reference Location", "Location", "Reference Designator"],
@@ -188,6 +190,9 @@ const HEADER_ALIASES: Record<string, string[]> = {
   remarks: ["Remarks", "Remark", "Comments"],
 };
 
+/** Header text of a bare vendor part-number column ("Part No.", "Part Number", "MPN"). */
+const BARE_MPN_HEADERS = ["mpn", "partno", "partnumber"];
+
 function buildHeaderIndex(headerRow: CsvRow): Partial<Record<keyof typeof HEADER_ALIASES, number>> {
   const normalized = headerRow.map(normalizeHeader);
   const indexMap: Partial<Record<keyof typeof HEADER_ALIASES, number>> = {};
@@ -197,6 +202,36 @@ function buildHeaderIndex(headerRow: CsvRow): Partial<Record<keyof typeof HEADER
     const foundIndex = normalized.findIndex((header) => aliases.includes(header));
     if (foundIndex !== -1) {
       indexMap[key] = foundIndex;
+    }
+  }
+
+  // The customer CSV repeats one bare "Part No." column after every "Make/Supplier N", so a
+  // name-only alias search cannot tell them apart: all three landed nowhere (or the first was
+  // mistaken for the internal P/N) and the vendor MPNs were dropped. Bind mpnN positionally to
+  // the bare MPN header that follows makeN.
+  for (let n = 1; n <= 8; n += 1) {
+    const makeIndex = indexMap[`make${n}` as keyof typeof HEADER_ALIASES];
+    const mpnKey = `mpn${n}` as keyof typeof HEADER_ALIASES;
+    if (makeIndex === undefined || indexMap[mpnKey] !== undefined) continue;
+    if (BARE_MPN_HEADERS.includes(normalized[makeIndex + 1] ?? "")) {
+      indexMap[mpnKey] = makeIndex + 1;
+    }
+  }
+
+  // A bare "Part No." is a vendor MPN above, not the internal P/N. Keep the old tolerant mapping
+  // only for sheets with no explicit internal-PN column, and never for a column a make already
+  // claimed.
+  if (indexMap.internalPartNumber === undefined) {
+    const claimed = new Set(
+      Object.keys(indexMap)
+        .filter((key) => key.startsWith("mpn"))
+        .map((key) => indexMap[key as keyof typeof HEADER_ALIASES])
+    );
+    const foundIndex = normalized.findIndex(
+      (header, index) => BARE_MPN_HEADERS.includes(header) && !claimed.has(index)
+    );
+    if (foundIndex !== -1) {
+      indexMap.internalPartNumber = foundIndex;
     }
   }
 
@@ -554,16 +589,14 @@ function toBomItemValues(
  * carry a `bom_id`, and a BOM can have history in either. Checking one would leave the other
  * unguarded.
  *
- * TERMINAL IS EXACTLY completed/cancelled. Deliberately NOT `TERMINAL_STATUSES` from
- * routes/session-guards.ts, which also counts `incomplete` for the FIFO-close rule — that answers a
- * different question (may the next changeover start) and must not be reused here. Note that a modern
+ * TERMINAL IS completed/cancelled/incomplete (`TERMINAL_SESSION_STATUSES`). A modern
  * `changeover_sessions` row can never REACH completed or cancelled: nothing in the codebase sets
  * either, so in practice every modern row blocks. That is the honest state of the flow, and the 409
  * says so rather than pretending a release valve exists.
  *
  * A `warned` session is terminal but still reads live — a cancelled session always does (the report
- * only honours a snapshot for `completed`), and a completed one does if its snapshot is missing.
- * After the backfill that second case should be empty.
+ * deliberately keeps it on the live BOM), and a completed/incomplete one does if its snapshot is
+ * missing. After the backfill that last case should be empty.
  */
 async function findSessionsAffectingReimport(bomId: number): Promise<{
   blocking: Array<{ id: string; status: string; model: "changeover" | "legacy" }>;
@@ -597,8 +630,9 @@ async function findSessionsAffectingReimport(bomId: number): Promise<{
           or(
             // Cancelled reads live whatever its snapshot says.
             eq(sessionsTable.status, "cancelled"),
-            // Completed only reads its snapshot when it has one.
+            // Completed/incomplete only read their snapshot when they have one.
             and(eq(sessionsTable.status, "completed"), isNull(sessionsTable.bomSnapshot)),
+            and(eq(sessionsTable.status, "incomplete"), isNull(sessionsTable.bomSnapshot)),
           ),
         ),
       ),
@@ -765,7 +799,9 @@ router.get("/bom", requireRole("operator", "qa", "supervisor", "admin"), async (
 // mapped to no line is refused too: it belongs to nothing, so it cannot belong to this line.
 // POST /sessions enforces the identical rule, so a BOM can never be tagged with a pairing a
 // changeover would then refuse.
-async function validateLineMachine(
+// Exported for reuse by the BOM duplicate route (bom-comprehensive.ts) so the copy
+// can never carry a pairing create/changeover would refuse either.
+export async function validateLineMachine(
   lineIdRaw: unknown,
   machineIdRaw: unknown,
 ): Promise<{ lineId: number | null; machineId: number | null } | { error: string }> {
@@ -1511,8 +1547,21 @@ router.patch(
  *
  * `preview` defaults to TRUE. Everything before the transaction is a SELECT, so a caller that
  * forgets the flag gets the diff and writes nothing, rather than silently replacing a BOM.
+ *
+ * Step-up is enforced ONLY on the commit (`preview: false`): the preview fires before the user has
+ * re-entered their password, so applying requireStepUp to it would 403 the -diff itself (the reauth
+ * proof lasts 5 minutes, so it would work only for someone who stepped up recently — a bug the
+ * fresh-cookie test helper never tripped). The write path is what needs the password.
  */
-router.post("/bom/:bomId/reimport", requireRole("qa", "supervisor", "admin"), requireStepUp, async (req: AuthRequest, res) => {
+function requireStepUpForCommit(req: AuthRequest, res: Response, next: NextFunction): void {
+  if ((req.body ?? {}).preview === false) {
+    requireStepUp(req, res, next);
+    return;
+  }
+  next();
+}
+
+router.post("/bom/:bomId/reimport", requireRole("qa", "supervisor", "admin"), requireStepUpForCommit, async (req: AuthRequest, res) => {
   try {
     const bomId = Number(req.params.bomId);
     if (!Number.isInteger(bomId) || bomId <= 0) {
