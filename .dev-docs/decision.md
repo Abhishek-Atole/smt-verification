@@ -9832,3 +9832,29 @@ requirement (packaging ships from a tag); only this decision-log entry remains u
   `/tmp/opencode/admin-overview.png`.
 - Not touched: AdminLogin/AdminFirstRun pages, the other 12 pages, admin backend. Deployment:
   dev-only until the next release build.
+
+## [2026-10-28] Session report PDF: real UCAL logo embedded ("logo is not there") [VERIFIED]
+- **Complaint:** the session-report PDF header showed a drawn white box with "UCAL" text — the
+  client wants the real UCAL mark in the report they print (`smt-demo-report-106.pdf` is a session
+  changeover report, SMT_20261021_001209 dev-side confirmed the same renderer).
+- **Root cause:** `renderSessionReportPdf` deliberately drew a placeholder because the server once
+  assumed no image asset on the client PC — but the server already serves the SPA bundle from
+  `STATIC_ROOT` (default `../../feeder-scanner/dist/public`), which ships `assets/ucal-logo.png`.
+- **Fix (`845d795`, sessions.ts only):** per render, read the logo PNG once
+  (`STATIC_ROOT` ?? bundle-relative default → `assets/ucal-logo.png`, `fs.promises.readFile`);
+  `drawHeaderBand` draws it over the existing white rounded plate (`doc.image`, fit 30×30 inside
+  the 36pt plate); on unreadable asset → pino warn + the old drawn fallback, so the report never
+  fails. The PNG is 2048×1935 RGBA (~47% transparent, green/navy/gray mark) — embeds cleanly.
+- **Verified:** fresh render of dev session 1209 → 94.9 KB (was 6.6 KB), `pdftoppm` → PNG: real
+  UCAL logo in the band; info grid, component table, legend, splicing records, sign-off blocks,
+  footer all render unchanged. Backend unit tests 527 passed / 61 files (integration files skip
+  without `DATABASE_URL_TEST` as documented).
+- **Archive caveat (by design):** `GET /sessions/:id/report/pdf` serves archived canonical bytes
+  first — sessions submitted before this fix keep serving the logo-less bytes; new submissions
+  (and unarchived re-renders) carry the logo. Re-rendering old archives would violate the
+  archive-immutability design, so it is not done.
+- **Dev-note:** dev API :3000 runs under `smtverify-api.service` (systemd, auto-restart via
+  `/usr/local/bin/start-smtverify-api.sh` from the built `dist/index.mjs`) — killing the process
+  mid-session triggers an instant respawn; rebuild the bundle BEFORE killing to make it pick up
+  changes. A separate ad-hoc background instance just EADDRINUSEs.
+- Deploy: dev-only until the user approves a release build (v2.10.1 candidate).
