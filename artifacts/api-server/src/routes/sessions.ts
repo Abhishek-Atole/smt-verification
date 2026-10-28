@@ -3639,6 +3639,18 @@ export async function renderSessionReportPdf(
     const TOP = 20;
     let y = TOP;
 
+    // Logo: the real UCAL mark shipped in the SPA bundle, loaded once per render.
+    // The drawn fallback keeps the report complete on installs without the asset.
+    let logoPng: Buffer | null = null;
+    try {
+      const staticRoot = process.env.STATIC_ROOT
+        ? path.resolve(process.env.STATIC_ROOT)
+        : path.resolve(__dirname, "../../feeder-scanner/dist/public");
+      logoPng = await fs.promises.readFile(path.join(staticRoot, "assets", "ucal-logo.png"));
+    } catch (e) {
+      log.warn("Session report: UCAL logo asset not readable; using drawn fallback");
+    }
+
     const getModeLabel = () =>
       `Mode: ${String(reportSession.verificationMode ?? baseSession?.verificationMode ?? "AUTO").toUpperCase()} — STRICT`;
 
@@ -3673,14 +3685,17 @@ export async function renderSessionReportPdf(
       doc.roundedRect(LEFT, y, CONTENT_W, bandH, 3).fill(C.navy);
       doc.fillColor(C.orange).rect(LEFT, y, 4, bandH).fill();
 
-      // Logo: a drawn mark, not a file — the report must render on a client PC
-      // where no image asset is installed.
+      // Logo: real mark when the asset is readable, else the drawn fallback.
       const logoSize = 36;
       const logoX = LEFT + 14;
       const logoY = y + (bandH - logoSize) / 2;
       doc.roundedRect(logoX, logoY, logoSize, logoSize, 3).fill(C.white);
-      doc.fillColor(C.navy).font("Helvetica-Bold").fontSize(9)
-        .text("UCAL", logoX, logoY + 12, { width: logoSize, align: "center" });
+      if (logoPng) {
+        doc.image(logoPng, logoX + 3, logoY + 3, { fit: [logoSize - 6, logoSize - 6] });
+      } else {
+        doc.fillColor(C.navy).font("Helvetica-Bold").fontSize(9)
+          .text("UCAL", logoX, logoY + 12, { width: logoSize, align: "center" });
+      }
 
       const textX = logoX + logoSize + 12;
       const idBoxW = 190;
