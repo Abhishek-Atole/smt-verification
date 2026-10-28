@@ -9651,3 +9651,184 @@ Also debunked along the way: the `.env` mtime is Oct 19 but `AUDIT_HMAC_SECRET` 
 - Bulk edit: "Edit Selected" button in the selection bar next to Delete Selected; dialog lists all 23 text/number fields ("blank = unchanged"); apply PATCHes each selected id in parallel (same allSettled pattern as bulk delete), skips missing keys (PATCH treats undefined as "don't touch"), mixed success/failure toasts, selection cleared, data refetched; dialog pauses the 12 s polling like other dialogs.
 - Live E2E (temp supervisor + throwaway BOM Z_TEMP-BULKEDIT, deleted after): CSV with the full 14-column header imported into all 24 columns incl. Values; edit dialog shows Values prefilled ("10k Ohm"); bulk edit over 3 selected items set Make 1 → "BULKMAKE", Values → "BV9" (DB-verified) while blank fields stayed unchanged; dialog closes and selection clears.
 - Gates: typecheck clean (fe + api), FE 144/144, backend 527 passed (520 integration skips as usual), server+renderer bundles rebuilt, API healthz 200 after restart. Cleanup: 0 temp users / test BOMs / files / screenshots.
+
+## [2026-10-27] v2.10.0 deployed to the client via SSH — clean window
+
+**Deployed** tag v2.10.0 (commit `29b966f`) to `ucalelectronics98@192.168.10.114`, app
+`/home/ucalelectronics98/smt-verification`, service `smt-verification`, port 4000.
+
+**Ships (user-requested features since v2.9.0 + the reports overhaul):** BOM standalone duplicate
+(`POST /boms/:id/duplicate` + dialog), BOM Sr-No ordering, CSV Sr auto-assign on the detail-page
+import, all 24 component columns visible in the BOM table, Values field everywhere (edit dialog,
+add dialog, detail CSV import, PATCH/POST), bulk edit of selected items ("Edit Selected",
+blank = unchanged), audit-chain Integrity full-walk verifier + admin IntegrityCheck page,
+notification Clear all, dashboard Active Sessions filter, operator auto-logout host fix, report
+archive destinations (mirror + retry loop + DB backup schedule), mixed-case login refusal,
+licence fingerprint from sysfs, reports v2 filters/vocabulary/charts/PDF rebuild.
+
+**Pre-flight:** `pnpm verify` exit 0 (throwaway DB: typecheck → api-server unit → 36 integration
+files (no silent skips) → frontend 144/144). Off-box backup taken BEFORE the window:
+`backups/client-pre-v2.10.0-20261027-054617/` (app tar excluding node_modules/.env/CREDENTIALS +
+pg_dump 17.3 MB + migrations/schema/service/drop-in state, SHA256SUMS verified ~70 MB) —
+mirrors the v2.9.0 recipe. package-release v2.10.0 (1.4 MB, secret-scan clean) → scp tarball +
+sha256 + updater to the client home.
+
+**New server-side migration this release:** `lib/db/src/add-report-archive-destinations.ts`
+(report_archive_record per-destination/mirror/hash columns + retry index) — idempotent ALTERs;
+the v2.10.0 updater's bootstrap loop gained it (v2.9.0's list lacked it). Licence NOT re-issued:
+the existing client-side `ucal-v2.9.0.lic` (Device ID `5da2fe5b…`, key id `64DAE7DC`) is valid
+until 2027-04-19; the updater defaults to it and re-validated with the new code, fingerprint
+unchanged.
+
+**Update ran clean end to end:** checksum → on-box DB dump
+(`/var/backups/smtverification/pre-v2.10.0-20261027-054930.sql`) → stop → overlay →
+frozen-lockfile install + two builds → 20 bootstraps + ops migrations (NOTICEs only, all
+applied) → re-lock → Device ID → licence validate → install + anchor → start. Total window
+~7 min.
+
+**Verified live after start:** service active, NRestarts=0; `/api/health` status ok (DB 1 ms);
+`/api/licence/status` valid 175 days; SPA 200; admin portal 401 (auth-gated); anchor
+`/etc/smtverification/.last_verified` self-wrote at 05:52 (drop-in + chown fix working);
+journalctl 0 EACCES/errors; server bundle mtime fresh (5.7 MB) and served SPA bundle contains
+"Bulk Edit"/"Edit Selected"/"duplicate" — v2.10 UI confirmed served. Operator PCs need only a
+browser reload.
+
+**Post-deploy repo state:** everything committed at `29b966f`/tagged `v2.10.0` per the deploy
+requirement (packaging ships from a tag); only this decision-log entry remains uncommitted.
+
+## [2026-10-27] Client PC cleanup — stale files removed after full backup [VERIFIED]
+
+- **Backup first off-box** (user-approved procedure): everything destined for deletion tarred on
+  the client, scp'd to `backups/client-cleanup-20261027-<hhmmss>/` (649 MB, SHA256SUMS verified,
+  MANIFEST.txt lists every path + reason). Nothing was removed before its copy verified.
+- **Before removing, each candidate was checked** against: the v2.10.0 release package contents
+  (stale = absent there and absent in the repo tag), references in `setup.sh`/`lock-app-dir.sh`/
+  `rotate-db-password.sh`/the systemd unit (none), running processes (Anydesk pipes and X locks
+  in /tmp left untouched, user session dirs untouched), and data value (customer report PDF and
+  the Sep-30 SQL dump are real data — copied off-box before removal).
+- **Removed (26 items, ~2.6 GB on disk, 26G→24G used):** app-dir remnants absent from the shipped
+  package (test.txt, repo.txt, tree.txt, setup-db.sh, prisma/ + prisma.config.ts, .playwright-mcp/,
+  feeder-verification/ 2.9M, testing/, .env.bak-20260827-171913, backups/pre-upgrade-20260922-034416/
+  incl. its 23 MB Sep-22 app tar — kept `.gitkeep`); home leftovers (v2.7.0 + v2.8.0 release
+  tarballs/sha256s/updaters/deploy logs, update-v2.9.0{,-retry}.logs, ubuntu-log-tree.txt,
+  ubuntu-log-export-20261001.zip 311M + ubuntu-log-export/ dir 2.2G (Oct-1 support diagnostics),
+  SMT_Report_SMT_20261005_000132.pdf (real report data, absent from the fs archive),
+  backup-2026-09-30T20-30-00-001Z.sql (old DB dump)).
+- **Kept on purpose:** `ucal-v2.9.0.lic` (licence copy the updater defaults to), the v2.9.0
+  rollback set (tarball+sha256+updater — rolling back one release wants the previous package, DB
+  is forward-compatible with additive migrations), the v2.10.0 package set, all user folders
+  (Desktop/Documents/Music/…), `/tmp` entirely (live Anydesk pipes + X session locks),
+  `/var/backups/smtverification/*` (system-managed dumps including today's pre-v2.10.0 one),
+  logs/exports/report-archive, and `smt-demo-report-106.pdf` (IS part of the shipped v2.10.0 tree;
+  repo follow-up if it should be pruned at source).
+- **Verified after cleanup:** service active (no restart needed, up since 05:52), healthz 200 +
+  health ok, licence valid, SPA 200, licence anchor self-wrote at 06:22 (runtime permissions
+  intact), journalctl 0 errors/EACCES, app dir top-level now exactly the shipped + runtime set.
+
+## [2026-10-27] Client audit-chain full-walk verification [VERIFIED]
+
+- **Ran `verifyAuditChain()` on the live client DB** (read-only; as `smt-app` via tsx with the
+  app `.env` sourced; no secrets printed). Operational gotcha: tsx as `smt-app` fails
+  `EACCES: mkdir /tmp/tsx-997` whenever a root-owned `/tmp/tsx-997` exists from a root tsx run —
+  remove it first, and re-`chown smt-app` `logs/` afterwards.
+- **Result:** 6,267 total rows, 4,309 chained (`chain_hash` non-null), 4,022 verify OK,
+  **287 mismatches — ids 1–321 only**, newest mismatch 2026-09-03T04:32:59Z, chain reports
+  `brokenAt` id 1 (2026-08-23). **No mismatch after id 321.**
+- **Interpretation — expected legacy anomaly, not new corruption:** the pre-v2.9.0 rows were
+  signed under a key/content state that no longer exists on disk (the documented #463/#464
+  concurrent-writer anomaly from the Aug-30 Module-10 deploy window). The mismatch band ends at
+  id 321 and every later row verifies against the current key — including the two rows appended
+  live during today's checks (6,265 → 6,267, both chained OK). Per policy, no re-anchoring or
+  rehashing was performed (that tool was deliberately pruned — see the 2026-08-30 chain-break
+  entry): the acceptable formal-audit answer remains documented re-anchoring with client
+  sign-off, not silent rehash.
+
+## [2026-10-27] Full-system health check — dev + client ("check all working") [VERIFIED]
+
+- **Dev (localhost:3000):** healthz 200; licence valid; `/api/health` status ok (DB 1 ms).
+- **Client (192.168.10.114:4000):** service `active`, NRestarts=0 (up since 05:52); healthz 200;
+  `/api/health` ok; licence valid (175 days); SPA 200; admin portal page 200 with `/api/admin`
+  API 401 (auth gate intact); licence anchor self-write fresh (06:31); journalctl 0
+  errors/EACCES; archive retry loop silent; `/duplicate` route literal present in the served
+  server bundle; `report_output_settings` = archive_enabled=t, backup_enabled=t, backup_schedule
+  02:00, fail_policy=allow → the scheduled 02:00 DB backup (dir `/var/backups/smtverification`)
+  is configured from the v2.10.0 feature.
+- **Auth path proven layer-by-layer** (no real client user credentials available, and none were
+  invented or reset): `/auth/login` requires `{username, password, role}` — missing role → 400
+  `auth_invalid_payload` (identical on dev); with role → JSON parse → role validation → DB
+  lookup → bcrypt → fail-closed 401 `auth_invalid_credentials`; `/api/auth/me` 401 unauthed;
+  `POST /api/auth/logout` 200; unauthenticated `POST /api/boms` 401. Not a defect but worth
+  knowing: the client replaced the bootstrap accounts (qa1/operator2/admin1/storekeeper1) with
+  real employee-ID users (numeric operators, qa `4052`, admin `Abhishek_Atole_17`) —
+  CREDENTIALS.txt is stale on this point and their passwords were rotated at delivery, so the
+  shipped bootstrap lists cannot log in here. The failed localhost probes left a few
+  `login_events` failure rows; left as-is (genuine auth telemetry, no user matched).
+- **Incident, owned and fixed:** a stray `chmod 700 /tmp` slipped into one login-test heredoc
+  (intended for the cookie-jar perms) and ran as root on the client at ~06:14, flipping /tmp to
+  0700 for ~20 min — non-root processes (incl. `smt-app` tsx) could not create files there.
+  Restored with `chmod 1777 /tmp`, verified `drwxrwxrwt` + smt-app writable; AnyDesk (4 procs)
+  and the desktop session stayed up the whole time; journalctl clean throughout. Rule going
+  forward: never bare-chmod /tmp on the client; cookie jars get `chmod 600` explicitly.
+- **State after the round:** dev and client both green; no temp users/BOMs/files left anywhere
+  (cookie jars and tsx scratch removed on both sides); audit chain verified as above; repo clean
+  except this log.
+
+## [2026-10-27] Bulk edit redesigned to a field-picker panel (+ shared Select fix) [VERIFIED]
+
+- **Design change (user-chosen among 3 options):** the v2.10 bulk-edit modal — one flat
+  4-column grid of 23 raw inputs — is now a **field-picker panel** in `bom-detail-v2.tsx`: open
+  with no fields, "+ Add field…" dropdown grouped Identity / Sourcing / Other, one editable row
+  per added field (label + value + remove ×), live summary line **"Will overwrite N fields
+  (labels) on all M selected items"**, Apply button labelled `Update M items — N fields`
+  (disabled until a filled row exists). Escape now closes the bulk edit/delete/perm-delete
+  panels; state resets on open and after apply. `PATCH /api/bom-items/:id` loop unchanged.
+- **Real bug found while testing:** the 23-item Radix Select listbox rendered **830 px tall and
+  off-screen (y = −460)** at the stock 1280×720 viewport — the shadcn cap class
+  `max-h-[--radix-select-content-available-height]` is Tailwind-3 var syntax and is a no-op
+  under Tailwind 4, so Radix flipped the unbounded listbox above the viewport. Any operator
+  with a small window was going to hit this with ANY select of this component. Fixed the shared
+  `components/ui/select.tsx` default to the Tailwind-4 var shorthand
+  `max-h-(--radix-select-content-available-height)` and capped the bulk-edit picker instances
+  to `max-h-80` (scrollable). Listbox verified on-screen afterward (y=351, h=320).
+- **Verified live on a `Z_TEMP-BULKEDIT-1` throwaway BOM (2 items, supervisor `engineer1`):**
+  add Ref Location → "R5,R6-C7" and Required Qty → 5, applied once — both rows' values changed
+  in the table (1/2 → 5, R1/C2 → R5,R6-C7); reopen shows the reset empty state; remove-row and
+  summary-count behaviours verified. Cleanup: temp BOM + items hard-deleted (0 rows left).
+- **Dev-side account touch-ups needed for the test run (local only):** restored `engineer1`'s
+  password_hash to the documented `engineer123` value (it had drifted) and cleared
+  `must_change_password` on the seeded operator1; client DB untouched.
+- **State:** FE 144/144 tests pass, repo-wide tsc clean (all 3 artifacts + libs). Screenshots in `/tmp/opencode/bulkedit-*.png` (not committed). Deployment: code only;
+  the client keeps running the v2.10.0 build until the next release.
+
+## [2026-10-28] Admin portal UI upgraded — dashboard + chrome, premium dark console [VERIFIED]
+
+- **Scope (user-chosen):** chrome + Overview only — design tokens, AdminShell, AdminNav, the
+  shared MetricCard/StatusDot/MiniChart/ActivityFeed components, and a redesigned Overview.
+  The other 13 admin pages keep their own panel colors (#111827 family, unchanged) so the whole
+  portal stays coherent; their code and flows are untouched.
+- **New `src/admin/theme.ts`** — single palette + panel/heading/chip style constants for the
+  admin chrome. Neon `#00ff88`/`#00d4ff` accents softened to emerald `#34d399`/sky `#38bdf8`
+  with soft-alpha fills; tabular-nums on all metrics.
+- **AdminNav** rebuilt: 14 items grouped into OPERATIONS / SYSTEM / SECURITY / TOOLS with real
+  lucide icons per item (was: 14 identical ◉ emoji rows), active state = accent tint + 2px bar
+  + `aria-current`, scrollable list with the Lock-session footer pinned below it.
+- **Overview** redesigned (logic untouched): eyebrow + "Command Center" header with a live
+  synced chip, responsive KPI grid (`auto-fit minmax` — the old fixed 4-col broke narrow),
+  login activity panel with the 7-day bar chart, storage breakdown with a real empty state,
+  audit feed + recent logins with outcome chips, integrity panel, quick actions with icons.
+  All data wiring (useAdmin, CSV export, navigation) preserved verbatim.
+- **Shared components:** props unchanged (DataManagement/Performance/SystemHealth keep using
+  them); MetricCard got icon chips + baseline dot + hover border, StatusDot halo rings,
+  ActivityFeed bordered rows, MiniChart gradient bars / glow line.
+- **Two layout bugs found in the live screenshot and fixed:** (1) the sidebar footer overlapped
+  the last nav items — the sections wrapper needed its own `overflowY:auto` (nav no longer
+  scrolls as a whole); (2) the localStorage panel rendered an empty box when `byModule` was
+  `{}` — empty-state condition widened. Both re-verified in the browser.
+- **Verified live** (dev, via a `ZTEMP-ADMIN-1` temp admin created for this round and deleted
+  after — user + its 2 login_events rows removed; its chained audit rows stay): login through
+  the portal route, Overview renders with all KPIs/panels, License/Health/Integrity/Data pages
+  reachable through the grouped nav on the new chrome, only console error is the expected
+  pre-login `/api/admin/auth/me` 401. FE 144/144 pass, tsc clean. Screenshot:
+  `/tmp/opencode/admin-overview.png`.
+- Not touched: AdminLogin/AdminFirstRun pages, the other 12 pages, admin backend. Deployment:
+  dev-only until the next release build.

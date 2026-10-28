@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
   Loader2, Trash2, Upload, ChevronLeft, Plus, Eye, Edit2,
@@ -143,7 +144,7 @@ export default function BomDetailV2() {
   const [selectedItemIds, setSelectedItemIds] = useState<Set<number>>(new Set());
   const [bulkDeleteConfirmOpen, setBulkDeleteConfirmOpen] = useState(false);
   const [bulkEditOpen, setBulkEditOpen] = useState(false);
-  const [bulkEditForm, setBulkEditForm] = useState<Record<string, string>>({});
+  const [bulkEdits, setBulkEdits] = useState<Array<{ key: string; value: string }>>([]);
   const [isBulkEditing, setIsBulkEditing] = useState(false);
   const [isBulkDeleting, setIsBulkDeleting] = useState(false);
 
@@ -259,45 +260,55 @@ export default function BomDetailV2() {
     }
   };
 
-  // Bulk edit applies only the fields the user filled in — blank stays unchanged.
-  const bulkEditFields: Array<{ key: string; label: string; type?: string }> = [
-    { key: "quantity", label: "Required Qty", type: "number" },
-    { key: "referenceLocation", label: "Ref Location" },
-    { key: "description", label: "Description" },
-    { key: "values", label: "Values" },
-    { key: "packageDescription", label: "Package" },
-    { key: "make1", label: "Make 1" },
-    { key: "mpn1", label: "MPN 1" },
-    { key: "make2", label: "Make 2" },
-    { key: "mpn2", label: "MPN 2" },
-    { key: "make3", label: "Make 3" },
-    { key: "mpn3", label: "MPN 3" },
-    { key: "make4", label: "Make 4" },
-    { key: "mpn4", label: "MPN 4" },
-    { key: "make5", label: "Make 5" },
-    { key: "mpn5", label: "MPN 5" },
-    { key: "make6", label: "Make 6" },
-    { key: "mpn6", label: "MPN 6" },
-    { key: "make7", label: "Make 7" },
-    { key: "mpn7", label: "MPN 7" },
-    { key: "make8", label: "Make 8" },
-    { key: "mpn8", label: "MPN 8" },
-    { key: "remarks", label: "Remarks" },
-    { key: "action", label: "Action" },
+  // Field-picker bulk edit: each row the user adds (field + value) is applied
+  // to every selected item; fields never added stay untouched.
+  const bulkEditFields: Array<{ key: string; label: string; type?: string; group: "identity" | "sourcing" | "other" }> = [
+    { key: "quantity", label: "Required Qty", type: "number", group: "identity" },
+    { key: "referenceLocation", label: "Ref Location", group: "identity" },
+    { key: "description", label: "Description", group: "identity" },
+    { key: "values", label: "Values", group: "identity" },
+    { key: "packageDescription", label: "Package", group: "identity" },
+    { key: "make1", label: "Make 1", group: "sourcing" },
+    { key: "mpn1", label: "MPN 1", group: "sourcing" },
+    { key: "make2", label: "Make 2", group: "sourcing" },
+    { key: "mpn2", label: "MPN 2", group: "sourcing" },
+    { key: "make3", label: "Make 3", group: "sourcing" },
+    { key: "mpn3", label: "MPN 3", group: "sourcing" },
+    { key: "make4", label: "Make 4", group: "sourcing" },
+    { key: "mpn4", label: "MPN 4", group: "sourcing" },
+    { key: "make5", label: "Make 5", group: "sourcing" },
+    { key: "mpn5", label: "MPN 5", group: "sourcing" },
+    { key: "make6", label: "Make 6", group: "sourcing" },
+    { key: "mpn6", label: "MPN 6", group: "sourcing" },
+    { key: "make7", label: "Make 7", group: "sourcing" },
+    { key: "mpn7", label: "MPN 7", group: "sourcing" },
+    { key: "make8", label: "Make 8", group: "sourcing" },
+    { key: "mpn8", label: "MPN 8", group: "sourcing" },
+    { key: "remarks", label: "Remarks", group: "other" },
+    { key: "action", label: "Action", group: "other" },
   ];
+
+  const bulkFieldLabel = (key: string) => bulkEditFields.find((f) => f.key === key)?.label ?? key;
+  const filledBulkEdits = bulkEdits.filter((r) => r.value.trim() !== "");
+  const addBulkField = (key: string) => {
+    if (!key || bulkEdits.some((r) => r.key === key)) return;
+    setBulkEdits((prev) => [...prev, { key, value: "" }]);
+  };
+  const updateBulkFieldValue = (key: string, value: string) =>
+    setBulkEdits((prev) => prev.map((r) => (r.key === key ? { ...r, value } : r)));
+  const removeBulkField = (key: string) => setBulkEdits((prev) => prev.filter((r) => r.key !== key));
 
   const bulkEditApply = async () => {
     const ids = Array.from(selectedItemIds);
-    if (ids.length === 0) return;
+    if (ids.length === 0 || filledBulkEdits.length === 0) return;
     const body: Record<string, string | number> = {};
-    for (const f of bulkEditFields) {
-      const s = String(bulkEditForm[f.key] ?? "").trim();
-      if (s !== "") body[f.key] = f.type === "number" && Number.isFinite(Number(s)) ? Number(s) : s;
+    for (const row of filledBulkEdits) {
+      const f = bulkEditFields.find((x) => x.key === row.key);
+      if (!f) continue;
+      const s = row.value.trim();
+      body[f.key] = f.type === "number" && Number.isFinite(Number(s)) ? Number(s) : s;
     }
-    if (Object.keys(body).length === 0) {
-      toast({ title: "Nothing to update", description: "Fill at least one field. Blank fields are left unchanged.", variant: "destructive" });
-      return;
-    }
+    if (Object.keys(body).length === 0) return;
     setIsBulkEditing(true);
     try {
       const results = await Promise.allSettled(
@@ -315,13 +326,13 @@ export default function BomDetailV2() {
       const failed = results.filter((r) => r.status === "rejected").length;
       const succeeded = ids.length - failed;
       if (succeeded > 0) {
-        toast({ title: "Success", description: `${succeeded} item${succeeded === 1 ? "" : "s"} updated` });
+        toast({ title: "Success", description: `${filledBulkEdits.length} field${filledBulkEdits.length === 1 ? "" : "s"} applied to ${succeeded} item${succeeded === 1 ? "" : "s"}` });
       }
       if (failed > 0) {
         toast({ title: "Partial failure", description: `${failed} item${failed === 1 ? "" : "s"} could not be updated`, variant: "destructive" });
       }
       setBulkEditOpen(false);
-      setBulkEditForm({});
+      setBulkEdits([]);
       clearSelection();
       fetchBomData();
     } catch (error) {
@@ -543,6 +554,19 @@ export default function BomDetailV2() {
     bulkPermanentConfirmOpen ||
     showDeleteConfirm !== null ||
     showPermanentDeleteConfirm !== null;
+
+  // Escape closes the floating panels (bulk edit/delete dialogs).
+  useEffect(() => {
+    if (!bulkEditOpen && !bulkDeleteConfirmOpen && !bulkPermanentConfirmOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (bulkEditOpen && !isBulkEditing) setBulkEditOpen(false);
+      else if (bulkDeleteConfirmOpen && !isBulkDeleting) setBulkDeleteConfirmOpen(false);
+      else if (bulkPermanentConfirmOpen && !isBulkTrashProcessing) setBulkPermanentConfirmOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [bulkEditOpen, bulkDeleteConfirmOpen, bulkPermanentConfirmOpen, isBulkEditing, isBulkDeleting, isBulkTrashProcessing]);
 
   useEffect(() => {
     if (pausePolling) return;
@@ -1301,7 +1325,7 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
                 {selectedItemIds.size} selected
               </span>
               <div className="flex items-center gap-2">
-                <Button onClick={() => setBulkEditOpen(true)} className={`${btnSecondary} px-4 py-2 rounded-lg`}>
+                <Button onClick={() => { setBulkEdits([]); setBulkEditOpen(true); }} className={`${btnSecondary} px-4 py-2 rounded-lg`}>
                   <Edit2 className="w-4 h-4 mr-2" />
                   Edit Selected
                 </Button>
@@ -1915,27 +1939,119 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
       {/* DELETE CONFIRMATION DIALOGS */}
       {bulkEditOpen && (
         <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
-          <div className="bg-card rounded-lg p-6 max-w-3xl w-full max-h-[90vh] overflow-y-auto shadow-xl">
+          <div className="bg-card rounded-lg p-6 max-w-xl w-full max-h-[90vh] overflow-y-auto shadow-xl">
             <h3 className="font-bold text-lg mb-1">Bulk Edit {selectedItemIds.size} Item{selectedItemIds.size === 1 ? "" : "s"}</h3>
-            <p className="text-sm text-muted-foreground mb-4">Fill only the fields to change — blank fields stay unchanged.</p>
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6">
-              {bulkEditFields.map((f) => (
-                <div key={f.key}>
-                  <Label>{f.label}</Label>
-                  <Input
-                    type={f.type ?? "text"}
-                    value={bulkEditForm[f.key] ?? ""}
-                    onChange={(e) => setBulkEditForm({ ...bulkEditForm, [f.key]: e.target.value })}
-                  />
-                </div>
-              ))}
-            </div>
+            <p className="text-sm text-muted-foreground mb-4">Add only the fields you want to change — each value below is written to every selected item.</p>
+
+            {bulkEdits.length > 0 ? (
+              <Select value="" onValueChange={(v) => addBulkField(v)}>
+                <SelectTrigger className="w-full mb-3" aria-label="Add a field to bulk edit">
+                  <span className="flex items-center gap-2 text-muted-foreground"><Plus className="w-4 h-4" /> Add field…</span>
+                </SelectTrigger>
+                <SelectContent className="max-h-80">
+                  <SelectGroup>
+                    <SelectLabel className="text-xs font-semibold uppercase text-muted-foreground">Identity</SelectLabel>
+                    {bulkEditFields.filter((f) => f.group === "identity").map((f) => (
+                      <SelectItem key={f.key} value={f.key}>{f.label}</SelectItem>
+                    ))}
+                  </SelectGroup>
+                  <SelectGroup>
+                    <SelectLabel className="text-xs font-semibold uppercase text-muted-foreground">Sourcing</SelectLabel>
+                    {bulkEditFields.filter((f) => f.group === "sourcing").map((f) => (
+                      <SelectItem key={f.key} value={f.key}>{f.label}</SelectItem>
+                    ))}
+                  </SelectGroup>
+                  <SelectGroup>
+                    <SelectLabel className="text-xs font-semibold uppercase text-muted-foreground">Other</SelectLabel>
+                    {bulkEditFields.filter((f) => f.group === "other").map((f) => (
+                      <SelectItem key={f.key} value={f.key}>{f.label}</SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            ) : null}
+
+            {bulkEdits.length > 0 ? (
+              <div className="rounded-lg border border-border divide-y divide-border mb-4">
+                {bulkEdits.map((row) => {
+                  const f = bulkEditFields.find((x) => x.key === row.key);
+                  return (
+                    <div key={row.key} className="grid grid-cols-[150px_1fr_auto] items-center gap-3 px-3 py-2">
+                      <Label className="text-sm">{bulkFieldLabel(row.key)}</Label>
+                      <Input
+                        autoFocus
+                        type={f?.type ?? "text"}
+                        min={f?.type === "number" ? 0 : undefined}
+                        value={row.value}
+                        onChange={(e) => updateBulkFieldValue(row.key, e.target.value)}
+                        placeholder={`${bulkFieldLabel(row.key)} applied to all items`}
+                      />
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        onClick={() => removeBulkField(row.key)}
+                        disabled={isBulkEditing}
+                        aria-label={`Remove ${bulkFieldLabel(row.key)} from bulk edit`}
+                        className="text-muted-foreground hover:text-destructive"
+                      >
+                        <X className="w-4 h-4" />
+                      </Button>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="rounded-lg border border-dashed border-border px-4 py-6 text-center mb-4">
+                <Plus className="w-5 h-5 mx-auto mb-2 text-muted-foreground" />
+                <p className="text-sm mb-3">No fields added yet — nothing will change until you add one.</p>
+                <Select value="" onValueChange={(v) => addBulkField(v)}>
+                  <SelectTrigger className="w-full" aria-label="Add a field to bulk edit">
+                    <span className="flex items-center gap-2 text-muted-foreground"><Plus className="w-4 h-4" /> Add field…</span>
+                  </SelectTrigger>
+                  <SelectContent className="max-h-80">
+                    <SelectGroup>
+                      <SelectLabel className="text-xs font-semibold uppercase text-muted-foreground">Identity</SelectLabel>
+                      {bulkEditFields.filter((f) => f.group === "identity").map((f) => (
+                        <SelectItem key={f.key} value={f.key}>{f.label}</SelectItem>
+                      ))}
+                    </SelectGroup>
+                    <SelectGroup>
+                      <SelectLabel className="text-xs font-semibold uppercase text-muted-foreground">Sourcing</SelectLabel>
+                      {bulkEditFields.filter((f) => f.group === "sourcing").map((f) => (
+                        <SelectItem key={f.key} value={f.key}>{f.label}</SelectItem>
+                      ))}
+                    </SelectGroup>
+                    <SelectGroup>
+                      <SelectLabel className="text-xs font-semibold uppercase text-muted-foreground">Other</SelectLabel>
+                      {bulkEditFields.filter((f) => f.group === "other").map((f) => (
+                        <SelectItem key={f.key} value={f.key}>{f.label}</SelectItem>
+                      ))}
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
+
+            <p className={`text-xs mb-4 ${filledBulkEdits.length > 0 ? "text-[#B8860B] dark:text-[#F1B25B]" : "text-muted-foreground"}`}>
+              {isBulkEditing
+                ? "Updating items…"
+                : filledBulkEdits.length > 0
+                  ? `Will overwrite ${filledBulkEdits.length} field${filledBulkEdits.length === 1 ? "" : "s"} (${filledBulkEdits.map((r) => bulkFieldLabel(r.key)).join(", ")}) on all ${selectedItemIds.size} selected item${selectedItemIds.size === 1 ? "" : "s"}.`
+                  : `Pick a field, enter a value, add more if needed — then apply once to all ${selectedItemIds.size} item${selectedItemIds.size === 1 ? "" : "s"}.`}
+            </p>
+
             <div className="flex gap-3">
-              <Button onClick={() => { setBulkEditOpen(false); setBulkEditForm({}); }} disabled={isBulkEditing} className={`${btnSecondary} px-4 py-2 rounded-lg flex-1`}>
+              <Button onClick={() => { setBulkEditOpen(false); setBulkEdits([]); }} disabled={isBulkEditing} className={`${btnSecondary} px-4 py-2 rounded-lg flex-1`}>
                 Cancel
               </Button>
-              <Button onClick={bulkEditApply} disabled={isBulkEditing} className={`${btnPrimary} px-4 py-2 rounded-lg flex-1`}>
-                {isBulkEditing ? "Updating…" : `Update ${selectedItemIds.size} Item${selectedItemIds.size === 1 ? "" : "s"}`}
+              <Button onClick={bulkEditApply} disabled={isBulkEditing || filledBulkEdits.length === 0} className={`${btnPrimary} px-4 py-2 rounded-lg flex-1`}>
+                {isBulkEditing ? (
+                  <>
+                    <Loader2 className="w-4 h-4 mr-2 animate-spin" /> Updating…
+                  </>
+                ) : (
+                  `Update ${selectedItemIds.size} item${selectedItemIds.size === 1 ? "" : "s"}${filledBulkEdits.length > 0 ? ` — ${filledBulkEdits.length} field${filledBulkEdits.length === 1 ? "" : "s"}` : ""}`
+                )}
               </Button>
             </div>
           </div>
