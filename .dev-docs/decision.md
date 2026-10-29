@@ -9953,3 +9953,19 @@ requirement (packaging ships from a tag); only this decision-log entry remains u
 - **Verified:** fresh render of archived-mirror session 1209 (94.7 KB, one page, no regressions in
   header/info grid/verification/legend/splicing sections). No other render surface has an approvals
   block (single source). Backend tests 527 passed. Ships in v2.10.1 — tag moved + repackaged.
+
+## [2026-10-30] FPY report classification checked ("incorrect/false -> fail, successful -> pass") [VERIFIED]
+- **Rule confirmed in code + live data:** PASS = pass/alternate_pass/manual_pass (alternate = BOM-approved
+  MPN2/3, deliberate); FAIL = every other real verdict — mismatch, feeder/bom_item/component not found,
+  incomplete BOM item, validation error (the "incorrect and false screens"); legacy NULL verdict rows join
+  neither bucket. FPY = pass/valid. Verified per-day against the DB: e.g. 09-20 4/4=100%, 09-23 1 of 5=20%,
+  09-17 3 of 5=60% — the endpoint matches the SQL day-by-day.
+- **Latent misclassification fixed (a6171b7):** the pipeline's free-scan success writes
+  `pass_free_scan`; the report SQL excluded only `unvalidated` (a value the pipeline never writes), so a
+  successful free-scan read landed in VALID ∧ ¬PASS = FAIL, dragging FPY/OEE-quality/KPI down. Now a shared
+  validity rule (`isValidScanResult`, plus the SQL helpers) excludes free-scan reads from every denominator,
+  and the three periodic defect counters also stop treating unverified rows as defects.
+- **Endpoints verified live after rebuild+restart** (auth qa/supervisor roles only; operator rejected):
+  GET /api/reports/fpy custom Sep–Oct range and full-year range both correct against raw SQL.
+- Tests: new classification suite (4 tests) + backend 531 passed. Change is release-bound -> v2.10.1
+  re-tagged and repackaged; client deploy still blocked on site reachability.
