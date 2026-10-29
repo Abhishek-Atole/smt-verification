@@ -4229,39 +4229,52 @@ export async function renderSessionReportPdf(
 
     // ── approvals & sign-off ────────────────────────────────────────────────
     const drawApprovals = () => {
-      // The title bar and the boxes belong on the same page.
-      ensureSpace(22 + 43);
+      // The title bar and the table belong on the same page (title 22 + header 13 + 4 rows).
+      ensureSpace(22 + 13 + 4 * 20);
       drawTitleBar("Approvals & Sign-off", "Acknowledged by the listed roles under standard changeover protocol");
 
+      // Wet-ink sheet: the name column carries the system data, while Signature and Date
+      // stay ruled writing lines the signer fills by hand — a printed name on the writing
+      // line read as if it were the signature.
+      const startStamp = reportSession.startedAt ?? baseSession?.startTime;
+      const endStamp = reportSession.completedAt ?? baseSession?.endTime;
+      const startDay = fmtDate(startStamp);
+      const endDay = fmtDate(endStamp);
       const roles = [
-        { label: "SUPERVISOR", name: titleCase(reportSession.supervisorName ?? baseSession?.supervisorName) },
-        { label: "OPERATOR", name: titleCase(reportSession.operatorName ?? baseSession?.operatorName) },
-        { label: "QA ENGINEER", name: titleCase(reportSession.qaName ?? baseSession?.qaName) },
-        { label: "PRODUCTION MANAGER", name: "" },
+        { label: "Supervisor", name: reportSession.supervisorName ?? baseSession?.supervisorName, date: startDay },
+        { label: "Operator", name: reportSession.operatorName ?? baseSession?.operatorName, date: startDay },
+        { label: "QA Engineer", name: reportSession.qaName ?? baseSession?.qaName, date: endDay },
+        { label: "Production Manager", name: "", date: "" },
       ];
-      const gap = 12;
-      const boxW = (CONTENT_W - gap * (roles.length - 1)) / roles.length;
-      const boxH = 43;
 
+      const columns = [
+        { label: "Role", w: 22 },
+        { label: "Printed Name", w: 28 },
+        { label: "Signature", w: 30 },
+        { label: "Date", w: 20 },
+      ];
+      const widths = columns.map((column) => (column.w / 100) * CONTENT_W);
+      const rowH = 20;
+
+      drawColumnHeader(columns, 13);
       roles.forEach((role, index) => {
-        const x = LEFT + index * (boxW + gap);
-        doc.roundedRect(x, y, boxW, boxH, 3).fill(C.white);
-        doc.strokeColor(C.line).lineWidth(1).roundedRect(x, y, boxW, boxH, 3).stroke();
-        doc.fillColor(C.navy).rect(x, y, boxW, 3).fill();
-
-        doc.fillColor(C.muted).font("Helvetica-Bold").fontSize(7)
-          .text(role.label, x + 12, y + 8, { width: boxW - 24, characterSpacing: 0.4 });
-        if (role.name) {
-          doc.fillColor(C.ink).font("Helvetica-Bold").fontSize(9)
-            .text(role.name, x + 12, y + 19, { width: boxW - 24 });
-        }
-        doc.strokeColor(C.ink).lineWidth(1)
-          .moveTo(x + 12, y + 29).lineTo(x + boxW - 12, y + 29).stroke();
-        doc.fillColor(C.muted).font("Helvetica").fontSize(7)
-          .text("Name / Signature / Date", x + 12, y + 32, { width: boxW - 24 });
+        doc.fillColor(index % 2 === 0 ? C.white : C.rowAlt).rect(LEFT, y, CONTENT_W, rowH).fill();
+        const cells = [role.label, dash(titleCase(role.name)), "", dash(role.date)];
+        let x = LEFT;
+        cells.forEach((cell, cellIndex) => {
+          const w = widths[cellIndex];
+          doc.fillColor(C.ink).font("Helvetica").fontSize(7.5)
+            .text(cell, x + 4, y + (rowH - 9) / 2, { width: w - 8, lineBreak: false });
+          x += w;
+        });
+        // The ruled line sits inside the Signature column only.
+        doc.strokeColor(C.line).lineWidth(0.7)
+          .moveTo(LEFT + widths[0] + widths[1] + 4, y + rowH - 5)
+          .lineTo(LEFT + widths[0] + widths[1] + widths[2] - 4, y + rowH - 5).stroke();
+        doc.strokeColor(C.line2).lineWidth(0.5)
+          .moveTo(LEFT, y + rowH).lineTo(RIGHT, y + rowH).stroke();
+        y += rowH;
       });
-
-      y += boxH + 6;
     };
 
     // ── footer on every page ────────────────────────────────────────────────
