@@ -9936,3 +9936,20 @@ requirement (packaging ships from a tag); only this decision-log entry remains u
   text type error rolled back the deletes) — rerun statement-by-statement, verified 0 leftovers.
 - Tests: api-server unit 527 passed; FE untouched (label is hour-agnostic). The 5h rule ships in
   v2.10.1 — re-tagged + repackaged on this commit; client deploy still pending (site offline).
+
+## [2026-10-30] Session-report Approvals & Sign-off reformatted [VERIFIED]
+- **User request:** reformat the approvals section of the session report. The old layout was four
+  small cards with the printed name sitting ON the signature line (reading as a pre-signed
+  signature), a generic "Name / Signature / Date" hint repeated under each card, no dates, and an
+  empty PRODUCTION MANAGER card that looked unfinished.
+- **New layout (commit after 5h-window round):** one formal table styled like the report's other
+  tables — navy title bar + header row `Role | Printed Name | Signature | Date`, zebra rows.
+  - Signature column = blank ruled writing line for wet ink.
+  - Printed names in the system data column; unknown role → "—" (Production Manager stays as a
+    protocol slot, not a broken-looking empty card).
+  - Dates prefilled from the session where a role maps to an event: supervisor/operator get the
+    start day, QA engineer gets the completion day (end_time is set by the QA confirm / close);
+    roles without an event show "—". honouring "dates filled from session data where known".
+- **Verified:** fresh render of archived-mirror session 1209 (94.7 KB, one page, no regressions in
+  header/info grid/verification/legend/splicing sections). No other render surface has an approvals
+  block (single source). Backend tests 527 passed. Ships in v2.10.1 — tag moved + repackaged.
