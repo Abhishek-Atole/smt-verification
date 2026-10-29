@@ -9893,3 +9893,26 @@ requirement (packaging ships from a tag); only this decision-log entry remains u
   permission is caught at save time, not at first submit.
 - Commit `e75715c`; v2.10.1 re-tagged on it (release not yet deployed — client still unreachable
   from this network as of Oct 28 evening).
+
+## [2026-10-29] Auto-submit sweep verified end-to-end ("does it actually work") [VERIFIED]
+- **Mechanism under test:** `autoSubmitStaleSessions` (admin-background-jobs) — runs at API boot +
+  every 10 min; an active session idle >4h (greatest of start/last-scan/splicing-submit/handover-
+  acceptance, in the UTC-wall-clock domain the columns are written in) is resolved without an
+  operator: 0 verified feeders → terminal `incomplete` (BOM snapshot frozen, missing count frozen);
+  partial load → `pending_qa` via the human submit path with forceQa when feeders are missing.
+- **Live test on throwaway data** (BOM `Z_TEMP-AUTOSUBMIT-1` id 52 + sessions 1221/1222, backdated
+  5h idle): restart of the dev API triggered the real startup sweep.
+  - 1221 (no scans): → `incomplete`, `auto_submitted_missing_count=2`, end_time set, BOM snapshot
+    frozen, QA notification "auto-closed as incomplete (0 of 2 feeders verified)", audit
+    `SESSION_AUTO_SUBMITTED_STALE` (row 2428), report archived primary=ok mirror=skipped.
+  - 1222 (1 of 2 feeders verified): → `pending_qa`, missing=1, QA notification "auto-submitted
+    incomplete (1 feeder missing); QA review required", audit row 2429, report archived ok.
+  - The 1221 archive PDF is 94.5 KB with an embedded image XObject — the logo fix is confirmed on
+    the REAL submit-time path too (previously only proven on direct renders).
+- **Gotcha hit during setup:** backdating fixture rows must use the same clock domain as the sweep
+  (`(now() at time zone 'utc') - interval '5 hours'`) — a local-time backdate reads as ~30 min idle
+  and is silently not stale (by design; the query's comment documents this exact trap).
+- **Cleanup:** sessions/scans/notifications/archive rows+files/BOM 52+items hard-deleted; audit
+  rows 2428/2429 remain (chain, append-only). No other session touched — real dev session 1220
+  (operator SURAJ GURAV, closed + archived) was live in the same window and was not affected.
+- No code change needed — the feature works. v2.10.1 release unaffected (already re-tagged 151c6c9).
