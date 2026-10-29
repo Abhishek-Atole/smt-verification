@@ -41,10 +41,12 @@ const HANDOVER_REMINDER_AFTER_MS = 10 * 60 * 1000;
 // Stop after 4 hours: by then the shift that handed over is long gone and further pings are
 // noise on someone else's screen. Stateless bound, so nothing to clean up.
 const HANDOVER_REMINDER_MAX_AGE_MS = 4 * ONE_HOUR_MS;
-// How long a changeover may sit untouched before it submits itself to QA. Long enough that
-// a shift change, a long coffee, or a slow panel does not trip it; short enough that an
-// abandoned load reaches QA the same day. The interval is only a poll — the window decides.
-export const AUTO_SUBMIT_IDLE_MS = 4 * ONE_HOUR_MS;
+// How long a changeover may sit untouched before it submits itself to QA. The operator-facing
+// rule: if nobody has scanned a feeder for 5 hours, the load is abandoned — scan activity is the
+// operator's heartbeat, and the other two stamped events (splicing submit, handover acceptance)
+// only pause the clock for floor work that sits between scans, never restart it. The interval is
+// only a poll — the window decides.
+export const AUTO_SUBMIT_IDLE_MS = 5 * ONE_HOUR_MS;
 const AUTO_SUBMIT_INTERVAL_MS = 10 * 60 * 1000;
 
 // A pending deviation BLOCKS its changeover's closure, so one left undecided strands real work —

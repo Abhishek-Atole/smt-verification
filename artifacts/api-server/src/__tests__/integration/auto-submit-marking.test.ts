@@ -107,7 +107,7 @@ describe.runIf(runIntegration)("auto-submitted changeovers are marked, and visib
   }
 
   /**
-   * An `active` session, backdated past the 4h idle window so the job will select it.
+   * An `active` session, backdated past the 5h idle window so the job will select it.
    * `scannedCount` of its feeders have a scan — the rest are the "missing" ones.
    */
   async function staleSession(bomId: number, scannedCount: number): Promise<number> {
@@ -122,7 +122,7 @@ describe.runIf(runIntegration)("auto-submitted changeovers are marked, and visib
         operatorName: "AS Op",
         shiftName: "A",
         shiftDate: "2026-10-12",
-        // Well past AUTO_SUBMIT_IDLE_MS (4h), in the clock domain the API writes (UTC wall
+        // Well past AUTO_SUBMIT_IDLE_MS (5h), in the clock domain the API writes (UTC wall
         // clock) — the job's cutoff is `(now() AT TIME ZONE 'UTC')`.
         startTime: sql`(now() AT TIME ZONE 'UTC') - interval '8 hours'` as never,
       })
