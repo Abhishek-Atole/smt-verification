@@ -9969,3 +9969,21 @@ requirement (packaging ships from a tag); only this decision-log entry remains u
   GET /api/reports/fpy custom Sep–Oct range and full-year range both correct against raw SQL.
 - Tests: new classification suite (4 tests) + backend 531 passed. Change is release-bound -> v2.10.1
   re-tagged and repackaged; client deploy still blocked on site reachability.
+
+## [2026-10-30] Client deploy v2.10.1 executed at 192.168.10.114 [VERIFIED]
+- **User-ordered deploy**, site came online (ping OK, SSH BatchMode + sudo-NOPASSWD to \ucalelectronics98).
+- **Off-box backup first** → backups/client-pre-v2.10.1-20261030-042147/: app tar 31.6 MB (excl node_modules/.env/
+  CREDENTIALS/backups), pg_dump custom-format (verified with pg_restore --list) + pre-uptime service state
+  (active PID 2724, healthz 200) + SHA256SUMS. Secrets NOT copied off-box. Remote /tmp copies removed.
+- **Update ran** (update-client-v2.10.1.sh, staged checkedsum-verified bundle): client-side DB safety-net
+  backup /var/backups/smtverification/pre-v2.10.1-20261030-042251.sql (18M); stop → overlay → pnpm install
+  --frozen-lockfile → api+FE rebuild → 21 lib/db bootstraps + migrations 0003–0014 all applied cleanly →
+  re-lock. Device ID unchanged (5da2fe5b…ba49), licence valid true, daysRemaining 172 (until 2027-04-19),
+  installed to /etc/smtverification/app.lic (440 root:smt-app).
+- **Post-verify:** service active; healthz 200; /api/licence/status valid 172d; SPA 200 text/html; app dir
+  re-locked; journal 0 error/fatal in the first 20 min. Feature presence in the running build: approvals
+  sign-off table ✓ (dist grep "Printed Name"), FPY free-scan fix ✓ (pass_free_scan in bundle), report
+  logo assets ✓ (ucal-logo.png in dist/public + renderer), 5h auto-submit window ✓ **verified by runtime
+  eval on the client: window_hours:5 sweep_mins:300**.
+- App LAN URL to workers: http://10.42.0.1:4000 (unchanged). Rollback anchors: dev-box backup bundle above
+  (+ on-client pg restore dump). NAS CIFS mirror setup still pending user's host/share/credentials.
