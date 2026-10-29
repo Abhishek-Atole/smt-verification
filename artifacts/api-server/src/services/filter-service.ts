@@ -194,10 +194,10 @@ export function sessionFilterSql(filters: ReportFilters): SQL {
 
 /**
  * What counts as a pass / a failure. Mirrors the FPY formula everywhere so the reports agree:
- * unvalidated (free) scans and legacy NULL results are excluded from the denominator, and
- * `manual_pass` counts as a pass in every report — it counted in FPY but not in the operator
- * and feeder reports.
+ * free-scan reads are not verification attempts and never join the denominator — the pipeline
+ * writes them as `pass_free_scan` (the `unvalidated` value cited in older docs is never written)
+ * and legacy NULL results are excluded too. `manual_pass` counts as a pass in every report.
  */
 export const PASS_RESULT_SQL = sql`sr.validation_result IN ('pass', 'alternate_pass', 'manual_pass')`;
-export const VALID_RESULT_SQL = sql`sr.validation_result IS NOT NULL AND sr.validation_result != 'unvalidated'`;
+export const VALID_RESULT_SQL = sql`sr.validation_result IS NOT NULL AND sr.validation_result != 'unvalidated' AND sr.validation_result != 'pass_free_scan'`;
 export const FAIL_RESULT_SQL = sql`${VALID_RESULT_SQL} AND NOT (${PASS_RESULT_SQL})`;

@@ -15,6 +15,13 @@ import { logger } from "../lib/logger";
  */
 export type ScanStatus = "pass" | "alternate_pass" | "manual_pass" | "failed" | "feeder_not_found" | "unvalidated";
 
+/** A scan joins FPY/quality denominators only when it was a real verification attempt:
+ *  legacy NULL rows, `unvalidated`, and free-scan reads (`pass_free_scan`) do not. */
+export const isValidScanResult = (validationResult: string | null): boolean =>
+  validationResult != null &&
+  validationResult !== "unvalidated" &&
+  validationResult !== "pass_free_scan";
+
 /**
  * Core metrics data types
  */
@@ -89,7 +96,7 @@ export class AnalyticsService {
   /**
    * Calculate First Pass Yield (FPY)
    *
-   * FPY = (pass + alternate_pass + manual_pass) / (total - unvalidated) × 100
+   * FPY = (pass + alternate_pass + manual_pass) / verified scans × 100
    */
   static calculateFPY(scans: Array<{ validationResult: string | null }>): number {
     if (scans.length === 0) return 0;
@@ -99,8 +106,9 @@ export class AnalyticsService {
       (s) => s.validationResult === "pass" || s.validationResult === "alternate_pass" || s.validationResult === "manual_pass"
     ).length;
 
-    // Exclude unvalidated scans from denominator
-    const validScans = scans.filter((s) => s.validationResult !== "unvalidated").length;
+    // Free-scan reads never verify anything — pass_free_scan must not count as a failed
+    // verification in the denominator (the pipeline never writes 'unvalidated').
+    const validScans = scans.filter((s) => isValidScanResult(s.validationResult)).length;
 
     if (validScans === 0) return 0;
     return Math.round((passing / validScans) * 100 * 10) / 10;
@@ -239,7 +247,7 @@ export class AnalyticsService {
         scan.validationResult === "manual_pass"
       ) {
         entry.passCount++;
-      } else if (scan.validationResult !== "unvalidated") {
+      } else if (isValidScanResult(scan.validationResult)) {
         entry.defectCount++;
       }
 
@@ -294,7 +302,7 @@ export class AnalyticsService {
         scan.validationResult === "manual_pass"
       ) {
         entry.passCount++;
-      } else if (scan.validationResult !== "unvalidated") {
+      } else if (isValidScanResult(scan.validationResult)) {
         entry.defectCount++;
       }
     }
@@ -340,7 +348,7 @@ export class AnalyticsService {
         scan.validationResult === "manual_pass"
       ) {
         entry.passCount++;
-      } else if (scan.validationResult !== "unvalidated") {
+      } else if (isValidScanResult(scan.validationResult)) {
         entry.defectCount++;
       }
     }
@@ -369,7 +377,7 @@ export class AnalyticsService {
    * Calculate KPI summary for a session or set of scans
    */
   static calculateKPI(scans: Array<{ validationResult: string | null; scannedAt: Date | string }>): KPIData {
-    const validScans = scans.filter((s) => s.validationResult !== "unvalidated");
+    const validScans = scans.filter((s) => isValidScanResult(s.validationResult));
     const passing = scans.filter(
       (s) => s.validationResult === "pass" || s.validationResult === "alternate_pass" || s.validationResult === "manual_pass" || s.validationResult === "ok"
     );
