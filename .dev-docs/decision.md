@@ -9916,3 +9916,23 @@ requirement (packaging ships from a tag); only this decision-log entry remains u
   rows 2428/2429 remain (chain, append-only). No other session touched — real dev session 1220
   (operator SURAJ GURAV, closed + archived) was live in the same window and was not affected.
 - No code change needed — the feature works. v2.10.1 release unaffected (already re-tagged 151c6c9).
+
+## [2026-10-30] Auto-submit window 4h -> 5h, operator-scan framing ("not scanning for 5h") [VERIFIED]
+- **User rule:** if the session's operator is not scanning anything for more than 5 hours, the
+  session auto-submits. `AUTO_SUBMIT_IDLE_MS` raised 4h -> 5h (`888ec0c`); audit wording and the
+  integration-test comments follow the constant, so nothing else hardcodes the old number.
+- **Semantics kept:** scan activity is the operator's heartbeat and the primary signal. Splicing
+  submit + handover acceptance stay in the staleness GREATEST as floor-safety: they pause the
+  clock for work that sits between scans and (critically) stop a handover accepted minutes before
+  a sweep tick from being submitted to QA right after acceptance. A scanless-5h session with none
+  of those events is still swept exactly per the user's rule; start_time is the floor before any
+  scan exists.
+- **Verified live** (dev, th/rowaway BOM `Z_TEMP-AUTOSUB-2` id 53 + sessions 1223/1224, restart ->
+  startup sweep): 4h30 idle → still `active` (would have been swept under 4h — the threshold
+  really moved); 5h30 idle → `incomplete`, missing=1, QA notification "auto-closed as incomplete
+  (0 of 1 feeders verified)", audit row 2433 says "over 5h", report archived primary=ok.
+- **Cleanup:** sessions/notifications/archive row+file/BOM 53+item hard-deleted; audit row 2433
+  stays (chained). A first cleanup attempt failed inside a single psql -c transaction (bigint ||
+  text type error rolled back the deletes) — rerun statement-by-statement, verified 0 leftovers.
+- Tests: api-server unit 527 passed; FE untouched (label is hour-agnostic). The 5h rule ships in
+  v2.10.1 — re-tagged + repackaged on this commit; client deploy still pending (site offline).
