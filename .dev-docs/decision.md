@@ -9858,3 +9858,38 @@ requirement (packaging ships from a tag); only this decision-log entry remains u
   mid-session triggers an instant respawn; rebuild the bundle BEFORE killing to make it pick up
   changes. A separate ad-hoc background instance just EADDRINUSEs.
 - Deploy: dev-only until the user approves a release build (v2.10.1 candidate).
+
+## [2026-10-29] Admin Report Output: network-mirror "invalid location" noise fixed [VERIFIED]
+- **Complaint:** the network-mirroring option on the admin Reports page "shows invalid network
+  location continuously".
+- **Reproduced live** (dev, temp admin `ZTEMP-ADMIN-R2` — created for this round, hard-deleted after
+  with its 2 login_events rows; chained audit rows stay): with the mirror checkbox enabled but no
+  folder saved, the Archive Health panel rendered a persistent red
+  `Network mirror — not configured · not writable (not configured)` line on every load, and saving
+  a Windows-style path (`\\NAS-SERVER\reports`) showed the bare machine code `invalid_network_root`.
+- **Three compounding causes:**
+  1. `admin/api.ts` `call()` preferred the machine `error` code over the human `message` —
+     handlers that send both showed the code string. Flipped to `message ?? error ?? statusText`
+     (no FE code depends on the message being the code — grep-verified).
+  2. The mirror checkbox enables instantly with no folder (by design, PATCH `mirrorEnabled` alone),
+     and `checkArchiveDestinations` then reported the unconfigured root as `ok:false "not
+     configured"` — rendered as a red not-writable alarm. Now: health line renders this exact state
+     (no path + error "not configured") as amber guidance "turned on, but no folder is set yet",
+     and an amber banner under the mirror section says reports are going only to the primary root
+     until a folder is saved.
+  3. Windows/SMB-style paths got a bare "must be an absolute path." — the server now appends the
+     actual recipe: mount the share (cifs) and enter its mount point (e.g. /mnt/nas/reports).
+- **Bonus:** a successful save now refreshes the health panel immediately (previously it kept the
+  stale amber/red line until the admin pressed Refresh).
+- **Verified in the browser:** unconfigured state → amber guidance + banner (no red alarm);
+  `\\NAS-SERVER\reports` → full friendly message; `/tmp/ucal-mirror-test` → "Saved." + health line
+  green `writable · /tmp/ucal-mirror-test` instantly; cleared → back to amber guidance instantly.
+  Dev settings restored to the original state (mirror on, root null); `/tmp/ucal-mirror-test`
+  removed. FE 144/144, api-server unit 527 passed, both tsc clean. Screenshot:
+  `.playwright-mcp/mirror-fix-verified.png` (not committed).
+- **On the client:** the real fix for the user's NAS is: mount the share on the server host, e.g.
+  `sudo mount -t cifs //NAS-HOST/SHARE /mnt/nas` (fstab entry for boot persistence), then enter
+  `/mnt/nas/ucal-reports` as the network root — Save probes it immediately, so a wrong mount or
+  permission is caught at save time, not at first submit.
+- Commit `e75715c`; v2.10.1 re-tagged on it (release not yet deployed — client still unreachable
+  from this network as of Oct 28 evening).
