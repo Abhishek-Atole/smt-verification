@@ -113,6 +113,7 @@ export default function ReportOutput() {
       const res = await adminApi.updateReportOutputSettings(body);
       setSettings(res.settings);
       setMsg("Saved.");
+      void loadHealth();
     } catch (e) {
       setErr(e instanceof ApiError ? e.message : "Save failed");
     }
@@ -280,6 +281,12 @@ export default function ReportOutput() {
             The share is written when the report is submitted. If it is offline the primary copy still
             succeeds and the mirror is retried automatically.
           </p>
+          {settings?.mirrorEnabled && !settings?.networkRoot && (
+            <p style={{ ...hint, marginTop: 8, marginBottom: 0, color: "#fbbf24" }}>
+              Mirroring is on but no network folder is set — reports are going only to the primary
+              root. Enter a mounted-share path above and press Save.
+            </p>
+          )}
         </div>
 
         <div style={{ marginTop: "1.25rem" }}>
@@ -342,13 +349,20 @@ export default function ReportOutput() {
         <div style={{ display: "grid", gap: 6, fontSize: 12, color: "#cbd5e1", marginBottom: "1rem" }}>
           <div>Last successful archive: {formatWhen(health?.lastSuccessAt ?? null)}</div>
           <div>Incomplete records: {health?.incompleteCount ?? 0}</div>
-          {(health?.destinations ?? []).map((destination) => (
-            <div key={destination.field} style={{ color: destination.ok ? "#86efac" : "#fca5a5" }}>
-              {destination.field === "networkRoot" ? "Network mirror" : "Primary root"} —{" "}
-              {destination.path ?? "not configured"} ·{" "}
-              {destination.ok ? "writable" : `not writable${destination.error ? ` (${destination.error})` : ""}`}
-            </div>
-          ))}
+          {(health?.destinations ?? []).map((destination) => {
+            // Mirror on but no folder saved yet is a setup gap, not a failure —
+            // it must read as guidance (amber), not as a red not-writable alarm.
+            const unconfigured = !destination.ok && !destination.path && destination.error === "not configured";
+            return (
+              <div key={destination.field} style={{ color: destination.ok ? "#86efac" : unconfigured ? "#fbbf24" : "#fca5a5" }}>
+                {destination.field === "networkRoot" ? "Network mirror" : "Primary root"} —{" "}
+                {destination.ok ? "writable" : unconfigured
+                  ? "turned on, but no folder is set yet — enter a folder above and press Save"
+                  : `not writable${destination.error ? ` (${destination.error})` : ""}`}
+                {destination.path ? ` · ${destination.path}` : ""}
+              </div>
+            );
+          })}
         </div>
 
         <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>

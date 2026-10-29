@@ -1027,7 +1027,12 @@ router.patch("/report-output-settings", requireAdminAuth, slideAdminCookie, asyn
     const root = typeof value === "string" ? value.trim() : "";
     if (root) {
       if (!path.isAbsolute(root)) {
-        res.status(400).json({ error: code, message: `${field} must be an absolute path.` });
+        // A Windows/SMB path is the classic mistake on this Linux server: tell the
+        // admin how a network share is actually attached here.
+        const hint = /^\\\\|^smb:/i.test(root)
+          ? " Windows/SMB paths are not used directly — mount the share on this server (e.g. `sudo mount -t cifs //host/share /mnt/nas`) and enter its mount point such as /mnt/nas/reports."
+          : "";
+        res.status(400).json({ error: code, message: `${field} must be an absolute path.${hint}` });
         return false;
       }
       if (root.length > 500) {

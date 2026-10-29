@@ -27,7 +27,9 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
     let detail = res.statusText;
     try {
       const json = (await res.json()) as { error?: string; message?: string };
-      detail = json.error ?? json.message ?? detail;
+      // Some handlers send a machine code in `error` plus a human sentence in
+      // `message` — always prefer the sentence; code-only shapes still fall through.
+      detail = json.message ?? json.error ?? detail;
     } catch { /* ignore */ }
     throw new ApiError(res.status, detail);
   }
