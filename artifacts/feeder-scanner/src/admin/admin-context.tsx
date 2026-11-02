@@ -5,6 +5,7 @@ import type { AdminDataState } from "./use-admin-data";
 type AdminContextType = AdminDataState & {
   refreshAll: () => void;
   refreshStorage: () => void;
+  refreshDailyMetrics: () => void;
   addBroadcast: (message: string, severity: "info" | "warning" | "critical", expiresAt?: string, dismissible?: boolean) => void;
   removeBroadcast: (id: string) => void;
 };

@@ -135,6 +135,13 @@ export function useAdminData() {
 
   const refreshAll = useCallback(() => loadAll(), [loadAll]);
 
+  // Realtime feed for the Performance page: re-fetches only the daily rollup
+  // (one cheap endpoint), not all nine admin endpoints loadAll pulls.
+  const refreshDailyMetrics = useCallback(async () => {
+    const daily = await adminApi.dailyMetrics().then((r) => r.days).catch(() => [] as DailyMetric[]);
+    setState((s) => ({ ...s, dailyMetrics: daily, ready: true }));
+  }, []);
+
   const refreshStorage = useCallback(() => {
     setState((s) => ({ ...s, storageAnalysis: analyzeStorage() }));
   }, []);
@@ -165,6 +172,7 @@ export function useAdminData() {
     ...state,
     refreshAll,
     refreshStorage,
+    refreshDailyMetrics,
     addBroadcast,
     removeBroadcast,
   };

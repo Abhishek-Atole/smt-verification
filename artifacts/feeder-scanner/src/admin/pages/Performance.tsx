@@ -1,12 +1,28 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import { useAdmin } from "../admin-context";
 import MiniChart from "../components/MiniChart";
 
 type Period = 7 | 30 | 90;
 
 export default function PerformancePage() {
-  const { dailyMetrics, refreshAll, ready } = useAdmin();
+  const { dailyMetrics, refreshAll, refreshDailyMetrics, ready } = useAdmin();
   const [period, setPeriod] = useState<Period>(30);
+  // Realtime: poll the daily rollup every 30s. Pause-and-browse beats trying to read numbers
+  // that repaint under you; a paused chip makes that explicit.
+  const [live, setLive] = useState(true);
+  const [updatedAt, setUpdatedAt] = useState<string>("—");
+
+  useEffect(() => {
+    if (!live) return;
+    let stop = false;
+    const tick = async () => {
+      await refreshDailyMetrics();
+      if (!stop) setUpdatedAt(new Date().toLocaleTimeString("en-US", { hour12: true }));
+    };
+    void tick();
+    const id = setInterval(tick, 30_000);
+    return () => { stop = true; clearInterval(id); };
+  }, [live, refreshDailyMetrics]);
 
   // dailyMetrics is a zero-filled series from /api/admin/metrics/daily (oldest → newest),
   // so a quiet day is a real 0 rather than a gap the chart has to interpolate over.
@@ -56,6 +72,23 @@ export default function PerformancePage() {
           Performance
         </h1>
         <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+          <span style={{ fontSize: 11, color: "#64748b", marginRight: 6 }}>
+            {updatedAt === "—" ? "" : `updated ${updatedAt}`}
+          </span>
+          <button
+            onClick={() => setLive((v) => !v)}
+            title={live ? "Auto-update every 30 s (click to pause)" : "Click to resume live updates"}
+            style={{
+              ...periodBtn(period), background: "transparent", border: `1px solid ${live ? "rgba(0,255,136,0.4)" : "#1e2a3a"}`,
+              color: live ? "#00ff88" : "#64748b", marginRight: 6, display: "flex", alignItems: "center", gap: 5,
+            }}
+          >
+            <span style={{
+              width: 7, height: 7, borderRadius: "50%", background: live ? "#00ff88" : "#64748b",
+              animation: live ? "adminPulse 2s ease-in-out infinite" : "none",
+            }} />
+            {live ? "LIVE 30s" : "PAUSED"}
+          </button>
           <button
             onClick={() => refreshAll()}
             style={{ ...periodBtn(period), background: "transparent", border: "1px solid #1e2a3a", color: "#94a3b8", marginRight: 6 }}
