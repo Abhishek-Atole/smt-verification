@@ -10028,3 +10028,18 @@ requirement (packaging ships from a tag); only this decision-log entry remains u
 - Side observation: the temp admin's SUCCESSFUL login wrote a login_events row on dev, proving the
   dev login_events path works — reinforcing that the client's silent login_events failure is
   client-local schema drift (still parked for the next client window).
+
+## [2026-11-02] Access Control "Active Sessions" shows only live sessions [DONE]
+- Ask: the Access Control page listed everyone who had EVER logged in while logged-out rows lingered —
+  operators who closed their browser without logging out stayed listed as "active" for up to 7 days.
+- Root cause: GET /admin/active-sessions matched refresh_tokens by `revoked_at IS NULL AND
+  expires_at > now()` — but unrevoked tokens survive until the 7-day expiry unless the client
+  explicitly logs out. Ending a session by closing the browser never revokes.
+- Fix (one query): a live session rotates its refresh token at least once per idle window (the
+  access-token TTL *is* the idle timeout, per Module 10.3), so the endpoint now also requires
+  `issued_at > now() - (widest configured device idle window + 60 s clock slack)`, with the device
+  timeouts read from security settings (end/store 1800 s, admin 900 s, default 1800).
+- Verified live on dev: before the filter 10 unrevoked+unexpired tokens existed and 0 were younger
+  than the window (pure ghosts); after: endpoint returned [] ; operator1 login → endpoint shows
+  exactly [Operator 1]; admin force-logout → [] again. Admin portal sessions are stateless JWTs and
+  were never part of this list (by design). 531 backend tests pass; temp admins cleaned up.
