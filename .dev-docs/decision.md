@@ -10009,3 +10009,22 @@ requirement (packaging ships from a tag); only this decision-log entry remains u
 - **Cleanup pending (site dropped off network mid-round):** my diag scripts are still in the client
   /tmp (incl. try-final.sh / try-eng.sh which contain the temp password in plaintext) — remove on next
   window; they are root-owned and gone on reboot.
+
+## [2026-11-02] Admin Performance page converted to realtime [DONE]
+- Ask: `http://localhost:5173/infizent-control-9f4a2e/performance` should update itself instead of
+  relying on the manual Refresh button.
+- Choice: light polling, not SSE/websockets — the page's data is a daily-granularity rollup, so a
+  30 s poll of the one endpoint it actually renders (`GET /api/admin/metrics/daily`) is fully live;
+  nine SSE channels for daily buckets would be scope without payoff. Perf page now polls every 30 s;
+  all other admin pages keep the existing manual loadAll path.
+- Implementation: new `refreshDailyMetrics()` in use-admin-data.ts (re-fetches ONLY daily metrics,
+  merges into state — not all nine loadAll endpoints); context type extended; Performance.tsx polls
+  it every 30 s with a green pulsing `● LIVE 30s` / `PAUSED` toggle (reuses existing `adminPulse`
+  keyframes) + "updated HH:MM:SS" stamp; Refresh button untouched.
+- Verified: typecheck + 144/144 FE tests; browser check with a ZTEMP-ADMIN-PERF throwaway admin —
+  timestamp advanced 11:14:06 → 11:14:36 → 11:15:06 (three poll cycles), LIVE chip pulsing, no
+  console errors aside from the expected pre-login /auth/me 401; throwaway admin + its login_event
+  row hard-deleted after.
+- Side observation: the temp admin's SUCCESSFUL login wrote a login_events row on dev, proving the
+  dev login_events path works — reinforcing that the client's silent login_events failure is
+  client-local schema drift (still parked for the next client window).
