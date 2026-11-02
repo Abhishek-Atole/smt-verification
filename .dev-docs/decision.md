@@ -10043,3 +10043,23 @@ requirement (packaging ships from a tag); only this decision-log entry remains u
   than the window (pure ghosts); after: endpoint returned [] ; operator1 login → endpoint shows
   exactly [Operator 1]; admin force-logout → [] again. Admin portal sessions are stateless JWTs and
   were never part of this list (by design). 531 backend tests pass; temp admins cleaned up.
+
+## [2026-11-02] Scan-to-reload QR (##RELOAD##) [DONE]
+- Ask: a QR that, when scanned, reloads whatever page is on screen (operator refresh without walking
+  to a mouse/keyboard).
+- Design: mirrors the existing ##ACCEPT## sentinel — RELOAD_TOKEN = "##RELOAD##" in
+  src/lib/accept-token.ts. Rather than patching every scan field, installScannerReloadWatcher()
+  (called once from App.tsx) buffers document-level keystrokes at CAPTURE phase: keyboard-wedge
+  scanners type the QR text as a fast burst ending in Enter; a 300 ms silence window flushes the
+  buffer so normal typing can never assemble the token. On a match, the Enter is swallowed
+  (preventDefault + stopPropagation BEFORE field handlers) so no submit/verification/API call fires
+  on the sentinel value, then window.location.reload() runs. Works on every page, even without a
+  scan input focused (mounted at app root, app-wide).
+- PrintLabels page gained a "Reload Page QR" card (QR image + copies + Print PDF + Send to Zebra,
+  same pattern as the ACCEPT barcode card; caption "RELOAD / REFRESH"); numbering of following cards
+  shifted (Machine → 3, Feeders → 4).
+- Verified in the browser: marker variable set → burst "##RELOAD##"+Enter → marker gone (fresh JS
+  context = reload); negative controls ##ACCEPT## burst, feeder-ID "M1-004" burst, and token typed
+  across >300 ms gaps all left the page un-reloaded. Card render + PDF/Zebra buttons confirmed on
+  the Print Labels page (Zebra print path exercised only down to signature — no Zebra printer on
+  dev). 144/144 FE tests, typecheck green. Temp admin cleaned up.
