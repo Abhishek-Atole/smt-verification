@@ -9987,3 +9987,25 @@ requirement (packaging ships from a tag); only this decision-log entry remains u
   eval on the client: window_hours:5 sweep_mins:300**.
 - App LAN URL to workers: http://10.42.0.1:4000 (unchanged). Rollback anchors: dev-box backup bundle above
   (+ on-client pg restore dump). NAS CIFS mirror setup still pending user's host/share/credentials.
+
+## [2026-11-01] Client engineer1 login fixed; two items parked for next window [PARTIAL]
+- **User report:** cannot log in as "engineer" on the client. Path: response-time and journal evidence
+  showed bcrypt ran (≈400 ms responses) and the operator login worked, so the failure was account
+  state / password, not the app. DB: employee_id=engineer1 had is_active=false AND must_change_password
+ 同时还=true; its password hash matched none of the seeded defaults (someone changed it at the client).
+- **Fix applied:** is_active=true, must_change_password=false, password reset to a temporary
+  Ucal#Eng2026Init1 (bcryptjs cost 12, hashed client-side from the client's own deps). Verified
+  end-to-end: POST /api/auth/login (role supervisor) → 200 with full session payload. User should
+  change the password from the app after first login.
+- **My own churn made this round cost more attempts than needed:** an earlier silent reset run and a
+  traced rerun generated two different dynamic passwords racing each other; the trace also printed the
+  client's SEED_* seed-provisioning values into the local console. Recommend rotating SEED_* in the
+  client .env at the next window. Login flow itself is correct (payload → lockout → unique-row pick →
+  compare — all verified by test).
+- **Audit gap found while diagnosing:** client login_events has NO rows after 2026-09-03 despite
+  successful logins today — recordLoginEvent inserts are failing and the catch swallows them into a
+  pino warn. Suspect client DB schema drift (created_at default or NOT NULL mismatch — client table
+  predates the current bootstrap). NOT YET DIAGNOSED to root cause (client). Fix next window.
+- **Cleanup pending (site dropped off network mid-round):** my diag scripts are still in the client
+  /tmp (incl. try-final.sh / try-eng.sh which contain the temp password in plaintext) — remove on next
+  window; they are root-owned and gone on reboot.
