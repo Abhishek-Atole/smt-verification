@@ -1254,6 +1254,17 @@ router.post("/report-archive/rearchive", requireAdminAuth, slideAdminCookie, asy
 // them off. device_type is inferred from role (there is no per-session device
 // column): storekeeper→store_device, admin→admin_device, else end_device.
 router.get("/active-sessions", requireAdminAuth, slideAdminCookie, async (_req, res) => {
+  // A refresh token survives until expiry (7 d) unless explicitly revoked, so a plain
+  // "not revoked, not expired" match shows anyone who closed their browser without
+  // logging out as "active". A live session rotates its refresh token at least every
+  // idle window (the access TTL equals the idle timeout), so only rows issued within
+  // the widest configured idle window (+60 s clock slack) can back a valid session.
+  const s = await getSecuritySettings();
+  const maxIdle = Math.max(
+    s.sessionTimeoutEndDeviceSec ?? 0,
+    s.sessionTimeoutStoreDeviceSec ?? 0,
+    s.sessionTimeoutAdminDeviceSec ?? 0,
+  ) || 1800;
   const rows = await db.select({
     id: refreshTokensTable.id,
     userId: refreshTokensTable.userId,
@@ -1266,7 +1277,11 @@ router.get("/active-sessions", requireAdminAuth, slideAdminCookie, async (_req, 
   })
     .from(refreshTokensTable)
     .innerJoin(usersTable, eq(usersTable.id, refreshTokensTable.userId))
-    .where(and(isNull(refreshTokensTable.revokedAt), gt(refreshTokensTable.expiresAt, sql`now()`)))
+    .where(and(
+      isNull(refreshTokensTable.revokedAt),
+      gt(refreshTokensTable.expiresAt, sql`now()`),
+      gt(refreshTokensTable.issuedAt, sql`now() - make_interval(secs => ${maxIdle + 60})`),
+    ))
     .orderBy(desc(refreshTokensTable.issuedAt));
 
   const sessions = rows.map((r) => ({
