@@ -6,7 +6,7 @@
 // incl. Zebra via driver) and — when the Zebra BrowserPrint service is detected —
 // raw ZPL sent straight to a Zebra printer. Styled for the dark admin shell.
 import { useEffect, useMemo, useState } from "react";
-import { ACCEPT_TOKEN } from "@/lib/accept-token";
+import { ACCEPT_TOKEN, RELOAD_TOKEN } from "@/lib/accept-token";
 import { renderCode128, renderQR } from "@/lib/labels/render";
 import { buildLabelSheetPdf, printPdf, type LabelItem } from "@/lib/labels/pdf";
 import { code128Label, qrLabel } from "@/lib/labels/zpl";
@@ -50,6 +50,7 @@ export default function PrintLabels() {
   const [busy, setBusy] = useState(false);
 
   const [acceptCopies, setAcceptCopies] = useState(1);
+  const [reloadCopies, setReloadCopies] = useState(1);
   const [machineName, setMachineName] = useState("");
   const [feederMachine, setFeederMachine] = useState("");
   const [feederStart, setFeederStart] = useState(1);
@@ -63,6 +64,7 @@ export default function PrintLabels() {
   const zebraOn = zebra !== null && zebra.length > 0;
 
   const acceptImg = useMemo(() => renderCode128(ACCEPT_TOKEN), []);
+  const reloadQrImg = useMemo(() => renderQR(RELOAD_TOKEN), []);
   const machineQrImg = useMemo(() => (machineName.trim() ? renderQR(machineName.trim()) : ""), [machineName]);
   const machineBarImg = useMemo(() => (machineName.trim() ? renderCode128(machineName.trim()) : ""), [machineName]);
 
@@ -109,6 +111,11 @@ export default function PrintLabels() {
     Array.from({ length: Math.max(1, acceptCopies) }, () => ({ imgDataUrl: acceptImg, caption: "ACCEPT / ENTER" }));
   const acceptZpl = () =>
     Array.from({ length: Math.max(1, acceptCopies) }, () => code128Label(ACCEPT_TOKEN, "ACCEPT / ENTER")).join("\n");
+
+  const reloadLabels = (): LabelItem[] =>
+    Array.from({ length: Math.max(1, reloadCopies) }, () => ({ imgDataUrl: reloadQrImg, caption: "RELOAD / REFRESH" }));
+  const reloadZpl = () =>
+    Array.from({ length: Math.max(1, reloadCopies) }, () => qrLabel(RELOAD_TOKEN, "RELOAD / REFRESH")).join("\n");
 
   const machineLabels = (): LabelItem[] => {
     const m = machineName.trim();
@@ -161,7 +168,30 @@ export default function PrintLabels() {
         </div>
       </div>
 
-      {/* 2 · Machine label */}
+      {/* 2 · Reload page QR */}
+      <div style={card}>
+        <h2 style={cardTitle}>Reload Page QR</h2>
+        <p style={sub}>
+          Print one per station. Scanning it with <b>that station's handheld scanner</b> reloads the
+          page currently on screen — useful after jobs/labels change on the floor. Scanning it with a
+          phone camera does nothing (it encodes the command <code style={{ color: "#00d4ff" }}>{RELOAD_TOKEN}</code>,
+          not a URL).
+        </p>
+        {reloadQrImg && <img src={reloadQrImg} alt="Reload QR" style={{ ...imgStyle, height: 128 }} />}
+        <div style={{ display: "flex", alignItems: "flex-end", gap: 12, marginTop: 12 }}>
+          <div style={{ width: 110 }}>
+            <label style={labelStyle}>Copies</label>
+            <input type="number" min={1} value={reloadCopies} style={inputStyle}
+              onChange={(e) => setReloadCopies(Number(e.target.value) || 1)} />
+          </div>
+          <button style={disable(btn, busy)} disabled={busy} onClick={() => void printLabels(reloadLabels())}>
+            {busy ? "Preparing…" : "Print (PDF)"}
+          </button>
+          {zebraOn && <button style={btnOutline} onClick={() => void printZebra(reloadZpl())}>Send to Zebra</button>}
+        </div>
+      </div>
+
+      {/* 3 · Machine label */}
       <div style={card}>
         <h2 style={cardTitle}>Machine Label (QR + Barcode)</h2>
         <div style={{ maxWidth: 320, marginBottom: 12 }}>
@@ -187,7 +217,7 @@ export default function PrintLabels() {
         </div>
       </div>
 
-      {/* 3 · Feeder range */}
+      {/* 4 · Feeder range */}
       <div style={card}>
         <h2 style={cardTitle}>Feeder Number Stickers</h2>
         <div style={{ display: "grid", gridTemplateColumns: "1.5fr 1fr 1fr 1fr", gap: 12, marginBottom: 12 }}>

@@ -34,6 +34,7 @@ import { HandoverLoginPrompt } from "@/components/HandoverLoginPrompt";
 import { IndicationLight } from "@/components/IndicationLight";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { appConfig } from "@/lib/appConfig";
+import { installScannerReloadWatcher, uninstallScannerReloadWatcher } from "@/lib/accept-token";
 import { AdminGate } from "@/admin/AdminGate";
 import { ADMIN_ROUTE } from "@/admin/config";
 import { StoreGate } from "@/store/StoreGate";
@@ -327,6 +328,12 @@ function Router() {
 }
 
 function App() {
+  // One-shot: scanning ##RELOAD## with a station's scanner reloads whatever page
+  // is on screen (capture-phase keydown watcher in src/lib/accept-token.ts).
+  useEffect(() => {
+    installScannerReloadWatcher();
+    return () => uninstallScannerReloadWatcher();
+  }, []);
   return (
     <QueryClientProvider client={queryClient}>
       <ThemeProvider defaultTheme="light" storageKey="vite-ui-theme">
