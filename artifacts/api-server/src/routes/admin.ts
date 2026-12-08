@@ -887,7 +887,14 @@ router.delete("/devices/:id", requireAdminAuth, slideAdminCookie, async (req: Ad
 // ─── Module 10.3 — Security settings (single-row) ───────────────────────
 router.get("/security-settings", requireAdminAuth, slideAdminCookie, async (_req, res) => {
   const [row] = await db.select().from(securitySettingsTable).where(eq(securitySettingsTable.id, true));
-  res.json({ settings: row ?? null });
+  if (row) { res.json({ settings: row }); return; }
+  // Fresh installs get the table from `drizzle push` but never the seed row — the only INSERT
+  // lives in lib/db/drizzle/0018, which no setup/update script runs — and the admin UI hides the
+  // Save button until a row exists, so nothing else can create it ("No settings row found").
+  // Seed it here; onConflictDoNothing keeps concurrent first loads safe.
+  await db.insert(securitySettingsTable).values({ id: true }).onConflictDoNothing();
+  const [seeded] = await db.select().from(securitySettingsTable).where(eq(securitySettingsTable.id, true));
+  res.json({ settings: seeded ?? null });
 });
 
 router.patch("/security-settings", requireAdminAuth, slideAdminCookie, async (req: AdminAuthRequest, res: Response) => {

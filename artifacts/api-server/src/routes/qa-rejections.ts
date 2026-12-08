@@ -3,11 +3,11 @@ import { db } from "@workspace/db";
 import {
   qaInhouseRejectionsTable,
   sessionsTable,
-  auditLogsTable,
   dailyInspectionLogTable,
   masterListsTable,
 } from "@workspace/db/schema";
 import { and, desc, eq, sql, type SQL } from "drizzle-orm";
+import { auditDomainEvent } from "../lib/auditLogger";
 import { attachActor, requireRole, type AuthRequest } from "../middleware/auth";
 
 const router: IRouter = Router();
@@ -288,7 +288,7 @@ router.post(
       })
       .returning();
 
-    await db.insert(auditLogsTable).values({
+    await auditDomainEvent({
       entityType: "session",
       entityId: String(sessionId),
       action: "qa_rejection_logged",
@@ -370,7 +370,7 @@ router.patch(
       .where(eq(qaInhouseRejectionsTable.id, id))
       .returning();
 
-    await db.insert(auditLogsTable).values({
+    await auditDomainEvent({
       entityType: "session",
       entityId: String(old.sessionId),
       action: "qa_rejection_edited",
@@ -405,7 +405,7 @@ router.delete(
 
     await db.delete(qaInhouseRejectionsTable).where(eq(qaInhouseRejectionsTable.id, id));
 
-    await db.insert(auditLogsTable).values({
+    await auditDomainEvent({
       entityType: "session",
       entityId: String(old.sessionId),
       action: "qa_rejection_deleted",

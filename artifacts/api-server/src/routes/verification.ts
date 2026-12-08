@@ -7,7 +7,6 @@ import {
   feederScansTable,
   scanRecordsTable,
   sessionsTable,
-  auditLogsTable,
   spliceRecordsTable,
   bomItemsTable,
   componentAlternatesTable,
@@ -18,6 +17,7 @@ import { usersTable } from "@workspace/db/schema";
 import { getSessionProgress, verifyFeederScan } from "../services/verificationService";
 import ScanValidationPipeline from "../services/scan-validation-pipeline";
 import { pushNotification, notifySessionOperators } from "../lib/notify";
+import { auditDomainEvent } from "../lib/auditLogger";
 import { freezeBomSnapshot, TERMINAL_SESSION_STATUSES } from "../lib/bomSnapshot";
 import { generateSessionId } from "../lib/generateSessionId";
 import { formatSmtSessionId } from "../lib/session-id";
@@ -725,23 +725,20 @@ router.post("/verification/scan", requireOperatorSessionOwnership, async (req: A
 
     if (!idempotentRetry) {
       // Write audit log for this scan (only on first insert)
-      await db
-        .insert(auditLogsTable)
-        .values({
-          entityType: "scan",
-          entityId: String(savedScan.id),
-          action: "create",
-          oldValue: JSON.stringify({}),
-          newValue: JSON.stringify({
-            status: validationResult.status,
-            feederNumber,
-            scannedValue,
-            matchedField: validationResult.matchedField,
-          }),
-          changedBy: session.operatorId,
-          description: `Feeder ${feederNumber} scan: ${validationResult.message}`,
-        })
-        .catch((err) => req.log.warn("Audit log write failed:", err));
+      await auditDomainEvent({
+        entityType: "scan",
+        entityId: String(savedScan.id),
+        action: "create",
+        oldValue: JSON.stringify({}),
+        newValue: JSON.stringify({
+          status: validationResult.status,
+          feederNumber,
+          scannedValue,
+          matchedField: validationResult.matchedField,
+        }),
+        changedBy: session.operatorId,
+        description: `Feeder ${feederNumber} scan: ${validationResult.message}`,
+      });
     }
 
     // Get session progress for dashboard update
@@ -1150,15 +1147,17 @@ async function transitionToPendingQA(sessionId: string): Promise<void> {
         changeoverOperatorId: session.operatorId,
       })
       .where(eq(changeoverSessionsTable.id, sessionId));
+  });
 
-    await tx.insert(auditLogsTable).values({
-      entityType: "session",
-      entityId: sessionId,
-      action: "session_pending_qa",
-      changedBy: session.operatorId,
-      newValue: JSON.stringify({ sessionId, operatorId: session.operatorId }),
-      description: `Session ${sessionId} entered QA review queue (changeover complete)`,
-    });
+  // Chained audit write lives outside the transaction on purpose — chain rows
+  // cannot be written inside a foreign transaction (see auditDomainEvent).
+  await auditDomainEvent({
+    entityType: "session",
+    entityId: sessionId,
+    action: "session_pending_qa",
+    changedBy: session.operatorId,
+    newValue: JSON.stringify({ sessionId, operatorId: session.operatorId }),
+    description: `Session ${sessionId} entered QA review queue (changeover complete)`,
   });
 }
 
@@ -1832,7 +1831,7 @@ router.post(
           })
           .where(eq(sessionsTable.id, numericId));
 
-        await db.insert(auditLogsTable).values({
+        await auditDomainEvent({
           entityType: "session",
           entityId: sessionId,
           action: "qa_lock_acquired",
@@ -1875,7 +1874,7 @@ router.post(
         })
         .where(eq(changeoverSessionsTable.id, sessionId));
 
-      await db.insert(auditLogsTable).values({
+      await auditDomainEvent({
         entityType: "session",
         entityId: sessionId,
         action: "qa_lock_acquired",
@@ -2004,6 +2003,7 @@ router.post(
           return;
         }
 
+        let updatedCount = 0;
         await db.transaction(async (tx) => {
           // For legacy, just set all scans to 'ok' and validation_result to 'pass'
           await tx
@@ -2022,19 +2022,21 @@ router.post(
             })
             .where(eq(sessionsTable.id, numericId));
 
-          const [{ count: updatedCount }] = await tx
+          [{ count: updatedCount }] = await tx
             .select({ count: sql<number>`count(*)::int` })
             .from(scanRecordsTable)
             .where(eq(scanRecordsTable.sessionId, numericId));
+        });
 
-          await tx.insert(auditLogsTable).values({
-            entityType: "session",
-            entityId: sessionId,
-            action: "qa_manual_confirm",
-            changedBy: actor.id,
-            newValue: JSON.stringify({ sessionId, verifiedBy: actor.id, feederCount: updatedCount }),
-            description: `QA manual confirmation by ${actor.name} on legacy session ${sessionId} — ${updatedCount} feeder(s) confirmed`,
-          });
+        // Chained audit write lives outside the transaction on purpose — chain rows
+        // cannot be written inside a foreign transaction (see auditDomainEvent).
+        await auditDomainEvent({
+          entityType: "session",
+          entityId: sessionId,
+          action: "qa_manual_confirm",
+          changedBy: actor.id,
+          newValue: JSON.stringify({ sessionId, verifiedBy: actor.id, feederCount: updatedCount }),
+          description: `QA manual confirmation by ${actor.name} on legacy session ${sessionId} — ${updatedCount} feeder(s) confirmed`,
         });
 
         await notifySessionOperators(sessionId, {
@@ -2081,6 +2083,7 @@ router.post(
         return;
       }
 
+      let updatedCount = 0;
       await db.transaction(async (tx) => {
         // Update all pending feeder scans to qa_result = 'pass'
         await tx
@@ -2114,7 +2117,7 @@ router.post(
           .where(eq(changeoverSessionsTable.id, sessionId));
 
         // Count updated scans
-        const [{ count: updatedCount }] = await tx
+        [{ count: updatedCount }] = await tx
           .select({ count: sql<number>`count(*)::int` })
           .from(feederScansTable)
           .where(
@@ -2123,15 +2126,17 @@ router.post(
               eq(feederScansTable.qaVerifiedById, actor.id),
             ),
           );
+      });
 
-        await tx.insert(auditLogsTable).values({
-          entityType: "session",
-          entityId: sessionId,
-          action: "qa_manual_confirm",
-          changedBy: actor.id,
-          newValue: JSON.stringify({ sessionId, verifiedBy: actor.id, feederCount: updatedCount }),
-          description: `QA manual confirmation by ${actor.name} on session ${sessionId} — ${updatedCount} feeder(s) confirmed`,
-        });
+      // Chained audit write lives outside the transaction on purpose — chain rows
+      // cannot be written inside a foreign transaction (see auditDomainEvent).
+      await auditDomainEvent({
+        entityType: "session",
+        entityId: sessionId,
+        action: "qa_manual_confirm",
+        changedBy: actor.id,
+        newValue: JSON.stringify({ sessionId, verifiedBy: actor.id, feederCount: updatedCount }),
+        description: `QA manual confirmation by ${actor.name} on session ${sessionId} — ${updatedCount} feeder(s) confirmed`,
       });
 
       await notifySessionOperators(sessionId, {
@@ -2376,7 +2381,7 @@ router.post(
         }
       }
 
-      await db.insert(auditLogsTable).values({
+      await auditDomainEvent({
         entityType: "scan",
         entityId: `${sessionId}:${feederNumber}`,
         action: "qa_rescan",
@@ -2489,15 +2494,17 @@ router.post(
                 ...(frozenBom ? { bomSnapshot: frozenBom } : {}),
               })
               .where(eq(sessionsTable.id, numericId));
+          });
 
-            await tx.insert(auditLogsTable).values({
-              entityType: "session",
-              entityId: sessionId,
-              action: "splicing_qa_complete",
-              changedBy: actor.id,
-              newValue: JSON.stringify({ sessionId, qaVerifiedBy: actor.id }),
-              description: `Splicing QA verified by ${actor.name}; changeover ${sessionId} closed`,
-            });
+          // Chained audit write lives outside the transaction on purpose — chain rows
+          // cannot be written inside a foreign transaction (see auditDomainEvent).
+          await auditDomainEvent({
+            entityType: "session",
+            entityId: sessionId,
+            action: "splicing_qa_complete",
+            changedBy: actor.id,
+            newValue: JSON.stringify({ sessionId, qaVerifiedBy: actor.id }),
+            description: `Splicing QA verified by ${actor.name}; changeover ${sessionId} closed`,
           });
 
           await notifySessionOperators(sessionId, {
@@ -2523,15 +2530,17 @@ router.post(
               ...qaNamePatch(actor),
             })
             .where(eq(sessionsTable.id, numericId));
+        });
 
-          await tx.insert(auditLogsTable).values({
-            entityType: "session",
-            entityId: sessionId,
-            action: "qa_review_complete",
-            changedBy: actor.id,
-            newValue: JSON.stringify({ sessionId, qaVerifiedBy: actor.id }),
-            description: `QA review completed by ${actor.name} on legacy session ${sessionId}`,
-          });
+        // Chained audit write lives outside the transaction on purpose — chain rows
+        // cannot be written inside a foreign transaction (see auditDomainEvent).
+        await auditDomainEvent({
+          entityType: "session",
+          entityId: sessionId,
+          action: "qa_review_complete",
+          changedBy: actor.id,
+          newValue: JSON.stringify({ sessionId, qaVerifiedBy: actor.id }),
+          description: `QA review completed by ${actor.name} on legacy session ${sessionId}`,
         });
 
         res.json({
@@ -2584,21 +2593,23 @@ router.post(
             qaLockExpiresAt: null,
           })
           .where(eq(changeoverSessionsTable.id, sessionId));
+      });
 
-        await tx.insert(auditLogsTable).values({
-          entityType: "session",
-          entityId: sessionId,
-          action: "qa_review_complete",
-          changedBy: actor.id,
-          newValue: JSON.stringify({
-            sessionId,
-            qaVerifiedBy: actor.id,
-            discrepancyFound: session.qaDiscrepancyFound,
-          }),
-          description: `QA review completed by ${actor.name} on session ${sessionId}${
-            session.qaDiscrepancyFound ? " (discrepancies found)" : ""
-          }`,
-        });
+      // Chained audit write lives outside the transaction on purpose — chain rows
+      // cannot be written inside a foreign transaction (see auditDomainEvent).
+      await auditDomainEvent({
+        entityType: "session",
+        entityId: sessionId,
+        action: "qa_review_complete",
+        changedBy: actor.id,
+        newValue: JSON.stringify({
+          sessionId,
+          qaVerifiedBy: actor.id,
+          discrepancyFound: session.qaDiscrepancyFound,
+        }),
+        description: `QA review completed by ${actor.name} on session ${sessionId}${
+          session.qaDiscrepancyFound ? " (discrepancies found)" : ""
+        }`,
       });
 
       res.json({
@@ -2666,24 +2677,25 @@ router.post(
             })
             .where(and(eq(sessionsTable.id, numericId), eq(sessionsTable.status, session.status)))
             .returning({ id: sessionsTable.id });
-          if (moved.length === 0) return false;
-
-          await tx.insert(auditLogsTable).values({
-            entityType: "session",
-            entityId: sessionId,
-            action: "session_marked_incomplete",
-            changedBy: actor.id,
-            actorRole: actor.role,
-            newValue: JSON.stringify({ sessionId, markedBy: actor.id, previousStatus: session.status }),
-            description: `Session ${sessionId} marked as incomplete by ${actor.name}`,
-          });
-          return true;
+          return moved.length > 0;
         });
 
         if (!changed) {
           res.status(409).json({ error: "Session moved on before it could be marked incomplete" });
           return;
         }
+
+        // Chained audit write lives outside the transaction on purpose — chain rows
+        // cannot be written inside a foreign transaction (see auditDomainEvent).
+        await auditDomainEvent({
+          entityType: "session",
+          entityId: sessionId,
+          action: "session_marked_incomplete",
+          changedBy: actor.id,
+          actorRole: actor.role,
+          newValue: JSON.stringify({ sessionId, markedBy: actor.id, previousStatus: session.status }),
+          description: `Session ${sessionId} marked as incomplete by ${actor.name}`,
+        });
 
         // A terminal transition files the report, same as the human close paths.
         queueSessionReportArchive(numericId);
@@ -2721,24 +2733,25 @@ router.post(
             ),
           )
           .returning({ id: changeoverSessionsTable.id });
-        if (moved.length === 0) return false;
-
-        await tx.insert(auditLogsTable).values({
-          entityType: "session",
-          entityId: sessionId,
-          action: "session_marked_incomplete",
-          changedBy: actor.id,
-          actorRole: actor.role,
-          newValue: JSON.stringify({ sessionId, markedBy: actor.id, previousStatus: session.status }),
-          description: `Session ${sessionId} marked as incomplete by ${actor.name}`,
-        });
-        return true;
+        return moved.length > 0;
       });
 
       if (!changed) {
         res.status(409).json({ error: "Session moved on before it could be marked incomplete" });
         return;
       }
+
+      // Chained audit write lives outside the transaction on purpose — chain rows
+      // cannot be written inside a foreign transaction (see auditDomainEvent).
+      await auditDomainEvent({
+        entityType: "session",
+        entityId: sessionId,
+        action: "session_marked_incomplete",
+        changedBy: actor.id,
+        actorRole: actor.role,
+        newValue: JSON.stringify({ sessionId, markedBy: actor.id, previousStatus: session.status }),
+        description: `Session ${sessionId} marked as incomplete by ${actor.name}`,
+      });
 
       res.json({ success: true, status: "incomplete" });
     } catch (err) {
@@ -2902,7 +2915,7 @@ router.post(
         })
         .where(eq(spliceRecordsTable.id, spliceId));
 
-      await db.insert(auditLogsTable).values({
+      await auditDomainEvent({
         entityType: "feeder_splice",
         entityId: `splice_${spliceId}`,
         action: "splice_approved",
@@ -2964,7 +2977,7 @@ router.post(
         })
         .where(eq(spliceRecordsTable.id, spliceId));
 
-      await db.insert(auditLogsTable).values({
+      await auditDomainEvent({
         entityType: "feeder_splice",
         entityId: `splice_${spliceId}`,
         action: "splice_rejected",
@@ -3186,20 +3199,22 @@ router.post(
           .update(sessionsTable)
           .set({ operatorName: actor.name })
           .where(eq(sessionsTable.id, sessionId));
+      });
 
-        await tx.insert(auditLogsTable).values({
-          entityType: "session",
-          entityId: String(sessionId),
-          action: "handover_accepted",
-          changedBy: actor.id,
-          newValue: JSON.stringify({
-            sessionId,
-            byOperator: actor.id,
-            fromOperatorId: pending.fromOperatorId,
-            acceptedAt: now.toISOString(),
-          }),
-          description: `Handover accepted by ${actor.name} on changeover #${sessionId}`,
-        });
+      // Chained audit write lives outside the transaction on purpose — chain rows
+      // cannot be written inside a foreign transaction (see auditDomainEvent).
+      await auditDomainEvent({
+        entityType: "session",
+        entityId: String(sessionId),
+        action: "handover_accepted",
+        changedBy: actor.id,
+        newValue: JSON.stringify({
+          sessionId,
+          byOperator: actor.id,
+          fromOperatorId: pending.fromOperatorId,
+          acceptedAt: now.toISOString(),
+        }),
+        description: `Handover accepted by ${actor.name} on changeover #${sessionId}`,
       });
 
       // Tell the giver it actually changed hands — until now they had no signal at all,
@@ -3270,20 +3285,22 @@ router.post(
           .update(changeoverOperatorsTable)
           .set({ status: "rejected" })
           .where(eq(changeoverOperatorsTable.id, pending.id));
+      });
 
-        await tx.insert(auditLogsTable).values({
-          entityType: "session",
-          entityId: String(sessionId),
-          action: "handover_rejected",
-          changedBy: actor.id,
-          newValue: JSON.stringify({
-            sessionId,
-            byOperator: actor.id,
-            fromOperatorId: pending.fromOperatorId,
-            rejectedAt: now.toISOString(),
-          }),
-          description: `Handover rejected by ${actor.name} on changeover #${sessionId}`,
-        });
+      // Chained audit write lives outside the transaction on purpose — chain rows
+      // cannot be written inside a foreign transaction (see auditDomainEvent).
+      await auditDomainEvent({
+        entityType: "session",
+        entityId: String(sessionId),
+        action: "handover_rejected",
+        changedBy: actor.id,
+        newValue: JSON.stringify({
+          sessionId,
+          byOperator: actor.id,
+          fromOperatorId: pending.fromOperatorId,
+          rejectedAt: now.toISOString(),
+        }),
+        description: `Handover rejected by ${actor.name} on changeover #${sessionId}`,
       });
 
       // Mirror the accept path: the giver goes read-only the moment they hand over, so a

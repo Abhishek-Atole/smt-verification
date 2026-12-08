@@ -10063,3 +10063,78 @@ requirement (packaging ships from a tag); only this decision-log entry remains u
   across >300 ms gaps all left the page un-reloaded. Card render + PDF/Zebra buttons confirmed on
   the Print Labels page (Zebra print path exercised only down to signature — no Zebra printer on
   dev). 144/144 FE tests, typecheck green. Temp admin cleaned up.
+
+## [2026-11-12] Full-repo ponytail audit [REPORT ONLY — no code changed]
+- Ask: whole-repo quality audit (2 background explore subagents died on the usage limit; the
+  entire sweep was done directly with targeted reads + greps + dev-DB counts).
+- Verdict: load-bearing paths solid (fail-closed auth, scan tx idempotent retry, licence gate,
+  trash/backup safety, report serving). 11 findings: 2 MUST (31 direct insert(auditLogsTable)
+  sites bypass the HMAC chain — verifier skips NULL chain_hash rows; DELETE
+  /sessions/:id/scans hard-wipes scan evidence operator-allowed with no audit row), 3 SHOULD
+  (verifyAuditChain full-table read + no audit_logs retention; GET /api/sessions unbounded incl.
+  bomSnapshot; session-create check-then-insert race), 6 LEAN (~1,300-line dead /verification/*
+  write stack + ScanValidationPipeline — zero production callers, dev DB changeover_sessions=0
+  and feeder_scans=0; 15 stale .js git shadows ~800 lines; 6 always-pass scripts/ci stubs;
+  duplicate utils/logger; unused qrcode+@types/qrcode; store-inward.tsx + middlewards/).
+  Lean total ~2,100+ lines + 2 deps. NOT findings (checked, deliberate): handover re-notify
+  bound, auditLog swallow-on-fail, NODE_ENV-gated test routes, localStorage contents, app.ts
+  auth chain, backup prune, report-path traversal, scan race retry.
+- Next: user picks which findings to fix. Client-site parked items unchanged (diag scripts,
+  login_events inserts, SEED_* rotation, NAS mount).
+
+## [2026-12-08] Admin "Security Settings: No settings row found" on the client server — GET self-heal
+- **Symptom.** Access Control → Security Settings showed `No settings row found.` on the server
+  (client PC, `ucalelectronics98@192.168.10.114`); dev DB had the row.
+- **Root cause.** The only INSERT for the `security_settings` single row is in
+  `lib/db/drizzle/0018_module10_devices_security.sql`, and **no script runs that file**:
+  `setup.sh`/`deploy-client.sh` do `drizzle-kit push` (creates the table from the schema, no seed
+  row) + `migrations/ops/0003,0004` + the `lib/db/src` bootstrap loop (no security-settings
+  script), and `update-client-*.sh` applies `migrations/ops/000[3-9]|001[0-9]` + the same loop.
+  So a fresh server has the table and zero rows → `GET /admin/security-settings` returns
+  `{settings:null}`. Dead end by design: the UI renders the Save button only when `settings` is
+  truthy, so the PATCH upsert (which *does* guard against the missing row) could never be reached
+  from the page.
+- **Fix.** `GET /admin/security-settings` now seeds the row when absent
+  (`insert … values({id:true}).onConflictDoNothing()` + re-select), mirroring the guard PATCH
+  already had; comment in `admin.ts` records why. Server-side one-liner for the live box
+  (`INSERT INTO security_settings (id) VALUES (true) ON CONFLICT (id) DO NOTHING;`) — the box was
+  unreachable (SSH timeout) from the dev machine at the time, so the code fix lands with the next
+  update run instead.
+- **Verified.** New `admin-security-settings-seed.test.ts` (existing row → no insert; empty table →
+  insert + re-select), full api-server suite 533 passed / 21 files skipped, `pnpm run typecheck`
+  green. Skipped: an ops migration for the seed — update scripts would apply it but setup.sh and
+  deploy-client.sh only run ops 0003/0004, so the runtime self-heal covers every path anyway.
+
+## [2026-12-08] Download BOM — full-fidelity csv/xlsx export that round-trips through import
+- **Ask.** Download a BOM as configured in the system ("the updated ones") — the existing
+  `POST /api/reports/export` `reportType=bom` only flattens 7 UI columns and is a *report*, not
+  the configured data.
+- **New endpoint.** `GET /api/bom/:bomId/export?format=csv|xlsx` (`routes/bom.ts`), roles
+  operator+ (same as `GET /bom/:bomId`, incl. the operator/locked-revision guard), no step-up —
+  a read. Live items only (`isDeleted=false`, `deletedAt IS NULL`), ordered by the shared
+  `BOM_ITEM_ORDER` constant extracted from `GET /bom/:bomId` so screen and download cannot drift.
+- **Round-trip contract.** Headers are the FIRST alias of each `HEADER_ALIASES` key — exactly
+  what `sheetRowsToItems` reads — so the file re-imports via import/re-import without column
+  loss. Columns the sheet parser cannot read (itemName, dnpParts, supplierN/partNoN, action) are
+  deliberately NOT exported: a non-round-tripping column would silently drop on re-import.
+  Legacy fields backfill the new ones (`ucalIntPn`, single `mpn`, `package`, `reference`,
+  numeric `quantity` → "25.00" emits "25"), so pre-split rows download complete. CSV uses
+  minimal RFC-4180 quoting (inverse of `parseCsvRows`); xlsx writes every cell as text (a
+  numeric cell is how Excel eats leading zeros). Filename:
+  `BOM_<sanitized-name>_rev<N>_<date>.<ext>`; audited as `BOM_EXPORTED` (added to the
+  `AuditEvent` union — a read, but the only record the data left the box).
+- **UI.** BomCard dropdown ("Download XLSX/CSV", next to Re-import) and the BOM detail action
+  row — plain same-origin `window.location.href` navigation, so the `smt_token` cookie rides
+  along; no fetch plumbing. Vite HMR served them; no renderer rebuild.
+- **Verified.** New `bom-export.test.ts` (5 tests): CSV **and** XLSX responses fed back through
+  `parseCsvRows`/`parseBomWorkbook` → `sheetRowsToItems` reproduce both fixture rows exactly
+  (commas/quotes/newlines, all 8 make/MPN pairs, a legacy-columns-only row), plus 400/404/401;
+  full api-server suite 64 files / 538 passed; typecheck green; frontend 19/144 green. Live on
+  the dev box after `build:server` + service restart: no-format → 400, csv → 200 with pinned
+  headers, xlsx → 200 `PK` zip.
+- **Test note.** superagent decodes an unknown mime with the utf8 TEXT parser, which corrupts
+  the zip; the test attaches a raw-bytes custom parser (`.buffer(true).parse(binaryParser)`).
+  `systemctl restart smtverify-api` times out because the node process exits slowly on SIGTERM —
+  a plain `kill <MainPID>` works (unit is `Restart=always`, NRestarts=1868).
+- **Skipped (named).** Bulk "download all BOMs", PDF (the reports BOM export covers it), UI
+  render tests for the two link groups, exporting trashed items.

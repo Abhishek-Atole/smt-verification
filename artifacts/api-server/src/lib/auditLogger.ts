@@ -10,6 +10,9 @@ type AuditEvent =
   | "SPLICE_RECORDED"
   | "UNAUTHORIZED_ACCESS"
   | "BOM_IMPORTED"
+  // A full-fidelity download of the configured BOM (csv/xlsx) — a read, but the
+  // only record that someone took the data off the box.
+  | "BOM_EXPORTED"
   // A re-import DELETES the previous line items outright, so it gets its own event rather than
   // hiding inside BOM_IMPORTED: this entry is the only surviving record of what was replaced.
   | "BOM_REIMPORTED"
@@ -89,7 +92,7 @@ type AuditEvent =
   | "SESSION_AUTO_SUBMITTED_STALE";
 
 import crypto from "node:crypto";
-import { desc, isNotNull } from "drizzle-orm";
+import { desc, gt, isNotNull } from "drizzle-orm";
 import { db } from "@workspace/db";
 import { auditLogsTable } from "@workspace/db/schema";
 import { logger } from "./logger";
@@ -198,6 +201,65 @@ export async function auditLog(entry: Omit<AuditLog, "timestamp">) {
   logger.info({ audit: true, ...log }, "Audit event recorded");
 }
 
+export interface DomainAuditRow {
+  entityType: string;
+  entityId: string | number;
+  action: string;
+  oldValue?: string | null;
+  newValue?: string | null;
+  changedBy?: string | null;
+  actorRole?: string | null;
+  description?: string | null;
+}
+
+export type AuditDomainEventResult = typeof auditLogsTable.$inferSelect | null;
+
+/**
+ * Chain-extend a DOMAIN-shaped audit row — the entityType/action/old|newValue
+ * shape the routes write directly — as opposed to auditLog()'s flattened
+ * security_event shape. Concurrency and failure rules are auditLog()'s: writes
+ * serialize through chainPromise (a failed write leaves the chain head on the
+ * last row that actually landed), and a failed write never breaks the request
+ * path.
+ *
+ * Must NOT be called inside a db.transaction: the chain head is module state
+ * shared across connections, so a chain write inside a foreign transaction can
+ * race concurrent writers and fork the chain. Call it AFTER the transaction
+ * has committed. Unlike an in-transaction audit row, this write is not rolled
+ * back if a later step of the request fails — the domain write is already
+ * committed at that point, which is what the row describes.
+ */
+export async function auditDomainEvent(row: DomainAuditRow): Promise<AuditDomainEventResult> {
+  const previous = chainPromise;
+  let captured: AuditDomainEventResult = null;
+  chainPromise = (async () => {
+    const prev = await previous.catch(() => GENESIS_PREV);
+    const full = {
+      entityType: row.entityType,
+      entityId: String(row.entityId),
+      action: row.action,
+      oldValue: row.oldValue ?? null,
+      newValue: row.newValue ?? null,
+      changedBy: row.changedBy ?? null,
+      actorRole: row.actorRole ?? null,
+      description: row.description ?? null,
+      createdAt: TimestampService.createAuditTimestamp(),
+    };
+    try {
+      const chainHash = computeChainHash(prev, canonicalize(full));
+      const [inserted] = await db.insert(auditLogsTable).values({ ...full, chainHash }).returning();
+      captured = inserted ?? null;
+      return chainHash;
+    } catch (error) {
+      logger.warn({ err: error }, "Failed to persist audit event");
+      return prev;
+    }
+  })();
+  await chainPromise;
+  logger.info({ audit: true, ...row }, "Audit event recorded");
+  return captured;
+}
+
 export interface AuditChainMismatch {
   id: number;
   action: string;
@@ -207,6 +269,8 @@ export interface AuditChainMismatch {
 export interface AuditChainCheckResult {
   total: number;
   chained: number;
+  /** Rows with no chain_hash — pre-chain legacy rows and failed chained writes. */
+  unchained: number;
   okCount: number;
   brokenAt: { id: number; createdAt: string } | null;
   mismatches: AuditChainMismatch[];
@@ -221,51 +285,70 @@ export interface AuditChainCheckResult {
  * anomalies — every row is attributed independently, and rows written after
  * an old-anomaly row still verify whenever they chain from the hashes as
  * stored, exactly the way their writer did. Rows with NULL chain_hash
- * (pre-Phase-1 backfill gap) are skipped without advancing the walker.
+ * (pre-chain legacy rows, and rows whose chained write failed) are skipped
+ * without advancing the walker and counted in `unchained`.
+ *
+ * Rows are walked in id-cursor pages instead of one full-table SELECT: the
+ * table only ever grows (no retention path exists), and loading years of
+ * rows at once would make this check the heaviest query on the box.
  */
 export async function verifyAuditChain(): Promise<AuditChainCheckResult> {
-  const rows = await db.select({
-    id: auditLogsTable.id,
-    entityType: auditLogsTable.entityType,
-    entityId: auditLogsTable.entityId,
-    action: auditLogsTable.action,
-    oldValue: auditLogsTable.oldValue,
-    newValue: auditLogsTable.newValue,
-    changedBy: auditLogsTable.changedBy,
-    description: auditLogsTable.description,
-    chainHash: auditLogsTable.chainHash,
-    createdAt: auditLogsTable.createdAt,
-  })
-    .from(auditLogsTable)
-    .orderBy(auditLogsTable.id);
-
+  const PAGE = 5000;
   let prevStored = GENESIS_PREV;
   const mismatches: AuditChainMismatch[] = [];
   let brokenAt: AuditChainCheckResult["brokenAt"] = null;
+  let total = 0;
   let chained = 0;
-  for (const row of rows) {
-    if (row.chainHash == null) {
-      continue; // unchained legacy row — skip but don't advance the walker
-    }
-    chained++;
-    const expected = computeChainHash(prevStored, canonicalize({
-      entityType: row.entityType,
-      entityId: row.entityId,
-      action: row.action,
-      oldValue: row.oldValue,
-      newValue: row.newValue,
-      changedBy: row.changedBy,
-      description: row.description,
-      createdAt: row.createdAt,
-    }));
-    if (expected !== row.chainHash) {
-      const at = (row.createdAt as Date).toISOString();
-      mismatches.push({ id: row.id, action: row.action, createdAt: at });
-      if (brokenAt === null) {
-        brokenAt = { id: row.id, createdAt: at };
+  let cursor = 0;
+  for (;;) {
+    const page = await db.select({
+      id: auditLogsTable.id,
+      entityType: auditLogsTable.entityType,
+      entityId: auditLogsTable.entityId,
+      action: auditLogsTable.action,
+      oldValue: auditLogsTable.oldValue,
+      newValue: auditLogsTable.newValue,
+      changedBy: auditLogsTable.changedBy,
+      description: auditLogsTable.description,
+      chainHash: auditLogsTable.chainHash,
+      createdAt: auditLogsTable.createdAt,
+    })
+      .from(auditLogsTable)
+      .where(gt(auditLogsTable.id, cursor))
+      .orderBy(auditLogsTable.id)
+      .limit(PAGE);
+    if (page.length === 0) break;
+    // Defensive id filter as well as the where-cursor: a mocked/odd driver
+    // that ignores the cursor must neither loop forever nor double-count.
+    const fresh = page.filter((row) => row.id > cursor);
+    for (const row of fresh) {
+      total++;
+      if (row.chainHash == null) {
+        continue; // unchained row — skip but don't advance the walker
       }
+      chained++;
+      const expected = computeChainHash(prevStored, canonicalize({
+        entityType: row.entityType,
+        entityId: row.entityId,
+        action: row.action,
+        oldValue: row.oldValue,
+        newValue: row.newValue,
+        changedBy: row.changedBy,
+        description: row.description,
+        createdAt: row.createdAt,
+      }));
+      if (expected !== row.chainHash) {
+        const at = (row.createdAt as Date).toISOString();
+        mismatches.push({ id: row.id, action: row.action, createdAt: at });
+        if (brokenAt === null) {
+          brokenAt = { id: row.id, createdAt: at };
+        }
+      }
+      prevStored = row.chainHash;
     }
-    prevStored = row.chainHash;
+    const last = page[page.length - 1].id;
+    if (page.length < PAGE || last <= cursor) break;
+    cursor = last;
   }
-  return { total: rows.length, chained, okCount: chained - mismatches.length, brokenAt, mismatches };
+  return { total, chained, unchained: total - chained, okCount: chained - mismatches.length, brokenAt, mismatches };
 }

@@ -48,7 +48,7 @@ vi.mock("@workspace/db", () => ({
   },
 }));
 
-vi.mock("../lib/auditLogger", () => ({ auditLog: mocks.auditLog }));
+vi.mock("../lib/auditLogger", () => ({ auditDomainEvent: vi.fn().mockResolvedValue(null), auditLog: mocks.auditLog }));
 
 // These tests exercise the auth routes, not the device guard. The guard runs
 // first on every /api request, and some tests use a non-loopback X-Forwarded-For

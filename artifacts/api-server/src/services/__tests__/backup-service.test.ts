@@ -37,7 +37,7 @@ vi.mock("@workspace/db/schema", () => ({ backupRunsTable: { status: {}, filePath
 vi.mock("../../lib/logger", () => ({
   logger: { warn: mocks.warn, error: mocks.error, info: mocks.info, debug: vi.fn() },
 }));
-vi.mock("../../lib/auditLogger", () => ({ auditLog: mocks.auditLog }));
+vi.mock("../../lib/auditLogger", () => ({ auditLog: mocks.auditLog, auditDomainEvent: vi.fn().mockResolvedValue(null) }));
 
 const { pruneOldBackups, verifyBackupStorage } = await import("../backup-service");
 

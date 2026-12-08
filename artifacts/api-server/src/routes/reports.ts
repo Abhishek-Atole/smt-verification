@@ -1,7 +1,8 @@
 import { Router, type IRouter } from "express";
 import { db } from "@workspace/db";
-import { reportsTable, reportExportsTable, auditLogsTable, bomItemsTable } from "@workspace/db/schema";
+import { reportsTable, reportExportsTable, bomItemsTable } from "@workspace/db/schema";
 import { eq, desc, and, not, sql } from "drizzle-orm";
+import { auditDomainEvent } from "../lib/auditLogger";
 import { ReportService } from "../services/report-service";
 import { ReportFilters } from "../services/filter-service";
 import { ExportService } from "../services/export-service";
@@ -674,7 +675,7 @@ router.post("/reports/export/:reportType", requireRole("qa", "supervisor", "admi
     // Module 9.2: consolidated audit trail entry for the report export.
     const actor = req.actor;
     if (actor?.id) {
-      await db.insert(auditLogsTable).values({
+      await auditDomainEvent({
         entityType: "report",
         entityId: reportRecord?.id ? String(reportRecord.id) : String(reportType),
         action: "report_exported",

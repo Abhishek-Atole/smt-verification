@@ -1,24 +1,28 @@
 import { db } from "@workspace/db";
 import { auditLogsTable, InsertAuditLog } from "@workspace/db/schema";
 import { eq, and, gte, lte } from "drizzle-orm";
-import { TimestampService } from "./timestamp-service";
+import { auditDomainEvent } from "../lib/auditLogger";
 
 export class AuditService {
   /**
-   * Record an audit log entry
+   * Record an audit log entry. Delegates to the chained writer so every audit
+   * row — including ones written by this generic endpoint — joins the HMAC
+   * chain. Throws when the write fails: the caller (routes/audit.ts) surfaces
+   * that as a 500 rather than acknowledging an audit row that never landed.
    */
   static async recordAuditLog(data: InsertAuditLog) {
-    // Ensure we use server timestamp for audit logs
-    const auditData = {
-      ...data,
-      createdAt: data.createdAt || TimestampService.createAuditTimestamp(),
-    };
-
-    const result = await db
-      .insert(auditLogsTable)
-      .values(auditData)
-      .returning();
-    return result[0];
+    const row = await auditDomainEvent({
+      entityType: data.entityType,
+      entityId: data.entityId,
+      action: data.action,
+      oldValue: data.oldValue ?? null,
+      newValue: data.newValue ?? null,
+      changedBy: data.changedBy ?? null,
+      actorRole: data.actorRole ?? null,
+      description: data.description ?? null,
+    });
+    if (!row) throw new Error("audit write failed");
+    return row;
   }
 
   /**

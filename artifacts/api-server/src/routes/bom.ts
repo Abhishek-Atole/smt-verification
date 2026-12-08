@@ -43,6 +43,22 @@ function invalidateBomCache(): void {
   invalidatePrefix(bomCache, "bom:");
 }
 
+// Fetch ALL fields from bomItemsTable (complete data synchronization).
+// Order by the BOM's sequence number (sr_no) NUMERICALLY, so AUTO_LEGACY's
+// "serial feeders" auto-advance in the true BOM order (sr_no "00" first).
+// A plain text sort would be wrong ("1" < "10" < "2").
+// Blank/non-numeric sr_no (a BOM that was never sequenced) falls back to a
+// numeric-aware sort of feeder_number — F2 before F10, not insertion order —
+// so AUTO_LEGACY still advances in a meaningful series. Keep this in lockstep
+// with the client's compareBomOrder (feeder-scanner/src/utils/bomOrder.ts).
+// Shared by GET /bom/:bomId and GET /bom/:bomId/export — a download must list
+// rows exactly as the screen does, so the two must not drift apart.
+const BOM_ITEM_ORDER = sql`CASE WHEN ${bomItemsTable.srNo} ~ '^[0-9]+$' THEN 0 ELSE 1 END ASC,
+    CASE WHEN ${bomItemsTable.srNo} ~ '^[0-9]+$' THEN ${bomItemsTable.srNo}::integer END ASC,
+    COALESCE(NULLIF(regexp_replace(${bomItemsTable.feederNumber}, '[^0-9]', '', 'g'), '')::bigint, 9223372036854775807) ASC,
+    ${bomItemsTable.feederNumber} ASC,
+    ${bomItemsTable.id} ASC`;
+
 // Revision lifecycle guard: content edits are only allowed on an 'active' BOM.
 // A locked/held revision must be released before its fields or items can change.
 // Sends the error response itself and returns false when the caller should stop.
@@ -923,14 +939,7 @@ router.get("/bom/:bomId", requireRole("operator", "qa", "supervisor", "admin"), 
       res.status(403).json({ error: "This BOM revision is locked or on hold." });
       return;
     }
-    // Fetch ALL fields from bomItemsTable (complete data synchronization).
-    // Order by the BOM's sequence number (sr_no) NUMERICALLY, so AUTO_LEGACY's
-    // "serial feeders" auto-advance in the true BOM order (sr_no "00" first).
-    // A plain text sort would be wrong ("1" < "10" < "2").
-    // Blank/non-numeric sr_no (a BOM that was never sequenced) falls back to a
-    // numeric-aware sort of feeder_number — F2 before F10, not insertion order —
-    // so AUTO_LEGACY still advances in a meaningful series. Keep this in lockstep
-    // with the client's compareBomOrder (feeder-scanner/src/utils/bomOrder.ts).
+    // Fetch ALL fields from bomItemsTable — see BOM_ITEM_ORDER for the sort rule.
     const items = await db
       .select()
       .from(bomItemsTable)
@@ -941,13 +950,7 @@ router.get("/bom/:bomId", requireRole("operator", "qa", "supervisor", "admin"), 
           sql`COALESCE(${bomItemsTable.isDeleted}, FALSE) = FALSE`,
         ),
       )
-      .orderBy(
-        sql`CASE WHEN ${bomItemsTable.srNo} ~ '^[0-9]+$' THEN 0 ELSE 1 END ASC,
-            CASE WHEN ${bomItemsTable.srNo} ~ '^[0-9]+$' THEN ${bomItemsTable.srNo}::integer END ASC,
-            COALESCE(NULLIF(regexp_replace(${bomItemsTable.feederNumber}, '[^0-9]', '', 'g'), '')::bigint, 9223372036854775807) ASC,
-            ${bomItemsTable.feederNumber} ASC,
-            ${bomItemsTable.id} ASC`,
-      );
+      .orderBy(BOM_ITEM_ORDER);
     const payload = { ...bom, items };
     setCached("bom", cacheKey, payload);
     res.json(payload);
@@ -956,6 +959,137 @@ router.get("/bom/:bomId", requireRole("operator", "qa", "supervisor", "admin"), 
     res.status(500).json({ error: "Failed to get BOM" });
   }
 });
+
+// ─── Download BOM — full-fidelity export (csv / xlsx) ─────────────────────
+//
+// WHY THE HEADERS ARE PINNED. Every header below is the FIRST alias of a
+// `HEADER_ALIASES` key — exactly the set `sheetRowsToItems` reads — so a
+// downloaded file goes back through POST /bom/:bomId/import (or re-import)
+// without losing a column. Fields the sheet parser cannot read today
+// (itemName, dnpParts, supplierN/partNoN, action) are deliberately NOT
+// exported: a column that cannot round-trip would silently drop on re-import.
+//
+// LEGACY BACKFILL. Rows written before the field split (ucalIntPn vs
+// internal_part_number, the single `mpn`, `package`, `reference`) still hold
+// their data in the old columns; reading the new one first with the old as
+// fallback downloads those rows complete instead of blank.
+type ExportItem = Record<string, any>;
+
+function exportText(value: unknown): string {
+  return value == null ? "" : String(value);
+}
+
+const EXPORT_COLUMNS: Array<{ header: string; value: (item: ExportItem) => string }> = [
+  { header: "Sr No", value: (i) => exportText(i.srNo) },
+  { header: "Feeder Number", value: (i) => exportText(i.feederNumber) },
+  { header: "Internal Part Number", value: (i) => exportText(i.internalPartNumber || i.ucalIntPn) },
+  {
+    header: "Required Qty",
+    // numeric(12,2) arrives as "25.00" — emit "25", the shape import parses back.
+    value: (i) =>
+      exportText(i.requiredQty) ||
+      (i.quantity != null && Number.isFinite(Number(i.quantity)) ? String(Number(i.quantity)) : ""),
+  },
+  { header: "Reference Location", value: (i) => exportText(i.referenceLocation || i.reference) },
+  { header: "Description", value: (i) => exportText(i.description) },
+  { header: "Package/Description", value: (i) => exportText(i.packageDescription || i.package) },
+  { header: "Values", value: (i) => exportText(i.values) },
+  ...([1, 2, 3, 4, 5, 6, 7, 8].flatMap(
+    (n): Array<{ header: string; value: (item: ExportItem) => string }> => [
+      { header: `Make ${n}`, value: (i) => exportText(i[`make${n}`]) },
+      // mpn1 falls back to the legacy single `mpn` column; mpn2+ have no legacy twin.
+      { header: `MPN ${n}`, value: (i) => exportText(i[`mpn${n}`] || (n === 1 ? i.mpn : "")) },
+    ],
+  )),
+  { header: "Remarks", value: (i) => exportText(i.remarks) },
+];
+
+/** Minimal RFC-4180 quoting — parseCsvRows is the exact inverse. */
+function csvCell(value: string): string {
+  return /[",\r\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
+}
+
+router.get(
+  "/bom/:bomId/export",
+  requireRole("operator", "qa", "supervisor", "admin"),
+  async (req: AuthRequest, res: Response) => {
+    try {
+      const bomId = Number(req.params.bomId);
+      const format =
+        typeof req.query.format === "string" && (req.query.format === "csv" || req.query.format === "xlsx")
+          ? req.query.format
+          : null;
+      if (!format) {
+        res.status(400).json({ error: "format must be csv or xlsx" });
+        return;
+      }
+
+      const role = req.actor?.role ?? "anon";
+      const [bom] = await db.select().from(bomsTable).where(eq(bomsTable.id, bomId));
+      if (!bom) {
+        res.status(404).json({ error: "BOM not found" });
+        return;
+      }
+      // Same operator guard as GET /bom/:bomId — a locked/held revision is not open to operators.
+      if (role === "operator" && (bom.status ?? "active") !== "active") {
+        res.status(403).json({ error: "This BOM revision is locked or on hold." });
+        return;
+      }
+
+      const items = await db
+        .select()
+        .from(bomItemsTable)
+        .where(
+          and(
+            eq(bomItemsTable.bomId, bomId),
+            isNull(bomItemsTable.deletedAt),
+            sql`COALESCE(${bomItemsTable.isDeleted}, FALSE) = FALSE`,
+          ),
+        )
+        .orderBy(BOM_ITEM_ORDER);
+
+      const matrix: string[][] = [
+        EXPORT_COLUMNS.map((c) => c.header),
+        ...items.map((item) => EXPORT_COLUMNS.map((c) => c.value(item))),
+      ];
+
+      const safeName = (bom.name || `BOM-${bomId}`).replace(/[^\w.-]+/g, "_").slice(0, 60);
+      const filename = `BOM_${safeName}_rev${bom.revisionNumber ?? 1}_${new Date()
+        .toISOString()
+        .slice(0, 10)}.${format}`;
+
+      let body: Buffer;
+      let contentType: string;
+      if (format === "csv") {
+        body = Buffer.from(`${matrix.map((row) => row.map(csvCell).join(",")).join("\r\n")}\r\n`, "utf-8");
+        contentType = "text/csv; charset=utf-8";
+      } else {
+        const workbook = new ExcelJS.Workbook();
+        const sheet = workbook.addWorksheet("BOM");
+        // Every cell as text: a numeric cell is exactly how Excel eats the leading
+        // zeros off Sr No and part numbers. Import parses text back fine.
+        for (const row of matrix) sheet.addRow(row.map((v) => (v === "" ? null : v)));
+        body = Buffer.from(await workbook.xlsx.writeBuffer());
+        contentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+      }
+
+      await auditLog({
+        event: "BOM_EXPORTED",
+        operatorId: req.actor?.id,
+        detail: `BOM #${bomId} (${bom.name}): ${items.length} item(s) as ${format.toUpperCase()}`,
+        ip: req.ip,
+      });
+
+      res.setHeader("Content-Type", contentType);
+      res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+      res.setHeader("Cache-Control", "no-store");
+      res.send(body);
+    } catch (err) {
+      req.log.error(err);
+      res.status(500).json({ error: "Failed to export BOM" });
+    }
+  },
+);
 
 router.patch("/bom/:bomId", requireRole("qa", "supervisor", "admin"), requireStepUp, async (req: AuthRequest, res) => {
   try {

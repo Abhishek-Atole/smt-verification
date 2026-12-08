@@ -9,7 +9,7 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrig
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
   Loader2, Trash2, Upload, ChevronLeft, Plus, Eye, Edit2,
-  RotateCcw, Check, X, AlertTriangle, Copy, History, BadgeCheck, GitBranch, Search
+  RotateCcw, Check, X, AlertTriangle, Copy, History, BadgeCheck, GitBranch, Search, Download
 } from "lucide-react";
 import Papa from "papaparse";
 import { format } from "date-fns";
@@ -1233,6 +1233,26 @@ const res = await fetch(`${API_BASE}/api/bom-items/${itemId}/permanent`, {
               </Button>
             </>
           )}
+          {/* Full-fidelity download of the configured BOM — same columns the import
+              wizard reads, so the file round-trips through Re-import. */}
+          <Button
+            className={`${btnSecondary} px-4 py-2 rounded-lg`}
+            onClick={() => {
+              window.location.href = `${API_BASE}/api/bom/${bomId}/export?format=xlsx`;
+            }}
+          >
+            <Download className="w-4 h-4 mr-2" />
+            Download XLSX
+          </Button>
+          <Button
+            className={`${btnSecondary} px-4 py-2 rounded-lg`}
+            onClick={() => {
+              window.location.href = `${API_BASE}/api/bom/${bomId}/export?format=csv`;
+            }}
+          >
+            <Download className="w-4 h-4 mr-2" />
+            Download CSV
+          </Button>
           <Button
             onClick={() => {
               setRevisionForm((prev) => ({

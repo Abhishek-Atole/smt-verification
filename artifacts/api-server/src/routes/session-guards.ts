@@ -32,8 +32,9 @@ import { and, asc, eq, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
  *
  * Statuses are matched positively (never "NOT IN terminal") so legacy rows with
  * a NULL/free-text status can never block. Reads use the shared `db`, matching
- * countUnverifiedSplices in verification.ts; reads-then-writes are not wrapped
- * in a transaction (single-operator UI makes the create/create race negligible).
+ * countUnverifiedSplices in verification.ts; POST /sessions re-checks the
+ * blocking gate inside a transaction-scoped advisory lock right before it
+ * inserts, so a double click cannot create two active sessions.
  */
 
 export const BLOCKING_STATUSES = [
@@ -60,8 +61,8 @@ export interface BlockingSession {
 // Sessions this actor may run: the changeover_operators rows where they are an
 // accepted member (creator or accepted handover co-owner) — the same join the
 // scoped session list / latest / detail reads use.
-function ownedSessionIds(actorId: string) {
-  return db
+function ownedSessionIds(actorId: string, exec: Pick<typeof db, "select"> = db) {
+  return exec
     .select({ sessionId: changeoverOperatorsTable.sessionId })
     .from(changeoverOperatorsTable)
     .where(
@@ -148,8 +149,11 @@ export async function hasOutgoingHandover(sessionId: number, actorId: string): P
   return (await outgoingHandover(sessionId, actorId)) !== null;
 }
 
-export async function findBlockingSession(actorId: string): Promise<BlockingSession | null> {
-  const [session] = await db
+export async function findBlockingSession(
+  actorId: string,
+  exec: Pick<typeof db, "select"> = db,
+): Promise<BlockingSession | null> {
+  const [session] = await exec
     .select({
       id: sessionsTable.id,
       status: sessionsTable.status,

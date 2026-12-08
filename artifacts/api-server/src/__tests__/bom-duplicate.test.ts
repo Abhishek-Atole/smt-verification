@@ -38,6 +38,7 @@ vi.mock("@workspace/db", () => ({
 
 vi.mock("../lib/auditLogger", () => ({
   auditLog: mocks.auditLog,
+  auditDomainEvent: vi.fn().mockResolvedValue(null),
   verifyAuditChain: mocks.verifyAuditChain,
 }));
 

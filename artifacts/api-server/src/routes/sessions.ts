@@ -6,7 +6,7 @@ import { eq, and, or, sql, desc, asc, isNull, isNotNull, count, inArray } from "
 import { z } from "zod";
 import { attachActor, requireRole, requireAuth, type AuthRequest } from "../middleware/auth";
 import { scanLimiter } from "../middleware/rateLimiters";
-import { auditLog } from "../lib/auditLogger";
+import { auditLog, auditDomainEvent } from "../lib/auditLogger";
 import { freezeBomSnapshot, liveBomItemsWhere } from "../lib/bomSnapshot";
 import { autoSubmitLabel } from "../lib/autoSubmitLabel";
 import { normalizeFeederNumber, sameFeederNumber, sqlFeederExpr } from "../lib/feederNumber";
@@ -15,7 +15,7 @@ import { getQaRequired } from "./verification-settings";
 import { pushNotification } from "../lib/notify";
 import { isUniqueViolation } from "../lib/dbErrors";
 import { formatSmtSessionId } from "../lib/session-id";
-import { findBlockingSession, findEarlierUnfinished, hasOutgoingHandover, outgoingHandover, TERMINAL_STATUSES } from "./session-guards";
+import { findBlockingSession, findEarlierUnfinished, hasOutgoingHandover, outgoingHandover, TERMINAL_STATUSES, type BlockingSession } from "./session-guards";
 import { countPendingDeviations } from "./deviations";
 import { getSplicingQaRequired } from "./verification-settings";
 import { TimestampService } from "../services/timestamp-service";
@@ -937,8 +937,53 @@ router.get("/sessions", requireRole("operator", "qa", "supervisor", "admin"), as
       )!;
     }
 
+    // The list endpoint serves dashboards, history tables and pickers. None of
+    // them read bomSnapshot (the frozen full-BOM JSON per row — reports fetch
+    // it through the detail/report paths), so the list selects explicit
+    // columns instead of `*`: payload used to grow by the whole snapshot for
+    // every completed changeover.
     const sessions = await db
-      .select()
+      .select({
+        id: sessionsTable.id,
+        bomId: sessionsTable.bomId,
+        companyName: sessionsTable.companyName,
+        customerName: sessionsTable.customerName,
+        panelName: sessionsTable.panelName,
+        pcbName: sessionsTable.pcbName,
+        supervisorName: sessionsTable.supervisorName,
+        operatorName: sessionsTable.operatorName,
+        qaName: sessionsTable.qaName,
+        engineerName: sessionsTable.engineerName,
+        shiftName: sessionsTable.shiftName,
+        shiftDate: sessionsTable.shiftDate,
+        logoUrl: sessionsTable.logoUrl,
+        productionCount: sessionsTable.productionCount,
+        verificationMode: sessionsTable.verificationMode,
+        status: sessionsTable.status,
+        autoSubmittedAt: sessionsTable.autoSubmittedAt,
+        autoSubmittedMissingCount: sessionsTable.autoSubmittedMissingCount,
+        startTime: sessionsTable.startTime,
+        endTime: sessionsTable.endTime,
+        splicingSubmittedAt: sessionsTable.splicingSubmittedAt,
+        machineName: sessionsTable.machineName,
+        lineName: sessionsTable.lineName,
+        lineId: sessionsTable.lineId,
+        machineId: sessionsTable.machineId,
+        programId: sessionsTable.programId,
+        splicingQaRequired: sessionsTable.splicingQaRequired,
+        splicingQaMode: sessionsTable.splicingQaMode,
+        loadingQaRequired: sessionsTable.loadingQaRequired,
+        loadingQaMode: sessionsTable.loadingQaMode,
+        bomVerificationSkipped: sessionsTable.bomVerificationSkipped,
+        bomSkipApproverRole: sessionsTable.bomSkipApproverRole,
+        bomSkipApproverName: sessionsTable.bomSkipApproverName,
+        bomSkipApprovalAt: sessionsTable.bomSkipApprovalAt,
+        bomSkipApprovalRemarks: sessionsTable.bomSkipApprovalRemarks,
+        totalProductionQuantity: sessionsTable.totalProductionQuantity,
+        currentCycleTime: sessionsTable.currentCycleTime,
+        totalOutputUnits: sessionsTable.totalOutputUnits,
+        createdAt: sessionsTable.createdAt,
+      })
       .from(sessionsTable)
       .where(where)
       .orderBy(sessionsTable.createdAt);
@@ -1025,6 +1070,24 @@ router.get("/sessions/latest", requireRole("operator", "qa", "supervisor", "admi
 // now agree on supervisor/operator (lib/access.ts). qa/admin could previously call
 // this without being able to open the page. Its only caller is NewSession.tsx via
 // useCreateSession (generated client, POST /api/sessions).
+// Shared 409 body for the single-active-changeover gate — used by the fast
+// pre-insert check and by the in-lock re-check below.
+function respondBlockingSession(res: Response, blockingSession: BlockingSession) {
+  res.status(409).json({
+    error: `You already have a changeover in progress (#${blockingSession.id}${
+      blockingSession.lineName ? ` on ${blockingSession.lineName}` : ""
+    }${
+      blockingSession.panelName ? ` — ${blockingSession.panelName}` : ""
+    }). Submit its splicing to QA before starting the next one.`,
+    blockingSession: {
+      id: blockingSession.id,
+      status: blockingSession.status,
+      lineName: blockingSession.lineName,
+      panelName: blockingSession.panelName,
+    },
+  });
+}
+
 router.post("/sessions", requireRole("supervisor", "operator"), async (req: AuthRequest, res) => {
   try {
     const {
@@ -1083,19 +1146,7 @@ router.post("/sessions", requireRole("supervisor", "operator"), async (req: Auth
     const creatingActor = req.actor;
     const blockingSession = creatingActor?.id ? await findBlockingSession(creatingActor.id) : null;
     if (blockingSession) {
-      res.status(409).json({
-        error: `You already have a changeover in progress (#${blockingSession.id}${
-          blockingSession.lineName ? ` on ${blockingSession.lineName}` : ""
-        }${
-          blockingSession.panelName ? ` — ${blockingSession.panelName}` : ""
-        }). Submit its splicing to QA before starting the next one.`,
-        blockingSession: {
-          id: blockingSession.id,
-          status: blockingSession.status,
-          lineName: blockingSession.lineName,
-          panelName: blockingSession.panelName,
-        },
-      });
+      respondBlockingSession(res, blockingSession);
       return;
     }
 
@@ -1210,44 +1261,66 @@ router.post("/sessions", requireRole("supervisor", "operator"), async (req: Auth
               ),
             );
 
-    const [session] = await db
-      .insert(sessionsTable)
-      .values({
-        bomId: finalBomId, companyName, customerName, panelName, supervisorName,
-        bomSnapshot,
-        // Free-scan sessions (no BOM) carry a manually-entered PCB name; BOM
-        // sessions leave it null and derive the name from the BOM.
-        pcbName: finalBomId === null && typeof pcbName === "string" && pcbName.trim() ? pcbName.trim() : null,
-        operatorName: storedOperatorName, qaName, engineerName: engineerName ?? null, shiftName, shiftDate, logoUrl,
-        productionCount: productionCount ?? 0,
-        machineName: machineName ?? null,
-        lineName: lineName ?? null,
-        // Resolved above; null when the value was free text or not in the roster.
-        lineId: lineRow?.id ?? null,
-        machineId: machineRow?.id ?? null,
-        programId: programRow?.id ?? null,
-        verificationMode: finalVerificationMode,
-        bomVerificationSkipped: skipped,
-        // Trial sessions are supervisor-authorized at creation; the creating
-        // supervisor is recorded as the authority (no separate approval step).
-        bomSkipApproverRole: skipped ? "supervisor" : null,
-        bomSkipApproverName: skipped ? (req.actor?.name ?? null) : null,
-        bomSkipApprovalAt: skipped ? timestamps.createdAt : null,
-        bomSkipApprovalRemarks: null,
-        status: "active",
-        startTime: timestamps.startTime,
-        createdAt: timestamps.createdAt,
-      })
-      .returning();
+    const createResult = await db.transaction(
+      async (tx): Promise<{ session: typeof sessionsTable.$inferSelect } | { conflict: BlockingSession }> => {
+        if (creatingActor?.id) {
+          // The early findBlockingSession above is check-then-insert, so two
+          // rapid creates could both pass it. Serialize per login with a
+          // transaction-scoped advisory lock and re-check inside the lock;
+          // the lock releases when this transaction commits.
+          await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${creatingActor.id})::bigint)`);
+          const conflict = await findBlockingSession(creatingActor.id, tx);
+          if (conflict) return { conflict };
+        }
 
-    // Module 2.2: record the creator as an owner so operator-level access
-    // filtering (and later handover co-ownership) can join on this table.
-    if (req.actor?.id) {
-      await db
-        .insert(changeoverOperatorsTable)
-        .values({ sessionId: session.id, operatorId: req.actor.id, role: "creator" })
-        .onConflictDoNothing();
+        const [created] = await tx
+          .insert(sessionsTable)
+          .values({
+            bomId: finalBomId, companyName, customerName, panelName, supervisorName,
+            bomSnapshot,
+            // Free-scan sessions (no BOM) carry a manually-entered PCB name; BOM
+            // sessions leave it null and derive the name from the BOM.
+            pcbName: finalBomId === null && typeof pcbName === "string" && pcbName.trim() ? pcbName.trim() : null,
+            operatorName: storedOperatorName, qaName, engineerName: engineerName ?? null, shiftName, shiftDate, logoUrl,
+            productionCount: productionCount ?? 0,
+            machineName: machineName ?? null,
+            lineName: lineName ?? null,
+            // Resolved above; null when the value was free text or not in the roster.
+            lineId: lineRow?.id ?? null,
+            machineId: machineRow?.id ?? null,
+            programId: programRow?.id ?? null,
+            verificationMode: finalVerificationMode,
+            bomVerificationSkipped: skipped,
+            // Trial sessions are supervisor-authorized at creation; the creating
+            // supervisor is recorded as the authority (no separate approval step).
+            bomSkipApproverRole: skipped ? "supervisor" : null,
+            bomSkipApproverName: skipped ? (req.actor?.name ?? null) : null,
+            bomSkipApprovalAt: skipped ? timestamps.createdAt : null,
+            bomSkipApprovalRemarks: null,
+            status: "active",
+            startTime: timestamps.startTime,
+            createdAt: timestamps.createdAt,
+          })
+          .returning();
+
+        // Module 2.2: record the creator as an owner so operator-level access
+        // filtering (and later handover co-ownership) can join on this table.
+        if (creatingActor?.id) {
+          await tx
+            .insert(changeoverOperatorsTable)
+            .values({ sessionId: created.id, operatorId: creatingActor.id, role: "creator" })
+            .onConflictDoNothing();
+        }
+
+        return { session: created };
+      },
+    );
+
+    if ("conflict" in createResult) {
+      respondBlockingSession(res, createResult.conflict);
+      return;
     }
+    const session = createResult.session;
 
     let bomName = "";
     if (finalBomId !== null) {
@@ -1259,7 +1332,7 @@ router.post("/sessions", requireRole("supervisor", "operator"), async (req: Auth
     // skipped, record a separate bom_skip_approved event carrying the approver.
     const actor = req.actor;
     if (actor?.id) {
-      await db.insert(auditLogsTable).values({
+      await auditDomainEvent({
         entityType: "session",
         entityId: String(session.id),
         action: "changeover_created",
@@ -1269,7 +1342,7 @@ router.post("/sessions", requireRole("supervisor", "operator"), async (req: Auth
         description: `Changeover #${session.id} created on line ${session.lineName ?? "?"} by ${actor.name}`,
       });
       if (skipped) {
-        await db.insert(auditLogsTable).values({
+        await auditDomainEvent({
           entityType: "session",
           entityId: String(session.id),
           action: "bom_skip_approved",
@@ -1463,7 +1536,7 @@ router.post("/sessions/:sessionId/handover", requireAuth, async (req: AuthReques
         .onConflictDoNothing();
     }
 
-    await db.insert(auditLogsTable).values({
+    await auditDomainEvent({
       entityType: "session",
       entityId: String(sessionId),
       action: "handover_added",
@@ -1993,7 +2066,7 @@ router.patch("/sessions/:sessionId", requireRole("operator", "qa", "supervisor",
     // Module 9.2: audit changeover closure when this update completes it.
     const actor = req.actor;
     if (actor?.id && status === "incomplete") {
-      await db.insert(auditLogsTable).values({
+      await auditDomainEvent({
         entityType: "session",
         entityId: String(sessionId),
         action: "session_marked_incomplete",
@@ -2004,7 +2077,7 @@ router.patch("/sessions/:sessionId", requireRole("operator", "qa", "supervisor",
       });
     }
     if (actor?.id && status === "completed") {
-      await db.insert(auditLogsTable).values({
+      await auditDomainEvent({
         entityType: "session",
         entityId: String(sessionId),
         action: "changeover_closed",
@@ -2988,7 +3061,7 @@ router.patch(
         })
         .where(eq(spliceRecordsTable.id, spliceId));
 
-      await db.insert(auditLogsTable).values({
+      await auditDomainEvent({
         entityType: "feeder_splice",
         entityId: `splice_${spliceId}`,
         action: rawResult === "pass" ? "splice_approved" : "splice_rejected",
@@ -3303,7 +3376,7 @@ router.post("/sessions/:sessionId/splices", requireRole("operator", "qa", "super
     };
 
     if (!idempotentSpliceRetry) {
-      await db.insert(auditLogsTable).values({
+      await auditDomainEvent({
         entityType: "feeder_splice",
         entityId: `splice_${splice.id}`,
         action: "splice_recorded",
@@ -3315,7 +3388,6 @@ router.post("/sessions/:sessionId/splices", requireRole("operator", "qa", "super
         newValue: JSON.stringify(auditPayload),
         changedBy: operatorName,
         description: `Feeder ${normalizedFeeder} splice recorded: ${newMatch.matchedAs} (${newMatch.status.toUpperCase()})${feederWasVerified ? "" : " [before feeder verification]"}${durationSeconds ? ` (Duration: ${durationSeconds}s)` : ""} [LOT: ${newLotLabel}]`,
-        createdAt: TimestampService.createAuditTimestamp(),
       });
     }
 
@@ -4793,6 +4865,19 @@ router.delete("/sessions/:sessionId/scans", requireRole("operator", "qa", "super
 
     // Log the action
     req.log.info({ sessionId, deletedBy: userId }, "Session scans cleared");
+
+    // This is an irreversible evidence wipe (scans bypass the trash bin), so
+    // it gets a chained audit row like every other permanent delete.
+    const actor = req.actor;
+    await auditDomainEvent({
+      entityType: "session",
+      entityId: String(sessionId),
+      action: "session_scans_cleared",
+      changedBy: actor?.id ?? null,
+      actorRole: actor?.role ?? null,
+      newValue: JSON.stringify({ sessionId, deletedCount: result.rowCount || 0 }),
+      description: `All ${result.rowCount || 0} scan record(s) of changeover #${sessionId} permanently cleared by ${actor?.name ?? userId}`,
+    });
 
     res.json({ deletedCount: result.rowCount || 0 });
   } catch (err) {

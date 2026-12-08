@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import {
   Copy,
+  Download,
   Edit2,
   Eye,
   Lock,
@@ -93,6 +94,22 @@ export function BomCard({ bom, onDelete, onSetStatus, onReimport, onDuplicate }:
             </DropdownMenuItem>
             <DropdownMenuItem onClick={() => openBom("edit")}>
               <Edit2 className="mr-2 h-4 w-4" /> Edit BOM
+            </DropdownMenuItem>
+            {/* Same-origin navigation: the smt_token cookie rides along, and the
+                attachment response downloads without leaving the page. */}
+            <DropdownMenuItem
+              onClick={() => {
+                window.location.href = `/api/bom/${bom.id}/export?format=xlsx`;
+              }}
+            >
+              <Download className="mr-2 h-4 w-4" /> Download XLSX
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onClick={() => {
+                window.location.href = `/api/bom/${bom.id}/export?format=csv`;
+              }}
+            >
+              <Download className="mr-2 h-4 w-4" /> Download CSV
             </DropdownMenuItem>
             {onReimport && (
               <DropdownMenuItem onClick={() => onReimport(bom)}>

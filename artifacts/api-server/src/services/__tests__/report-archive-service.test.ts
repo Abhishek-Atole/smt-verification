@@ -50,7 +50,7 @@ vi.mock("../../lib/logger", () => ({
 }));
 
 vi.mock("../../lib/notify", () => ({ pushNotification: vi.fn().mockResolvedValue(undefined) }));
-vi.mock("../../lib/auditLogger", () => ({ auditLog: vi.fn().mockResolvedValue(undefined) }));
+vi.mock("../../lib/auditLogger", () => ({ auditLog: vi.fn().mockResolvedValue(undefined), auditDomainEvent: vi.fn().mockResolvedValue(null) }));
 
 vi.mock("../../lib/reportOutputStore", () => ({
   getReportOutputSettings: async () => ({

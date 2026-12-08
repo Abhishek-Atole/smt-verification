@@ -1,6 +1,6 @@
 import bcrypt from "bcryptjs";
 import { randomUUID } from "crypto";
-import logger from "../src/utils/logger";
+import { logger } from "../src/lib/logger";
 
 const resolvedDatabaseUrl = process.env.DATABASE_URL || process.env.DATABASE_URL_TEST;
 

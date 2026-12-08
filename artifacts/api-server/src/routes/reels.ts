@@ -1,8 +1,9 @@
 import { Router, type IRouter, type Response } from "express";
 import { db } from "@workspace/db";
-import { reelsTable, auditLogsTable, approversTable } from "@workspace/db/schema";
+import { reelsTable, approversTable } from "@workspace/db/schema";
 import { and, desc, eq, sql, type SQL } from "drizzle-orm";
 import { attachActor, requireRole, type AuthRequest } from "../middleware/auth";
+import { auditDomainEvent } from "../lib/auditLogger";
 
 const router: IRouter = Router();
 
@@ -135,7 +136,7 @@ router.post("/reels", attachActor, writeRoles, async (req: AuthRequest, res: Res
     })
     .returning();
 
-  await db.insert(auditLogsTable).values({
+  await auditDomainEvent({
     entityType: "reel",
     entityId: String(row.id),
     action: "reel_received",
@@ -198,7 +199,7 @@ router.post("/reels/:id/issue", attachActor, writeRoles, async (req: AuthRequest
     .where(eq(reelsTable.id, id))
     .returning();
 
-  await db.insert(auditLogsTable).values({
+  await auditDomainEvent({
     entityType: "reel",
     entityId: String(id),
     action: "reel_issued",
@@ -242,7 +243,7 @@ router.patch("/reels/:id/status", attachActor, writeRoles, async (req: AuthReque
     .where(eq(reelsTable.id, id))
     .returning();
 
-  await db.insert(auditLogsTable).values({
+  await auditDomainEvent({
     entityType: "reel",
     entityId: String(id),
     action: "reel_status_changed",

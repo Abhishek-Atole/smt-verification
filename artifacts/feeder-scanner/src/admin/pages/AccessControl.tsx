@@ -389,7 +389,22 @@ export default function AccessControl() {
 
           {/* ─── Security Settings ───────────────────────────────────── */}
           <section style={cardStyle}>
-            <h2 style={sectionTitle}>Security Settings</h2>
+            {/* Save lives in the header, not under the form: on a 15" screen
+                the form's last row sits at/below the fold, so the button was
+                invisible until the user scrolled the shell. */}
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: "1rem" }}>
+              <h2 style={{ ...sectionTitle, margin: 0 }}>Security Settings</h2>
+              {settings && (
+                <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                  {settingsStatus && (
+                    <span style={{ fontSize: 12, color: settingsStatus === "Saved." ? "#00ff88" : "#ff4444" }}>
+                      {settingsStatus}
+                    </span>
+                  )}
+                  <button onClick={handleSaveSettings} style={actionBtn}>Save settings</button>
+                </div>
+              )}
+            </div>
             {!settings ? (
               <div style={{ fontSize: 12, color: "#475569" }}>No settings row found.</div>
             ) : (
@@ -439,15 +454,6 @@ export default function AccessControl() {
                     onChange={(e) => patchSettings({ sessionTimeoutAdminDeviceSec: Number(e.target.value) })}
                     style={numInput}
                   />
-                </div>
-
-                <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-                  <button onClick={handleSaveSettings} style={actionBtn}>Save settings</button>
-                  {settingsStatus && (
-                    <span style={{ fontSize: 12, color: settingsStatus === "Saved." ? "#00ff88" : "#ff4444" }}>
-                      {settingsStatus}
-                    </span>
-                  )}
                 </div>
               </div>
             )}

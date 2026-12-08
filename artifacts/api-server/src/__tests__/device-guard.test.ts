@@ -27,7 +27,7 @@ vi.mock("../lib/deviceStore", async (importOriginal) => ({
   getSecuritySettings: mocks.getSecuritySettings,
 }));
 
-vi.mock("../lib/auditLogger", () => ({ auditLog: mocks.auditLog }));
+vi.mock("../lib/auditLogger", () => ({ auditDomainEvent: vi.fn().mockResolvedValue(null), auditLog: mocks.auditLog }));
 
 vi.mock("../lib/logger", () => ({
   logger: { warn: mocks.warn, info: vi.fn(), error: vi.fn(), debug: vi.fn() },
