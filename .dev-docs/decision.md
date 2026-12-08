@@ -10138,3 +10138,40 @@ requirement (packaging ships from a tag); only this decision-log entry remains u
   a plain `kill <MainPID>` works (unit is `Restart=always`, NRestarts=1868).
 - **Skipped (named).** Bulk "download all BOMs", PDF (the reports BOM export covers it), UI
   render tests for the two link groups, exporting trashed items.
+
+## [2026-12-08] `pnpm verify` green — three shared-scratch-DB integration flakes, each a different class
+First full `pnpm verify` run failed, and each re-run failed a DIFFERENT file — the signature of
+cross-file interference in the one scratch DB all36 integration files share, not of any product bug.
+Three runs, three root causes, all fixed in the tests:
+
+1. **`auto-submit-stale.test.ts` — the fixture didn't follow the constant.** Commit `888ec0c`
+   widened the idle window 4h → 5h, but the "just past the window" fixture stayed at 4.5h — now
+   INSIDE the window, so the session correctly stayed `active`. The edge is now derived from the
+   exported `AUTO_SUBMIT_IDLE_MS` (window + 30 min), so the next threshold change cannot rot it
+   again. Header/describe text updated off the same constant.
+2. **`loading-interlock.test.ts` — hardcoded session id 1 is somebody else's fixture.**
+   `role-access-matrix.test.ts` and `pentest-findings.test.ts` probed `/qa-queue/1/*` etc. to test
+   ROLE gates (their own comments assumed "session 1 does not exist"). Under `verify.sh` id 1 is
+   whichever file created the run's first session — in the failing run it was interlock's
+   `partialId`, and a role probe that PASSES then does the work: `manual-confirm`/`complete` write
+   `qa_confirmed` with an **id-only WHERE**, flipping interlock's session between its PATCH and
+   its read. All hardcoded ids in both files are now `99999999` (unallocatable). Safe for every
+   assertion shape: the role gate answers 403 before any lookup, allowed roles get 404, and
+   `requireLegacySessionOwnership` answers 404 (not 403) for a missing session. Comment at the
+   `CASES` table explains why the id must stay unallocatable.
+3. **`bom-reimport.test.ts` — a table-wide migration script running in parallel.**
+   `backfill-bom-snapshots.test.ts` spawns the REAL `scripts/backfill-bom-snapshots.ts --apply`
+   (that is the point of the file — it tests the script's SQL filter, not a copy), and the script's
+   filter is exactly "terminal AND `bom_snapshot IS NULL`" — i.e. the warned-fixture's own state.
+   It froze the completed/incomplete fixtures mid-file: a cancelled session warns regardless of its
+   snapshot (still listed), a completed one stops warning once frozen — hence `['76']` vs
+   `['76','77']`. The two warned tests now re-null their own fixture's snapshot immediately before
+   the preview, shrinking the race from "the whole file" to the gap between one UPDATE and one
+   request. No other test file asserts on foreign snapshot state, and the only other `exec`-spawning
+   file (`loginChangeoverFlow`) is scoped to its own bomId/userId.
+
+**Verified:** `pnpm verify` exit 0 end-to-end — typecheck, api-server unit 64 files/538 passed,
+integration **36/36 files** (525 passed, 13 skipped), frontend 19/144. First run where every
+integration file passes. Skipped (named): serializing the integration pool (`--no-file-parallelism`,
++~5 min) — the observed interference classes are fixed at their sources instead; revisit if a new
+shared-DB race appears.

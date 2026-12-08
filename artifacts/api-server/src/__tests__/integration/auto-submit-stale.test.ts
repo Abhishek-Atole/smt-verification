@@ -1,8 +1,9 @@
 import { randomUUID } from "crypto";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 
-// The stale-session job: a changeover nobody has touched for four hours submits itself
-// to QA, using the same transition the operator's END button uses.
+// The stale-session job: a changeover nobody has touched for the idle window (5h, from
+// AUTO_SUBMIT_IDLE_MS) submits itself to QA, using the same transition the operator's END
+// button uses.
 //
 // This is the counterpart to the loading interlock, not an unrelated tidy-up: the screen
 // now refuses to close an unfinished changeover, so without this a session whose operator
@@ -43,11 +44,12 @@ let auditLogsTable: typeof import("@workspace/db/schema")["auditLogsTable"];
 let usersTable: typeof import("@workspace/db/schema")["usersTable"];
 let changeoverOperatorsTable: typeof import("@workspace/db/schema")["changeoverOperatorsTable"];
 let autoSubmitStaleSessions: () => Promise<void>;
+let autoSubmitIdleMs: number;
 let getQaRequired: (gate: "loadingQaRequired") => Promise<boolean>;
 
 const sessionIds: number[] = [];
 
-describe.runIf(runIntegration)("a session idle for four hours submits itself to QA", () => {
+describe.runIf(runIntegration)("a session idle for the window submits itself to QA", () => {
   const stamp = Date.now();
   let staleId = 0;
   let freshId = 0;
@@ -61,7 +63,8 @@ describe.runIf(runIntegration)("a session idle for four hours submits itself to 
   beforeAll(async () => {
     ({ db } = await import("@workspace/db"));
     ({ sql, eq, inArray } = await import("drizzle-orm"));
-    ({ autoSubmitStaleSessions } = await import("../../services/admin-background-jobs"));
+    ({ autoSubmitStaleSessions, AUTO_SUBMIT_IDLE_MS: autoSubmitIdleMs } =
+      await import("../../services/admin-background-jobs"));
     ({ getQaRequired } = await import("../../routes/verification-settings"));
 
     const schema = await import("@workspace/db/schema");
@@ -103,7 +106,12 @@ describe.runIf(runIntegration)("a session idle for four hours submits itself to 
     freshId = await makeSession(`AS-FRESH-${stamp}`, 3);
     recentlyScannedId = await makeSession(`AS-SCANNED-${stamp}`, 7);
     terminalId = await makeSession(`AS-TERMINAL-${stamp}`, 7, "completed");
-    justPastWindowId = await makeSession(`AS-EDGE-${stamp}`, 4.5);
+    // Derived from the constant, not hardcoded: commit 888ec0c widened 4h -> 5h and left
+    // this fixture at 4.5h, silently moving it back inside the window.
+    justPastWindowId = await makeSession(
+      `AS-EDGE-${stamp}`,
+      (autoSubmitIdleMs + 30 * 60_000) / 3_600_000,
+    );
 
     // A handover accepted minutes ago means someone is now running the changeover, even
     // though the last scan is older than the window. Without this the job would submit the

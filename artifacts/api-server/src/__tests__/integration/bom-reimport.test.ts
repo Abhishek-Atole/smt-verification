@@ -552,6 +552,11 @@ describe.runIf(runIntegration)("BOM re-import — replace in place", () => {
     const cancelledId = await legacySession(bomId, "cancelled", true);
     const completedNoSnapId = await legacySession(bomId, "completed", false);
 
+    // backfill-bom-snapshots.test.ts spawns the REAL table-wide migration script in parallel,
+    // and "terminal with no snapshot" is exactly its filter — it can freeze this fixture before
+    // the preview runs. Re-null so the warning is about this code path, not the migration's timing.
+    await db.update(sessionsTable).set({ bomSnapshot: null }).where(eq(sessionsTable.id, completedNoSnapId));
+
     const res = await reimport(bomId, { preview: true, items: [row("F1"), row("F2")] });
 
     expect(res.status).toBe(200);
@@ -590,6 +595,10 @@ describe.runIf(runIntegration)("BOM re-import — replace in place", () => {
     const bomId = await newBom("guard-incomplete-nosnap", 1);
     await insertItems(bomId, [row("F1")]);
     const incompleteId = await legacySession(bomId, "incomplete", false);
+
+    // Same re-null as the completed fixture above: the parallel backfill script freezes
+    // terminal-without-snapshot rows table-wide.
+    await db.update(sessionsTable).set({ bomSnapshot: null }).where(eq(sessionsTable.id, incompleteId));
 
     const res = await reimport(bomId, { preview: true, items: [row("F1"), row("F2")] });
 

@@ -54,6 +54,12 @@ interface AccessCase {
   allowed: readonly Role[];
 }
 
+// The probe ids below are 99999999 — deliberately UNALLOCATABLE, not "1". verify.sh runs every
+// integration file against ONE scratch DB, so a real id here is whichever fixture another file
+// created first: a role probe that passes would then MUTATE it (qa-queue manual-confirm/complete
+// write qa_confirmed with an id-only WHERE), which is how loading-interlock's session was flipped
+// to qa_confirmed mid-test. Allowed roles get 404 (fine — the assertion is "not role-blocked"),
+// denied roles still get 403 from the role gate before any lookup.
 const CASES: AccessCase[] = [
   // --- Trash Bin: every route was requireAuth, so operator/storekeeper could
   // list, recover, and PERMANENTLY DELETE. The nav said supervisor. ---
@@ -102,14 +108,14 @@ const CASES: AccessCase[] = [
   // after that test failed; this is the documented case of the API being wider than
   // the nav on purpose. Operator and storekeeper are still excluded.
   { name: "GET /verification/qa-queue", method: "get", path: "/api/verification/qa-queue", allowed: QA_SUP_ADMIN },
-  { name: "GET /verification/qa-queue/1", method: "get", path: "/api/verification/qa-queue/1", allowed: QA_SUP_ADMIN },
-  { name: "POST /verification/qa-queue/1/lock", method: "post", path: "/api/verification/qa-queue/1/lock", allowed: QA_SUP_ADMIN },
-  { name: "POST /verification/qa-queue/1/manual-confirm", method: "post", path: "/api/verification/qa-queue/1/manual-confirm", allowed: QA_SUP_ADMIN },
-  { name: "POST /verification/qa-queue/1/rescan", method: "post", path: "/api/verification/qa-queue/1/rescan", allowed: QA_SUP_ADMIN },
-  { name: "POST /verification/qa-queue/1/complete", method: "post", path: "/api/verification/qa-queue/1/complete", allowed: QA_SUP_ADMIN },
-  { name: "POST /verification/sessions/1/mark-incomplete", method: "post", path: "/api/verification/sessions/1/mark-incomplete", allowed: QA_SUP_ADMIN },
-  { name: "POST /verification/splices/1/approve", method: "post", path: "/api/verification/splices/1/approve", allowed: QA_SUP_ADMIN },
-  { name: "POST /verification/splices/1/reject", method: "post", path: "/api/verification/splices/1/reject", allowed: QA_SUP_ADMIN },
+  { name: "GET /verification/qa-queue/99999999", method: "get", path: "/api/verification/qa-queue/99999999", allowed: QA_SUP_ADMIN },
+  { name: "POST /verification/qa-queue/99999999/lock", method: "post", path: "/api/verification/qa-queue/99999999/lock", allowed: QA_SUP_ADMIN },
+  { name: "POST /verification/qa-queue/99999999/manual-confirm", method: "post", path: "/api/verification/qa-queue/99999999/manual-confirm", allowed: QA_SUP_ADMIN },
+  { name: "POST /verification/qa-queue/99999999/rescan", method: "post", path: "/api/verification/qa-queue/99999999/rescan", allowed: QA_SUP_ADMIN },
+  { name: "POST /verification/qa-queue/99999999/complete", method: "post", path: "/api/verification/qa-queue/99999999/complete", allowed: QA_SUP_ADMIN },
+  { name: "POST /verification/sessions/99999999/mark-incomplete", method: "post", path: "/api/verification/sessions/99999999/mark-incomplete", allowed: QA_SUP_ADMIN },
+  { name: "POST /verification/splices/99999999/approve", method: "post", path: "/api/verification/splices/99999999/approve", allowed: QA_SUP_ADMIN },
+  { name: "POST /verification/splices/99999999/reject", method: "post", path: "/api/verification/splices/99999999/reject", allowed: QA_SUP_ADMIN },
 
   // --- 2d sweep follow-up: the three scan endpoints carry attachActor but no
   // role guard, and the matrix never exercised them. They are pinned as
@@ -136,10 +142,10 @@ const CASES: AccessCase[] = [
 // the next person narrowing guards knows these were a decision, not an oversight.
 const STILL_OPEN: Array<{ name: string; method: Method; path: string; role: Role }> = [
   // The operator raises this mid-scan, with no role guard at all.
-  { name: "operator raises a deviation mid-scan", method: "post", path: "/api/sessions/1/deviations", role: "operator" },
-  { name: "operator reads a session's deviations", method: "get", path: "/api/sessions/1/deviations", role: "operator" },
+  { name: "operator raises a deviation mid-scan", method: "post", path: "/api/sessions/99999999/deviations", role: "operator" },
+  { name: "operator reads a session's deviations", method: "get", path: "/api/sessions/99999999/deviations", role: "operator" },
   // Multi-role on purpose (qa/supervisor/admin/operator).
-  { name: "operator reads pending splices", method: "get", path: "/api/verification/sessions/1/pending-splices", role: "operator" },
+  { name: "operator reads pending splices", method: "get", path: "/api/verification/sessions/99999999/pending-splices", role: "operator" },
   // Unchanged reads the Active Sessions / history pages depend on.
   { name: "operator lists sessions", method: "get", path: "/api/sessions", role: "operator" },
   { name: "supervisor lists sessions", method: "get", path: "/api/sessions", role: "supervisor" },
