@@ -1,0 +1,60 @@
+name: Deploy to client device
+
+# One-button client deploy. Runs ON the client device via a self-hosted runner
+# (label: client) — GitHub-hosted runners cannot reach a private LAN address
+# like 192.168.10.114, so the machine that touches the install must be inside
+# the network. Setup: register the runner on the client (see repo docs / the
+# runbook given at setup time); the runner user must own the install dir and
+# have passwordless sudo, because the update script needs root for
+# systemctl/chown/pg_dump.
+#
+# The heavy lifting is the existing per-version update script — checksum, DB
+# backup, stop, overlay, rebuild, migrations, licence re-validation, start,
+# verify, rollback trap. This workflow only packages the tagged tree and calls
+# it. No secrets needed: the client's existing device-bound .lic is reused.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to deploy (must already be pushed, e.g. v2.10.2)'
+        required: true
+        type: string
+
+# Never cancel a deploy mid-flight; a second dispatch queues behind it.
+concurrency:
+  group: deploy-client
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Package and update in place
+    runs-on: [self-hosted, client]
+    timeout-minutes: 45
+    steps:
+      - name: Checkout the tagged tree
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+          fetch-depth: 0 # package-release.sh needs the tag object for git archive
+
+      - name: Require the version's update script
+        run: |
+          if [ ! -f "update-client-${{ inputs.tag }}.sh" ]; then
+            echo "::error::update-client-${{ inputs.tag }}.sh does not exist at ${{ inputs.tag }}. Write it first — copy update-client-v2.10.1.sh and adjust TARBALL/service/licence."
+            exit 1
+          fi
+
+      - name: Package release (tarball + sha256 next to the update script)
+        run: ./scripts/package-release.sh "${{ inputs.tag }}"
+
+      - name: Run the in-place update
+        run: sudo ./update-client-${{ inputs.tag }}.sh
+
+      - name: Verify service is running
+        run: |
+          systemctl is-active --quiet smt-verification
+          echo "smt-verification is active"
