@@ -10175,3 +10175,31 @@ integration **36/36 files** (525 passed, 13 skipped), frontend 19/144. First run
 integration file passes. Skipped (named): serializing the integration pool (`--no-file-parallelism`,
 +~5 min) — the observed interference classes are fixed at their sources instead; revisit if a new
 shared-DB race appears.
+
+## [2026-12-15] Client deploy v2.11.0 at 192.168.10.114 — one grant was blocking pg_dump [VERIFIED]
+**Deployed** tag `v2.11.0` (commit `7594655`, 12 commits past v2.10.1) to
+`ucalelectronics98@192.168.10.114`, app `/home/ucalelectronics98/smt-verification`,
+`http://192.168.10.114:4000`. Built the tarball here (`scripts/package-release.sh v2.11.0`),
+scp'd it + `.sha256` + `update-client-v2.11.0.sh` to the client home, ran the update script
+with sudo — same flow as v2.10.1, no new procedure.
+
+**Blocker (first run aborted before any change — the script's own safety net worked):**
+`pg_dump` died with `permission denied for table splicing_lock_state` on the ACCESS SHARE
+LOCK. Owner audit (`pg_class`/`pg_roles`) showed **every** public table owned by `smtverify`
+except `splicing_lock_state`, owned by `postgres` — that bootstrap had been run by hand as the
+superuser on this box at some point, so the app role never got the grant (it never bit before
+because nothing queries that table at runtime; only pg_dump's blanket LOCK does). Fix, applied
+as postgres: `GRANT SELECT, INSERT, UPDATE, DELETE ON splicing_lock_state TO smtverify;` plus
+`GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO smtverify;` (no non-smtverify
+sequences existed — belt and braces). A fresh install does not have this drift: the bootstrap
+runs as the app role there.
+
+**Verified after update:** service `active`, NRestarts=0 (up since 17:27 IST); `/api/health`
+`status:ok` with db ok; `/api/licence/status` `valid:true`, 126 days (key `64DAE7DC`, until
+2027-04-19, Device ID `5da2fe5b…` unchanged); SPA serves the NEW bundle
+`assets/index-Cb8l7me1.js` (was `index-CSY2_Kj9.js`); POST `/api/auth/login` without
+`X-Requested-With` → 403; unauth `/api/bom` → 401. Pre-update DB backup
+`/var/backups/smtverification/pre-v2.11.0-20261215-172351.sql` (22 MB, completion marker
+present); the 0-byte file left by the aborted first attempt was deleted. `migrations/ops`
+0003–0014 all applied idempotently (existing relations skipped, no errors), app dir re-locked
+`root:smt-app`.
